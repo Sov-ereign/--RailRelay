@@ -25,7 +25,7 @@ export default function App(){
  const legsRef=useRef(journey.legs);
  legsRef.current=journey.legs;
  const lastFetchRef=useRef(0);
- const trackedKey=journey.legs.map(l=>`${l.train}:${l.stationFromCode||l.fromCode||''}:${l.stationToCode||l.toCode||''}`).join('|');
+ const trackedKey=`${journey.date}:${journey.destination}|`+journey.legs.map(l=>`${l.train}:${l.from}:${l.to}:${l.stationFromCode||l.fromCode||''}:${l.stationToCode||l.toCode||''}`).join('|');
 
  const refreshStatus=useCallback(async(fresh=false)=>{
   const legs=legsRef.current,leg0=legs[0];
@@ -33,7 +33,10 @@ export default function App(){
   setRefreshing(true);
   lastFetchRef.current=Date.now();
   try{
-   const wrPromise=apiFetch('/api/weather?station='+encodeURIComponent(leg0.from));
+   const weatherStations=[...new Map([...legs.flatMap(l=>[{name:l.from,code:l.stationFromCode||l.fromCode},{name:l.to,code:l.stationToCode||l.toCode}]),{name:journey.destination}].filter(s=>s.name).map(s=>[s.code||s.name,{...s,key:s.code||s.name}])).values()];
+   const weatherPromise=Promise.all(weatherStations.map(async station=>{try{const r=await apiFetch('/api/weather?station='+encodeURIComponent(station.name));return {...await r.json(),station:station.name,key:station.key}}catch(e){return {available:false,station:station.name,key:station.key,error:e.message||'Weather unavailable.'}}}));
+   const forecastStation=weatherStations.at(-1)?.name||leg0.to;
+   const forecastPromise=apiFetch(`/api/weather/forecast?station=${encodeURIComponent(forecastStation)}&date=${encodeURIComponent(journey.date||'')}`).then(async r=>{const body=await r.json();return {...body,message:body.message||body.error}}).catch(()=>({available:false,message:'Forecast is unavailable.'}));
    const targets=legs.filter((l,i)=>i===0||isIndianTrain(l.train));
    const statusResults=await Promise.all(targets.map(async(leg)=>{
     const params=new URLSearchParams({train:leg.train||'',fromCode:leg.stationFromCode||leg.fromCode||'',toCode:leg.stationToCode||leg.toCode||'',...(fresh?{fresh:'1'}:{})});
@@ -41,8 +44,7 @@ export default function App(){
     const body=await r.json().catch(()=>({}));
     return {legId:leg.id,ok:r.ok,status:r.status,body};
    }));
-   const wr=await wrPromise;
-   const weatherBody=await wr.json().catch(()=>({available:false,error:'Weather service response was invalid.'}));setWeather(weatherBody);
+   const [weatherResults,forecast]=await Promise.all([weatherPromise,forecastPromise]);setWeather({stations:weatherResults,forecast});
    const first=statusResults[0];
    if(first){
     if(first.body?.quota)setQuota(first.body.quota);

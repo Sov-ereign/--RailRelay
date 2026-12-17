@@ -11,7 +11,7 @@ import TravelAssistant from './components/TravelAssistant.jsx';
 import { apiFetch } from './services/api.js';
 import { usePersistentState } from './hooks/usePersistentState.js';
 import { getNotificationPermission, requestNotificationAccess, scheduleDeviceNotification } from './platform/native.js';
-import { DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, formatMinutes as fmt, getJourneyRiskSummary, getRisk, minutesOfDay as mins } from './domain/journey.js';
+import { DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, formatMinutes as fmt, getHighestRiskConnection, getJourneyRiskSummary, minutesOfDay as mins } from './domain/journey.js';
 
 const LIVE_POLL_MS = 5 * 60 * 1000;
 const isIndianTrain = t => /^\d{5}$/.test(String(t || '').trim());
@@ -27,7 +27,7 @@ export default function App(){
  const [baseline,setBaseline]=usePersistentState('railrelay-risk-baseline',null);
  const [tab,setTab]=useState('journey'),[editing,setEditing]=useState(false),[alert,setAlert]=useState(''),[weather,setWeather]=useState(null),[statusData,setStatusData]=useState(null),[alternatives,setAlternatives]=useState(null),[quota,setQuota]=useState(null),[awsInfo,setAwsInfo]=useState(null),[refreshing,setRefreshing]=useState(false),[quickTracking,setQuickTracking]=useState(false),[lastUpdate,setLastUpdate]=useState(new Date()),[assistant,setAssistant]=useState(false),[assistantMode,setAssistantMode]=useState('briefing'),[notificationsOpen,setNotificationsOpen]=useState(false),[permission,setPermission]=useState('default'),[mobile,setMobile]=useState(false);
  const activeJourney=journey?.id==='demo'?null:journey;
- const risk=useMemo(()=>getRisk(activeJourney,0),[activeJourney]);
+ const risk=useMemo(()=>getHighestRiskConnection(activeJourney),[activeJourney]);
  const riskSummary=useMemo(()=>getJourneyRiskSummary(activeJourney),[activeJourney]);
  const legsRef=useRef(activeJourney?.legs||[]);
  legsRef.current=activeJourney?.legs||[];

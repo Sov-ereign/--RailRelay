@@ -28,3 +28,9 @@ Train status, alternative schedules, and weather responses are marked as demo or
 ## Risk estimate
 
 Risk is estimated from scheduled change time, reported delay, and the passenger's selected platform-change buffer. HIGH RISK and MISSED are based on those inputs; the app does not yet know station-specific platform layouts, delay confidence, or verified next-train availability.
+
+## Capacitor mobile shell
+
+The frontend is a Vite-built React SPA with modular screens, hooks, domain logic, an API client, and native adapters. Capacitor 9 and Android/iOS packages are installed. `capacitor.config.ts` points Capacitor at `dist`; Vite uses relative asset paths and the page accounts for safe areas and keyboard resizing. Native adapters use Preferences for saved journey/history state, Local Notifications for device reminders, Share for the native share sheet, and Status Bar/Keyboard plugins. Web fallbacks remain available for browser development.
+
+Build and sync web assets with `npm run cap:sync`. Create the platform projects with `npm run cap:android` or `npm run cap:ios`, then run `npx cap sync` after plugin changes. iOS builds require macOS/Xcode; Android builds require Android Studio/SDK. Set `VITE_API_BASE_URL` to the deployed HTTPS backend origin for device builds; local browser development proxies `/api` to port 4000. RailRadar credentials stay in the backend environment and must never be exposed through a `VITE_` variable.

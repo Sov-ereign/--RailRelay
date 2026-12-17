@@ -1,2 +1,2 @@
 import { defineConfig } from 'vite';
-export default defineConfig({ server: { proxy: { '/api': 'http://localhost:4000' } } });
+export default defineConfig({ base: './', server: { proxy: { '/api': 'http://localhost:4000' } } });

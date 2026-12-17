@@ -1,0 +1,11 @@
+import { Capacitor } from '@capacitor/core';
+import { LocalNotifications } from '@capacitor/local-notifications';
+import { Share } from '@capacitor/share';
+import { StatusBar, Style } from '@capacitor/status-bar';
+import { Keyboard, KeyboardResize } from '@capacitor/keyboard';
+
+export const isNative=()=>Capacitor.isNativePlatform();
+export async function initializeNativeShell(){if(!isNative())return;try{await StatusBar.setStyle({style:Style.Dark});await StatusBar.setBackgroundColor({color:'#101412'});await Keyboard.setResizeMode({mode:KeyboardResize.Native})}catch{}}
+export async function shareContent({title,text,url}){if(isNative())return Share.share({title,text,url});if(navigator.share)return navigator.share({title,text,url});if(navigator.clipboard){await navigator.clipboard.writeText(url||text);return}throw new Error('Sharing is unavailable on this device.')}
+export async function requestNotificationAccess(){if(isNative()){let p=await LocalNotifications.checkPermissions();if(p.display!=='granted')p=await LocalNotifications.requestPermissions();return p.display==='granted'}if(!('Notification'in window))return false;let p=Notification.permission;if(p==='default')p=await Notification.requestPermission();return p==='granted'}
+export async function scheduleDeviceNotification({id,title,body,at}){if(isNative()){const allowed=await requestNotificationAccess();if(!allowed)throw new Error('Notification permission was not granted.');return LocalNotifications.schedule({notifications:[{id:Number(id)||Date.now()%2147483647,title,body,schedule:{at:new Date(at)}}]})}if(!('Notification'in window))throw new Error('Notifications are not supported in this browser.');let p=Notification.permission;if(p==='default')p=await Notification.requestPermission();if(p!=='granted')throw new Error('Notification permission was not granted.');const delay=new Date(at).getTime()-Date.now();if(delay<=0){new Notification(title,{body});return}setTimeout(()=>new Notification(title,{body}),delay)}

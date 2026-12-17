@@ -1,13 +1,417 @@
-export const sampleJourney = { id:'demo',source:'Manchester Piccadilly',destination:'Newcastle',date:new Date().toISOString().slice(0,10),buffer:8,legs:[{id:1,from:'Manchester Piccadilly',to:'York',operator:'TransPennine Express',train:'1P42',departure:'14:12',arrival:'16:03',delay:8,platform:'5'},{id:2,from:'York',to:'Newcastle',operator:'LNER',train:'1D34',departure:'16:15',arrival:'17:08',delay:0,platform:'9'}]};
-export const minutesOfDay = value => {const [h,m]=String(value||'00:00').split(':').map(Number);return h*60+m};
-export const formatMinutes = value => `${String(Math.floor(Math.max(0,value)/60)).padStart(2,'0')}:${String(Math.max(0,value)%60).padStart(2,'0')}`;
-export const levelClass = value => value.toLowerCase().replace(' ','-');
-export function getRisk(journey,index=0){
- if(index>=journey.legs.length-1)return{level:'LOW',slack:null,text:'Final leg of your journey.'};
- const leg=journey.legs[index],next=journey.legs[index+1];let gap=minutesOfDay(next.departure)-minutesOfDay(leg.arrival);if(gap<0)gap+=1440;
- const actual=gap-Number(leg.delay||0),reserve=Math.max(2,Math.ceil(journey.buffer*.3)),slack=actual-journey.buffer;
- if(actual<=0)return{level:'MISSED',slack,text:`Your train is expected ${Math.abs(actual)} minutes after the next service leaves.`};
- if(slack<reserve)return{level:'HIGH RISK',slack,text:`Only ${actual} minutes to change. Your personal buffer is ${journey.buffer} minutes.`};
- if(slack<journey.buffer+8)return{level:'MODERATE',slack,text:`You have ${actual} minutes to change, a little less room than your usual buffer.`};
- return{level:'LOW',slack,text:`You have ${actual} minutes to change at ${next.from}.`};
+export const sampleJourney = {
+  id: 'demo',
+  source: 'Manchester Piccadilly',
+  destination: 'Newcastle',
+  date: new Date().toISOString().slice(0, 10),
+  buffer: 8,
+  legs: [
+    {
+      id: 1,
+      from: 'Manchester Piccadilly',
+      to: 'York',
+      operator: 'TransPennine Express',
+      train: '1P42',
+      departure: '14:12',
+      arrival: '16:03',
+      delay: 8,
+      platform: '5',
+    },
+    {
+      id: 2,
+      from: 'York',
+      to: 'Newcastle',
+      operator: 'LNER',
+      train: '1D34',
+      departure: '16:15',
+      arrival: '17:08',
+      delay: 0,
+      platform: '9',
+    },
+  ],
+};
+
+const MINUTES_PER_DAY = 1440;
+const MS_PER_DAY = 86400000;
+const DEFAULT_BUFFER = 8;
+const RISK_PRIORITY = {
+  LOW: 0,
+  MODERATE: 1,
+  'HIGH RISK': 2,
+  MISSED: 3,
+};
+
+function sanitizeDelay(value) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    return 0;
+  }
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, n) : 0;
+}
+
+function sanitizeBuffer(value, fallback = DEFAULT_BUFFER) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    return fallback;
+  }
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, n) : fallback;
+}
+
+function toFiniteOptionalNumber(value) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    return null;
+  }
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseMinutesOfDay(value) {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  const match = String(value).match(/^\s*(\d{1,2}):(\d{2})(?::\d{2})?\s*$/);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (!Number.isInteger(hours) || !Number.isInteger(minutes) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+    return null;
+  }
+  return hours * 60 + minutes;
+}
+
+function parseIsoDateDay(value) {
+  if (typeof value !== 'string') return null;
+  const match = value.match(/^\s*(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (utc.getUTCFullYear() !== year || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) {
+    return null;
+  }
+  return Math.floor(utc.getTime() / MS_PER_DAY);
+}
+
+/**
+ * Parse a 24-hour HH:MM string into minutes since midnight, falling back safely on invalid values.
+ */
+export const minutesOfDay = (value, fallback = 0) => {
+  const parsed = parseMinutesOfDay(value);
+  return parsed === null ? fallback : parsed;
+};
+
+/**
+ * Format minutes since midnight as a 24-hour HH:MM string, wrapping across midnight.
+ */
+export const formatMinutes = value => {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '00:00';
+  const wrapped = ((Math.round(n) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+  return `${String(Math.floor(wrapped / 60)).padStart(2, '0')}:${String(wrapped % 60).padStart(2, '0')}`;
+};
+
+export const levelClass = value => String(value || 'low').toLowerCase().replace(/\s+/g, '-');
+
+function getArrivalDay(departureDay, departureTime, arrMin) {
+  const legDepMin = parseMinutesOfDay(departureTime);
+  return legDepMin !== null && arrMin < legDepMin ? departureDay + 1 : departureDay;
+}
+
+function getScheduledGapMinutes(leg, next) {
+  const arrMin = parseMinutesOfDay(leg?.arrival);
+  const depMin = parseMinutesOfDay(next?.departure);
+  if (arrMin === null || depMin === null) {
+    return { valid: false, gap: null, arrMin, depMin };
+  }
+
+  const legDayTo = toFiniteOptionalNumber(leg?.dayTo);
+  const nextDayFrom = toFiniteOptionalNumber(next?.dayFrom);
+  if (legDayTo !== null && nextDayFrom !== null) {
+    return {
+      valid: true,
+      gap: (nextDayFrom - legDayTo) * MINUTES_PER_DAY + (depMin - arrMin),
+      arrMin,
+      depMin,
+    };
+  }
+
+  const legDateDay = parseIsoDateDay(leg?.journeyDate || leg?.travelDate);
+  const nextDateDay = parseIsoDateDay(next?.journeyDate || next?.travelDate);
+  if (legDateDay !== null && nextDateDay !== null && legDateDay !== nextDateDay) {
+    const legArrDay = getArrivalDay(legDateDay, leg?.departure, arrMin);
+    return {
+      valid: true,
+      gap: (nextDateDay - legArrDay) * MINUTES_PER_DAY + (depMin - arrMin),
+      arrMin,
+      depMin,
+    };
+  }
+
+  const legScheduledDay = toFiniteOptionalNumber(leg?.scheduledDay);
+  const nextScheduledDay = toFiniteOptionalNumber(next?.scheduledDay);
+  if (legScheduledDay !== null && nextScheduledDay !== null && nextScheduledDay > legScheduledDay) {
+    const legArrDay = getArrivalDay(legScheduledDay, leg?.departure, arrMin);
+    return {
+      valid: true,
+      gap: (nextScheduledDay - legArrDay) * MINUTES_PER_DAY + (depMin - arrMin),
+      arrMin,
+      depMin,
+    };
+  }
+
+  let gap = depMin - arrMin;
+  if (gap < 0) gap += MINUTES_PER_DAY;
+  return { valid: true, gap, arrMin, depMin };
+}
+
+/**
+ * Evaluate connection risk between leg[index] and leg[index + 1].
+ * Only arriving train delay reduces the transfer window; onward delays are never assumed to wait.
+ */
+export function getRisk(journey, index = 0) {
+  const legs = Array.isArray(journey?.legs) ? journey.legs : [];
+  const requiredBuffer = sanitizeBuffer(journey?.buffer, DEFAULT_BUFFER);
+
+  if (legs.length <= 1 || index < 0 || index >= legs.length - 1) {
+    return {
+      level: 'LOW',
+      scheduledGap: null,
+      transferWindow: null,
+      requiredBuffer,
+      margin: null,
+      slack: null,
+      reserve: null,
+      arrivingDelay: 0,
+      index,
+      station: legs[index]?.to || null,
+      text: 'Final leg of your journey.',
+    };
+  }
+
+  const leg = legs[index];
+  const next = legs[index + 1];
+  const station = next?.from || leg?.to || '';
+  const arrivingDelay = sanitizeDelay(leg?.delay);
+  const reserve = Math.max(2, Math.ceil(requiredBuffer * 0.3));
+  const moderateMargin = reserve + Math.max(5, Math.ceil(requiredBuffer * 0.5));
+  const timing = getScheduledGapMinutes(leg, next);
+
+  if (!timing.valid) {
+    return {
+      level: 'HIGH RISK',
+      scheduledGap: null,
+      transferWindow: null,
+      requiredBuffer,
+      margin: null,
+      slack: null,
+      reserve,
+      arrivingDelay,
+      index,
+      station,
+      text: `Connection timing at ${station || 'this interchange'} could not be verified from the leg times.`,
+    };
+  }
+
+  const scheduledGap = timing.gap;
+  const transferWindow = scheduledGap - arrivingDelay;
+  const margin = transferWindow - requiredBuffer;
+
+  if (transferWindow <= 0) {
+    const text =
+      transferWindow === 0
+        ? 'Your train is expected right as the next service leaves (0 min transfer window).'
+        : `Your train is expected ${Math.abs(transferWindow)} minutes after the next service leaves.`;
+    return {
+      level: 'MISSED',
+      scheduledGap,
+      transferWindow,
+      requiredBuffer,
+      margin,
+      slack: margin,
+      reserve,
+      arrivingDelay,
+      index,
+      station,
+      text,
+    };
+  }
+
+  if (margin < reserve) {
+    const text =
+      margin < 0
+        ? `Only ${transferWindow} min transfer window (${Math.abs(margin)} min short of your ${requiredBuffer} min buffer).`
+        : `${transferWindow} min transfer window leaves only ${margin} min margin above your ${requiredBuffer} min buffer.`;
+    return {
+      level: 'HIGH RISK',
+      scheduledGap,
+      transferWindow,
+      requiredBuffer,
+      margin,
+      slack: margin,
+      reserve,
+      arrivingDelay,
+      index,
+      station,
+      text,
+    };
+  }
+
+  if (margin < moderateMargin) {
+    return {
+      level: 'MODERATE',
+      scheduledGap,
+      transferWindow,
+      requiredBuffer,
+      margin,
+      slack: margin,
+      reserve,
+      arrivingDelay,
+      index,
+      station,
+      text: `${transferWindow} min transfer window leaves ${margin} min margin above your ${requiredBuffer} min buffer.`,
+    };
+  }
+
+  return {
+    level: 'LOW',
+    scheduledGap,
+    transferWindow,
+    requiredBuffer,
+    margin,
+    slack: margin,
+    reserve,
+    arrivingDelay,
+    index,
+    station,
+    text: `You have a ${transferWindow} min transfer window at ${station || 'the interchange'} (+${margin} min above your ${requiredBuffer} min buffer).`,
+  };
+}
+
+/**
+ * Evaluate every adjacent connection in a multi-leg journey.
+ */
+export function getJourneyRisks(journey) {
+  const legs = Array.isArray(journey?.legs) ? journey.legs : [];
+  if (legs.length < 2) return [];
+  const results = [];
+  for (let i = 0; i < legs.length - 1; i += 1) {
+    const leg = legs[i];
+    const next = legs[i + 1];
+    results.push({
+      ...getRisk(journey, i),
+      fromLegIndex: i,
+      toLegIndex: i + 1,
+      fromTrain: leg?.train || '',
+      toTrain: next?.train || '',
+    });
+  }
+  return results;
+}
+
+/**
+ * Identify the highest-risk connection in a journey (or return the single-leg result if < 2 legs).
+ */
+export function getHighestRiskConnection(journey) {
+  const connections = getJourneyRisks(journey);
+  if (connections.length === 0) {
+    return { ...getRisk(journey, 0), worstIndex: 0, connectionCount: 0 };
+  }
+
+  let worst = connections[0];
+  for (let i = 1; i < connections.length; i += 1) {
+    const candidate = connections[i];
+    const candidatePriority = RISK_PRIORITY[candidate.level] ?? 0;
+    const worstPriority = RISK_PRIORITY[worst.level] ?? 0;
+    if (candidatePriority > worstPriority) {
+      worst = candidate;
+      continue;
+    }
+    if (candidatePriority === worstPriority) {
+      const candidateMargin = candidate.margin ?? Infinity;
+      const worstMargin = worst.margin ?? Infinity;
+      if (candidateMargin < worstMargin) {
+        worst = candidate;
+      }
+    }
+  }
+
+  return {
+    ...worst,
+    worstIndex: worst.index,
+    connectionCount: connections.length,
+  };
+}
+
+/**
+ * Build chronological timeline items for JourneyDashboard.
+ */
+export function buildTimeline(journey) {
+  const legs = Array.isArray(journey?.legs) ? journey.legs : [];
+  if (legs.length === 0) return [];
+
+  const items = [];
+  const firstLeg = legs[0];
+  const firstDep = parseMinutesOfDay(firstLeg?.departure);
+  items.push({
+    id: `leg-${firstLeg?.id ?? 0}-dep`,
+    time: firstDep === null ? '--:--' : formatMinutes(firstDep),
+    tone: 'scheduled',
+    title: `${firstLeg?.train || 'Train 1'} departs`,
+    detail: `${firstLeg?.from || 'Origin'}${firstLeg?.platform ? ` · Platform ${firstLeg.platform}` : ''}`,
+  });
+
+  for (let i = 0; i < legs.length; i += 1) {
+    const leg = legs[i];
+    const next = legs[i + 1];
+    const isFinal = i === legs.length - 1;
+    const arrMin = parseMinutesOfDay(leg?.arrival);
+    const delay = sanitizeDelay(leg?.delay);
+    const connRisk = !isFinal ? getRisk(journey, i) : null;
+
+    items.push({
+      id: `leg-${leg?.id ?? i}-arr`,
+      time: arrMin === null ? '--:--' : formatMinutes(arrMin),
+      tone: delay > 0 || !isFinal ? 'scheduled' : '',
+      title: isFinal ? 'Final arrival' : 'Scheduled arrival',
+      detail: `${leg?.to || 'Destination'} · ${leg?.train || `Train ${i + 1}`}`,
+    });
+
+    if (delay > 0) {
+      items.push({
+        id: `leg-${leg?.id ?? i}-exp`,
+        time: arrMin === null ? '--:--' : formatMinutes(arrMin + delay),
+        tone: connRisk?.level === 'MISSED' ? 'missed' : 'expected',
+        title: 'Expected arrival',
+        detail: `${leg?.to || 'Destination'} · +${delay} min delay`,
+      });
+    }
+
+    if (!isFinal && next) {
+      const nextDep = parseMinutesOfDay(next?.departure);
+      const tone =
+        connRisk.level === 'MISSED'
+          ? 'missed'
+          : connRisk.level === 'HIGH RISK'
+            ? 'expected'
+            : '';
+
+      let detail = next?.from || leg?.to || 'Interchange';
+      if (connRisk.transferWindow === null) {
+        detail = `${detail} · Schedule time unavailable`;
+      } else if (connRisk.level === 'MISSED') {
+        detail = `${detail} · Missed (${connRisk.transferWindow} min window)`;
+      } else {
+        const marginText = connRisk.margin >= 0 ? `+${connRisk.margin}` : `${connRisk.margin}`;
+        detail = `${detail} · ${connRisk.transferWindow} min window (${marginText} min margin)`;
+      }
+
+      items.push({
+        id: `conn-${leg?.id ?? i}-${next?.id ?? i + 1}`,
+        time: nextDep === null ? '--:--' : formatMinutes(nextDep),
+        tone,
+        title: `Next departure · ${next?.train || `Train ${i + 2}`}`,
+        detail,
+      });
+    }
+  }
+
+  return items;
 }

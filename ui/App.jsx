@@ -9,7 +9,7 @@ import AppShell from './components/AppShell.jsx';
 import { apiFetch } from './services/api.js';
 import { usePersistentState } from './hooks/usePersistentState.js';
 import { requestNotificationAccess, scheduleDeviceNotification } from './platform/native.js';
-import { formatMinutes as fmt, getRisk, minutesOfDay as mins, sampleJourney as sample } from './domain/journey.js';
+import { formatMinutes as fmt, getHighestRiskConnection, minutesOfDay as mins, sampleJourney as sample } from './domain/journey.js';
 
 const LIVE_POLL_MS = 5 * 60 * 1000;
 const isIndianTrain = t => /^\d{5}$/.test(String(t || '').trim());
@@ -21,7 +21,7 @@ export default function App(){
  const [history,setHistory]=usePersistentState('railrelay-history',[]);
  const [previousRisk,setPreviousRisk]=usePersistentState('railrelay-risk','');
  const [tab,setTab]=useState('journey'),[editing,setEditing]=useState(false),[alert,setAlert]=useState(''),[weather,setWeather]=useState(null),[statusData,setStatusData]=useState(null),[quota,setQuota]=useState(null),[refreshing,setRefreshing]=useState(false),[lastUpdate,setLastUpdate]=useState(new Date()),[assistant,setAssistant]=useState(false),[mobile,setMobile]=useState(false);
- const risk=useMemo(()=>getRisk(journey,0),[journey]);
+ const risk=useMemo(()=>getHighestRiskConnection(journey),[journey]);
  const legsRef=useRef(journey.legs);
  legsRef.current=journey.legs;
  const lastFetchRef=useRef(0);

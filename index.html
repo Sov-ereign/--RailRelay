@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#101412" />
+  <title>Fog Mode — Make your connection</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#" aria-label="Fog Mode home"><span class="brand-mark">f<span>.</span></span><span>fog mode</span></a>
+      <div class="side-label">YOUR JOURNEY</div>
+      <button class="nav-item active"><span class="nav-icon">↗</span> My connection <span class="nav-dot"></span></button>
+      <button class="nav-item"><span class="nav-icon">◷</span> Past journeys</button>
+      <div class="side-bottom">
+        <div class="quiet-card"><span class="quiet-icon">⌁</span><p>Travel is unpredictable.<br><b>Your next move doesn’t have to be.</b></p></div>
+        <div class="profile"><div class="avatar">JM</div><div><b>Jamie Morgan</b><small>Traveler</small></div><span class="more">•••</span></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar"><div class="crumb">JOURNEYS <span>/</span> <b>MY CONNECTION</b></div><div class="top-right"><span class="live-pill"><i></i> LIVE JOURNEY</span><button class="help" aria-label="Help">?</button></div></header>
+      <section class="content">
+        <div class="intro"><div><div class="eyebrow">TUESDAY, 17 DECEMBER <span>·</span> HOMEBOUND</div><h1>Let’s get you <em>home.</em></h1><p class="subtitle">We’re keeping an eye on your connection, so you don’t have to.</p></div><button class="edit-btn" id="editBtn"><span>✎</span> Edit journey</button></div>
+
+        <section class="journey-card">
+          <div class="journey-head"><div><span class="label">YOUR ROUTE</span><div class="route-name">Manchester Piccadilly <span class="route-arrow">→</span> York <span class="route-arrow">→</span> Newcastle</div></div><div class="ticket-tag">2 TRAINS <span>·</span> 1 CHANGE</div></div>
+          <div class="route-visual">
+            <div class="station-row"><div class="station start"><span class="station-dot"></span><div><b>Manchester Piccadilly</b><small>Platform 5</small></div></div><div class="station change"><span class="station-dot"></span><div><b>York</b><small>Change here · 12 min transfer</small></div></div><div class="station end"><span class="station-dot"></span><div><b>Newcastle</b><small>Home</small></div></div></div>
+            <div class="track"><div class="track-fill"></div><div class="train-marker">↗</div></div>
+            <div class="leg-times"><div><span>TRAIN 1 · TRANSPENNINE EXPRESS</span><b>14:12 <span>→</span> 16:03</b></div><div><span>TRAIN 2 · LNER</span><b>16:15 <span>→</span> 17:08</b></div></div>
+          </div>
+        </section>
+
+        <div class="section-heading"><div><span class="label">CONNECTION WATCH</span><h2>How’s my connection?</h2></div><span class="updated"><i></i> Updated just now</span></div>
+        <section class="status-grid">
+          <div class="risk-card" id="riskCard"><div class="risk-top"><span class="status-icon" id="statusIcon">!</span><span class="status-word" id="statusWord">AT RISK</span><span class="confidence">62% CONFIDENCE</span></div><h3 id="riskTitle">Your connection is getting tight.</h3><p id="riskCopy">Your first train is running late. You may have <b id="slackText">4 min</b> to change at York.</p><div class="slack-meter"><div class="meter-label"><span>TRANSFER WINDOW</span><b id="meterValue">4 min left</b></div><div class="meter-track"><span id="meterFill"></span></div></div><div class="risk-foot"><span>Typical platform change: <b>8 min</b></span><span class="info" title="Based on the delay update and typical platform change time">ⓘ</span></div></div>
+          <div class="next-card"><div class="next-head"><span class="label">YOUR BACKUP PLAN</span><span class="backup-icon">↗</span></div><h3>If you miss it, catch this:</h3><div class="backup-train"><div class="backup-time">16:45<small>DEPARTS</small></div><div class="backup-line"></div><div class="backup-details"><b>LNER · 1D34</b><span>York <i>→</i> Newcastle</span></div></div><div class="backup-meta"><span>Arrives <b>17:38</b></span><span class="meta-divider"></span><span>+30 min later</span></div><div class="backup-note"><span>↳</span> Your ticket is valid on the next LNER service.</div></div>
+        </section>
+
+        <div class="details-grid">
+          <section class="updates-card"><div class="card-heading"><div><span class="label">TRAIN 1</span><h3>Manchester → York</h3></div><span class="delay-tag"><i></i> 8 MIN LATE</span></div><div class="update-line"><div class="timeline"><i class="on"></i><span></span><i></i></div><div class="update-copy"><b>Last update · 14:58</b><p>Approaching Huddersfield. Estimated arrival at York <strong>16:07</strong>.</p><small>Source: Train operator <span>·</span> 4 min ago</small></div></div><div class="data-note"><span>⌁</span> Updates can be patchy. We factor in a little extra uncertainty.</div></section>
+          <section class="tune-card"><div class="card-heading"><div><span class="label">TRY A SCENARIO</span><h3>What if the delay changes?</h3></div><span class="sliders">☷</span></div><div class="slider-label"><span>Train 1 delay</span><b><span id="delayOutput">8</span> min</b></div><input id="delaySlider" type="range" min="0" max="30" value="8" aria-label="Train delay in minutes"><div class="slider-ends"><span>On time</span><span>30+ min</span></div><div class="simulation-foot"><span class="sim-dot"></span><span id="simulationText">Moving the slider updates your connection risk.</span></div></section>
+        </div>
+
+        <section class="how-card"><div class="how-copy"><span class="label">HOW FOG MODE WORKS</span><h3>A little uncertainty.<br><em>A lot more breathing room.</em></h3><p>We watch for service updates, estimate your real transfer window, then flag a backup before you need one.</p></div><div class="flow"><div class="flow-node"><span class="flow-icon">◷</span><b>Service updates</b><small>EventBridge</small></div><span class="flow-arrow">→</span><div class="flow-node"><span class="flow-icon">⌘</span><b>Risk check</b><small>Lambda</small></div><span class="flow-arrow">→</span><div class="flow-node"><span class="flow-icon">▤</span><b>Your journey</b><small>DynamoDB</small></div><span class="flow-arrow">→</span><div class="flow-node"><span class="flow-icon">♧</span><b>A heads-up</b><small>SNS</small></div></div></section>
+        <footer><span>FOG MODE <i>·</i> LESS GUESSING, MORE GETTING HOME</span><span>Service info may change. Check station boards before travelling.</span></footer>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast" id="toast"><span>✓</span> Journey details saved</div>
+  <dialog id="editDialog"><form method="dialog" id="journeyForm"><div class="dialog-head"><div><span class="label">YOUR JOURNEY</span><h2>Edit your trains</h2></div><button class="close" value="cancel" aria-label="Close">×</button></div><label>Starting station<input value="Manchester Piccadilly"></label><div class="form-row"><label>Change at<input value="York"></label><label>Going to<input value="Newcastle"></label></div><div class="form-row"><label>Train 1 arrival<input type="time" value="16:03" id="arrivalInput"></label><label>Train 2 departure<input type="time" value="16:15" id="departureInput"></label></div><label>Typical time to change platforms <div class="input-suffix"><input type="number" min="1" max="40" value="8" id="transferInput"><span>minutes</span></div></label><div class="dialog-actions"><button class="cancel-btn" value="cancel">Cancel</button><button class="save-btn" id="saveJourney" value="save">Save journey <span>→</span></button></div></form></dialog>
+  <script src="app.js"></script>
+</body>
+</html>

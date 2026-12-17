@@ -415,3 +415,123 @@ export function buildTimeline(journey) {
 
   return items;
 }
+
+export const RISK_RANK = RISK_PRIORITY;
+export const DEFAULT_NOTIFY_PREFS = { enabled: true, mode: 'smart', delaySurge: true, delayJumpMinutes: 10, cooldownMinutes: 10 };
+
+export function getJourneyRiskSummary(journey) {
+  const legs = journey?.legs || [];
+  if (legs.length <= 1) {
+    const single = getRisk(journey, 0);
+    return { worst: single, connections: [] };
+  }
+  const connections = [];
+  for (let i = 0; i < legs.length - 1; i++) {
+    const r = getRisk(journey, i);
+    connections.push({ index: i, fromLeg: legs[i], toLeg: legs[i + 1], station: legs[i + 1].from || legs[i].to, ...r });
+  }
+  const worst = [...connections].sort((a, b) => (RISK_RANK[b.level] ?? 0) - (RISK_RANK[a.level] ?? 0) || (a.slack ?? 999) - (b.slack ?? 999))[0];
+  return { worst, connections };
+}
+
+export function getJourneySignature(journey) {
+  const legs = (journey?.legs || []).map(l => `${l.train || ''}:${l.from || ''}->${l.to || ''}@${l.departure || ''}-${l.arrival || ''}`).join('|');
+  return `${journey?.id || 'active'}::${legs}`;
+}
+
+export function snapshotRiskState(journey) {
+  const summary = getJourneyRiskSummary(journey);
+  const connections = {};
+  for (const c of summary.connections) {
+    const key = `${c.fromLeg.train || c.index}->${c.toLeg.train || c.index + 1}@${c.station}`;
+    connections[key] = {
+      level: c.level,
+      delay: sanitizeDelay(c.fromLeg.delay),
+      actual: c.transferWindow ?? c.actual ?? null,
+      slack: c.slack,
+      station: c.station,
+      train: c.fromLeg.train || `Train ${c.index + 1}`,
+      nextTrain: c.toLeg.train || `Train ${c.index + 2}`,
+      nextDeparture: c.toLeg.departure || '--:--',
+    };
+  }
+  return { journeyKey: getJourneySignature(journey), connections };
+}
+
+export function evaluateRiskNotifications({ journey, previousBaseline, prefs = DEFAULT_NOTIFY_PREFS, existingAlerts = [], now = Date.now() }) {
+  const nextBaseline = snapshotRiskState(journey);
+  if (!previousBaseline || previousBaseline.journeyKey !== nextBaseline.journeyKey) {
+    return { nextBaseline, alerts: [] };
+  }
+  if (!prefs?.enabled) {
+    return { nextBaseline, alerts: [] };
+  }
+  const cooldownMs = Math.max(1, Number(prefs.cooldownMinutes ?? 10)) * 60000;
+  const emitted = [];
+  for (const [connKey, next] of Object.entries(nextBaseline.connections)) {
+    const prev = previousBaseline.connections?.[connKey];
+    if (!prev) continue;
+    const prevRank = RISK_RANK[prev.level] ?? 0;
+    const nextRank = RISK_RANK[next.level] ?? 0;
+    let candidate = null;
+    if (nextRank > prevRank) {
+      if (prefs.mode === 'critical' && next.level === 'MODERATE') continue;
+      const kind = next.level === 'MISSED' ? 'missed' : next.level === 'HIGH RISK' ? 'high-risk' : 'moderate';
+      const title = next.level === 'MISSED'
+        ? `Missed connection at ${next.station}`
+        : next.level === 'HIGH RISK'
+          ? `High connection risk at ${next.station}`
+          : `Tighter connection at ${next.station}`;
+      const body = next.level === 'MISSED'
+        ? `${next.train} (+${next.delay}m) arrives after ${next.nextTrain} departs (${next.nextDeparture}).`
+        : next.actual === null
+          ? `${next.level}: connection timing could not be verified.`
+          : `${next.level}: only ${next.actual} min to change (buffer ${journey.buffer} min).`;
+      candidate = { kind, level: next.level, previousLevel: prev.level, title, body };
+    } else if (nextRank < prevRank) {
+      if (prefs.mode === 'critical') continue;
+      if (prevRank >= 2 || nextRank === 0) {
+        candidate = {
+          kind: 'recovered',
+          level: next.level,
+          previousLevel: prev.level,
+          title: `Connection improved at ${next.station}`,
+          body: next.actual === null
+            ? `${prev.level} → ${next.level}.`
+            : `${prev.level} → ${next.level}. You now have ${next.actual} min to change.`,
+        };
+      }
+    } else if (prefs.delaySurge !== false) {
+      const delta = next.delay - prev.delay;
+      const threshold = nextRank >= 1 ? Number(prefs.delayJumpMinutes || 10) : 15;
+      if (delta >= threshold) {
+        candidate = {
+          kind: 'delay-surge',
+          level: next.level,
+          previousLevel: prev.level,
+          title: `Delay increased on ${next.train}`,
+          body: next.actual === null
+            ? `Delay rose from +${prev.delay}m to +${next.delay}m.`
+            : `Delay rose from +${prev.delay}m to +${next.delay}m. ${next.actual <= 0 ? `Missed by ${Math.abs(next.actual)} min` : `${next.actual} min left at ${next.station}`}.`,
+        };
+      }
+    }
+    if (!candidate) continue;
+    const dedupeKey = candidate.kind === 'delay-surge'
+      ? `${nextBaseline.journeyKey}::${connKey}::${candidate.kind}::${Math.floor(next.delay / 10)}`
+      : `${nextBaseline.journeyKey}::${connKey}::${candidate.kind}::${candidate.level}`;
+    const recentlySent = existingAlerts.some(a => a.dedupeKey === dedupeKey && now - new Date(a.createdAt).getTime() < cooldownMs);
+    if (recentlySent) continue;
+    emitted.push({
+      id: `${now}-${Math.random().toString(36).slice(2, 7)}`,
+      dedupeKey,
+      connKey,
+      station: next.station,
+      train: next.train,
+      ...candidate,
+      read: false,
+      createdAt: new Date(now).toISOString(),
+    });
+  }
+  return { nextBaseline, alerts: emitted };
+}

@@ -13,7 +13,7 @@ async function rail(path,options={}){
  if(!process.env.RAILRADAR_API_KEY) {const e=new Error('RailRadar is not configured. Set RAILRADAR_API_KEY in .env.');e.status=503;throw e}
  const url=new URL(base+path);for(const [k,v] of Object.entries(options.query||{}))if(v!==undefined&&v!=='')url.searchParams.set(k,String(v));
  const key=url.toString();const cached=cache.get(key);
- const minFreshAge=options.bypassCache?15000:cacheMs;
+ const minFreshAge=options.bypassCache?15000:(options.cacheMsOverride||cacheMs);
  if(cached&&Date.now()-cached.time<minFreshAge)return {...cached.body,_cached:true,_cachedAt:cached.time,_quota:quota};
  const response=await fetch(url,{method:options.method||'GET',headers:{Authorization:`Bearer ${process.env.RAILRADAR_API_KEY}`,Accept:'application/json','Content-Type':'application/json'},body:options.body?JSON.stringify(options.body):undefined,signal:AbortSignal.timeout(12000)});
  const limitMonth=response.headers.get('x-ratelimit-limit-month'),remainingMonth=response.headers.get('x-ratelimit-remaining-month'),limitMin=response.headers.get('x-ratelimit-limit-min'),remainingMin=response.headers.get('x-ratelimit-remaining-min');
@@ -68,7 +68,85 @@ app.get('/api/trains/:number/coaches',route(async(req,res)=>res.json(await rail(
 app.get('/api/stations/:code/live',route(async(req,res)=>res.json(await rail(`/stations/${encodeURIComponent(req.params.code)}/live`,{query:{hours:req.query.hours||4}}))));
 app.get('/api/stations/:code/trains',route(async(req,res)=>res.json(await rail(`/stations/${encodeURIComponent(req.params.code)}/trains`))));
 app.post('/api/journeys/plan',route(async(req,res)=>res.json(await rail('/journeys/plan',{method:'POST',body:req.body}))));
-app.get('/api/alternatives',route(async(req,res)=>res.json(await rail('/trains/between/'+encodeURIComponent(req.query.from||'')+'/'+encodeURIComponent(req.query.to||''),{query:{date:req.query.date,live:true}}))));
+const hhmm=v=>{const m=String(v||'').match(/(\d{2}:\d{2})/);return m?m[1]:null};
+const toMins=v=>{const m=hhmm(v);if(!m)return null;const [h,min]=m.split(':').map(Number);return h*60+min};
+const addMins=(v,d)=>{const t=toMins(v);if(t===null)return null;const m=((t+Number(d||0))%1440+1440)%1440;return `${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`};
+const shiftDate=(iso,days)=>{const d=new Date(`${iso}T12:00:00Z`);d.setUTCDate(d.getUTCDate()+days);return d.toISOString().slice(0,10)};
+async function resolveStationCode(raw){
+ const s=String(raw||'').trim();
+ if(!s)return null;
+ if(s.includes(' · ')){const code=s.split(' · ')[0].trim().toUpperCase();if(/^[A-Z0-9]{1,5}$/.test(code))return code}
+ if(/^[A-Z0-9]{1,5}$/i.test(s)&&!s.includes(' '))return s.toUpperCase();
+ const res=await rail('/lookup/search/stations',{query:{q:s.slice(0,100),limit:5},cacheMsOverride:1800000});
+ const list=res.data||[];
+ const exact=list.find(x=>x.code?.toUpperCase()===s.toUpperCase()||x.name?.toLowerCase()===s.toLowerCase());
+ return (exact||list[0])?.code||null;
+}
+app.get('/api/alternatives',route(async(req,res)=>{
+ if(!process.env.RAILRADAR_API_KEY)return res.json({available:false,source:'unconfigured',message:'RailRadar API key is not configured.',alternatives:[]});
+ const rawFrom=String(req.query.from||'').trim(),rawTo=String(req.query.to||'').trim();
+ const excludeTrain=String(req.query.excludeTrain||'').trim();
+ const hasExplicitCodes=Boolean(req.query.fromCode&&req.query.toCode);
+ if(!hasExplicitCodes&&excludeTrain&&!/^\d{5}$/.test(excludeTrain)){
+  return res.json({available:false,source:'demo',message:'Alternative search works with Indian Railways routes. Plan a route in Find & track trains to see live backups.',alternatives:[]});
+ }
+ const fromCode=req.query.fromCode?String(req.query.fromCode).trim().toUpperCase():await resolveStationCode(rawFrom);
+ const toCode=req.query.toCode?String(req.query.toCode).trim().toUpperCase():await resolveStationCode(rawTo);
+ if(!fromCode||!toCode){
+  return res.json({available:false,source:'unmatched',message:'Could not match both stations to Indian Railways station codes.',alternatives:[]});
+ }
+ const baseDate=String(req.query.date||new Date().toISOString().slice(0,10)).slice(0,10);
+ const isNextDay=req.query.nextDay==='1';
+ const queryDate=isNextDay?shiftDate(baseDate,1):baseDate;
+ const after=hhmm(req.query.after);
+ const afterMins=toMins(after);
+ const buffer=Math.max(0,Number(req.query.buffer||8));
+ const resBody=await rail(`/trains/between/${encodeURIComponent(fromCode)}/${encodeURIComponent(toCode)}`,{query:{date:queryDate,live:'true'},bypassCache:req.query.fresh==='1',cacheMsOverride:600000});
+ const data=resBody.data||{};
+ const rawTrains=Array.isArray(data.trains)?data.trains:[];
+ const mapped=rawTrains.filter(t=>String(t.train?.number||'')!==excludeTrain).map(t=>{
+  const dep=hhmm(t.from?.departure)||'00:00';
+  const arr=hhmm(t.to?.arrival)||'00:00';
+  const delay=Math.max(0,Number(t.live?.delayMinutes||0));
+  const expDep=hhmm(t.live?.expectedArrivalTime)||addMins(dep,delay)||dep;
+  const expDepMins=toMins(expDep);
+  let waitMinutes=null;
+  if(afterMins!==null&&expDepMins!==null){
+   waitMinutes=isNextDay?(expDepMins-afterMins+1440):(expDepMins-afterMins);
+  }
+  return {
+   trainNumber:String(t.train?.number||''),
+   trainName:t.train?.name||'',
+   trainType:t.train?.type||'Indian Railways',
+   fromCode:t.from?.code||fromCode,
+   fromName:t.from?.name||rawFrom,
+   toCode:t.to?.code||toCode,
+   toName:t.to?.name||rawTo,
+   departure:dep,
+   expectedDeparture:expDep,
+   arrival:arr,
+   durationMinutes:Number(t.duration||0),
+   delayMinutes:delay,
+   platform:t.live?.platform||'',
+   waitMinutes,
+   meetsBuffer:waitMinutes===null?true:waitMinutes>=buffer,
+   liveType:t.live?.type||null
+  };
+ }).filter(x=>x.waitMinutes===null||x.waitMinutes>=0);
+ mapped.sort((a,b)=>Number(b.meetsBuffer)-Number(a.meetsBuffer)||(a.waitMinutes??0)-(b.waitMinutes??0)||(a.durationMinutes||9999)-(b.durationMinutes||9999));
+ res.json({
+  available:true,
+  source:'railradar',
+  from:data.from||{code:fromCode,name:rawFrom},
+  to:data.to||{code:toCode,name:rawTo},
+  date:queryDate,
+  nextDay:isNextDay,
+  totalFound:rawTrains.length,
+  alternatives:mapped.slice(0,5),
+  cached:Boolean(resBody._cached),
+  quota:resBody._quota||quota
+ });
+}));
 app.get('/api/weather',route(async(req,res)=>{
  const station=String(req.query.station||'').trim().slice(0,120);
  if(!station)return res.status(400).json({available:false,error:'A station name is required.'});

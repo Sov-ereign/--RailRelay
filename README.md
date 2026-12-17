@@ -11,11 +11,17 @@ npm run dev
 
 The frontend is served at the Vite URL. Run `npm run server` in another terminal to enable the API proxy at `http://localhost:4000`.
 
+## Deploy the frontend to Vercel
+
+Import this repository in Vercel with the repository root as the project root. `vercel.json` configures the Vite production build, `dist` output, and SPA fallback. Vercel builds use root-relative asset URLs; Capacitor builds continue using relative URLs.
+
+For live train, weather, and assistant data, deploy the API separately and set `VITE_API_BASE_URL` in the Vercel project's Production and Preview environment variables to that backend's HTTPS origin (for example, `https://api.example.com`, with no trailing slash). Add the Vercel deployment origin(s) to the backend's `CORS_ORIGINS`, then redeploy the frontend after changing its environment variable. Keep RailRadar, OpenWeather, and Gemini secrets in the backend only; Vite environment values are included in the browser bundle. The frontend can deploy without a backend, but API-powered features will be unavailable.
+
 ## Project layout
 
 - Frontend source lives at the repository root (`index.html`, `src.jsx`) and in `ui/`.
 - API service and its package manifest live in `backend/`.
-- Journey draft and history are stored in browser local storage. The API currently keeps journeys and in-app alerts in memory; restart clears them.
+- Journey draft, monitoring preference, notification rules, and history are stored in browser local storage (Capacitor Preferences on device). The API currently keeps journeys and in-app alerts in memory; restart clears them.
 
 ## Journey planner
 
@@ -23,7 +29,7 @@ Open **Find & track trains → Journey planner**. Search station names or codes 
 
 ## Data integrations
 
-Train status, alternative schedules, and weather responses are marked as demo or unavailable until a data provider is configured. Set `TRAIN_API_URL` only after adding a provider adapter in `backend/server.js`; do not present demo estimates as live status. `GET /api/health`, `GET /api/status`, `GET /api/alternatives`, `GET /api/weather`, and journey/alert routes are available. The interval monitor demonstrates risk reevaluation. Production deployment should trigger the same logic from EventBridge, store journeys in DynamoDB, and deliver alerts through SNS, with provider credentials managed as secrets.
+Train status, alternative schedules, and weather responses are marked as demo or unavailable until a data provider is configured. Set `TRAIN_API_URL` only after adding a provider adapter in `backend/server.js`; do not present demo estimates as live status. `GET /api/health`, `GET /api/status`, `GET /api/alternatives`, `GET /api/weather`, and journey/alert routes are available. The app checks tracked legs every five minutes while open, refreshes on return to the foreground, recalculates connection risk, and records configured in-app/device alerts. Monitoring can be paused from the header. Browser and native background suspension stops these client-side checks; always-on monitoring needs a deployed scheduler, persistent journey storage, and push delivery. Production deployment can run the same logic from EventBridge, store journeys in DynamoDB, and deliver alerts through SNS, with provider credentials managed as secrets.
 
 ## Risk estimate
 

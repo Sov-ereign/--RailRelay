@@ -1,5 +1,6 @@
-import React from 'react';
-import { Bell, BellOff, Check, CheckCheck, Sparkles, Trash2, TriangleAlert, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Bell, BellOff, Check, CheckCheck, Cloud, Sparkles, Trash2, TriangleAlert, X } from 'lucide-react';
+import { summarizeAlerts } from '../domain/journey.js';
 
 const badgeLabel = a => a.kind === 'recovered' ? 'RECOVERED' : a.kind === 'delay-surge' ? 'DELAY SURGE' : a.level;
 
@@ -13,10 +14,18 @@ export default function NotificationCenter({
  onUpdatePrefs,
  permission,
  onEnablePermission,
- onSendTest
+ onSendTest,
+ onOpenSummary,
+ awsInfo,
+ passengerPhone = '',
+ onSavePhone,
+ onTestSms
 }) {
+ const [phoneInput, setPhoneInput] = useState(passengerPhone);
+ useEffect(() => { setPhoneInput(passengerPhone); }, [passengerPhone]);
  if (!open) return null;
  const unreadCount = alerts.filter(a => !a.read).length;
+ const digest = summarizeAlerts(alerts);
  const permLabel = permission === 'granted'
   ? 'Device notifications active'
   : permission === 'denied'
@@ -90,9 +99,34 @@ export default function NotificationCenter({
     </label>
    </div>
 
+   <div className="notify-cloud">
+    <div className="notify-cloud-head">
+     <span><Cloud size={11} /> SMS alerts (SNS · DynamoDB)</span>
+     <small className={awsInfo?.snsConfigured ? 'cloud-on' : ''}>{awsInfo?.snsConfigured ? 'AWS READY' : 'LOCAL MODE'}</small>
+    </div>
+    <form
+     className="notify-cloud-form"
+     onSubmit={e => { e.preventDefault(); onSavePhone?.(phoneInput.trim()); }}
+    >
+     <input
+      value={phoneInput}
+      onChange={e => setPhoneInput(e.target.value)}
+      placeholder="+919876543210"
+      aria-label="Mobile number for SMS alerts"
+     />
+     <button type="submit" className="notify-chip-btn primary">Sync</button>
+     <button type="button" className="notify-chip-btn" onClick={() => onTestSms?.(phoneInput.trim())}>SMS</button>
+    </form>
+   </div>
+
    <div className="notify-feed-head">
     <span className="label">RECENT ALERTS ({alerts.length})</span>
     <div className="notify-feed-actions">
+     {alerts.length > 0 && onOpenSummary && (
+      <button type="button" onClick={onOpenSummary}>
+       <Sparkles size={12} /> AI summary
+      </button>
+     )}
      {unreadCount > 0 && (
       <button type="button" onClick={onMarkAllRead}>
        <CheckCheck size={12} /> Mark read
@@ -105,6 +139,16 @@ export default function NotificationCenter({
      )}
     </div>
    </div>
+
+   {alerts.length > 0 && (
+    <div className="notify-digest">
+     <div className="notify-digest-top">
+      <span className="label">ALERT SUMMARY</span>
+      <b>{digest.headline}</b>
+     </div>
+     <p>{digest.text}</p>
+    </div>
+   )}
 
    <div className="notify-feed">
     {alerts.length === 0 ? (

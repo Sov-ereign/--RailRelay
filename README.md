@@ -44,3 +44,7 @@ Build and sync web assets with `npm run cap:sync`. Create the platform projects 
 ## Station weather and fog
 
 The dashboard calls `GET /api/weather?station=...`. The backend geocodes the Indian station name and fetches OpenWeather current conditions, then normalizes visibility, temperature, humidity, fog/mist/haze classification, severity, observation time, and a passenger advisory. Set `OPENWEATHER_API_KEY` only in the backend environment. Weather and geocoding responses are cached in memory for ten minutes per station to respect provider update cadence. These are nearby weather estimates, not official railway operational alerts.
+
+### Station weather and journey forecast
+
+The journey dashboard requests current weather for each distinct station represented in the saved train legs. The existing RailRadar station lookup does not provide station coordinates in the planner flow, so the backend resolves station names with OpenWeather geocoding and caches those coordinates. Set `OPENWEATHER_API_KEY` only in the backend environment; it is never sent from the browser. Current conditions use `/data/2.5/weather`; `/data/2.5/forecast` is requested for the journey date and reports a clear unavailable message when the date falls outside the provider's forecast window or the account cannot access the endpoint. Fog codes include mist, smoke, haze, and fog; visibility is reported separately as poor visibility. Weather is informational and does not imply a train delay.

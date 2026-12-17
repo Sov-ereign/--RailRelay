@@ -42,7 +42,7 @@ export default function App(){
     return {legId:leg.id,ok:r.ok,status:r.status,body};
    }));
    const wr=await wrPromise;
-   if(wr.ok){const w=await wr.json();setWeather(w);}
+   const weatherBody=await wr.json().catch(()=>({available:false,error:'Weather service response was invalid.'}));setWeather(weatherBody);
    const first=statusResults[0];
    if(first){
     if(first.body?.quota)setQuota(first.body.quota);

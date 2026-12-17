@@ -7,7 +7,7 @@ app.use((req,res,next)=>{const origin=req.headers.origin;if(origin&&corsOrigins.
 app.use(express.json({limit:'64kb'}));
 const port=Number(process.env.PORT||4000),base='https://api.railradar.in/v1';
 const cacheMs=Number(process.env.RAILRADAR_CACHE_MS||180000);
-const journeys=new Map(), alerts=new Map(), cache=new Map();
+const journeys=new Map(), alerts=new Map(), cache=new Map(), weatherCache=new Map(), weatherPlaces=new Map();
 let quota=null;
 async function rail(path,options={}){
  if(!process.env.RAILRADAR_API_KEY) {const e=new Error('RailRadar is not configured. Set RAILRADAR_API_KEY in .env.');e.status=503;throw e}
@@ -22,7 +22,7 @@ async function rail(path,options={}){
  if(!response.ok){const e=new Error(body.error?.message||body.message||`RailRadar error (${response.status})`);e.status=response.status;e.details=body.error||body;throw e}
  const now=Date.now();cache.set(key,{time:now,body});return {...body,_cached:false,_cachedAt:now,_quota:quota};
 }
-const route=fn=>(req,res)=>Promise.resolve(fn(req,res)).catch(e=>res.status(e.status||502).json({error:e.message,details:e.details||null,source:'railradar',quota}));
+const route=(fn,source='railradar')=>(req,res)=>Promise.resolve(fn(req,res)).catch(e=>res.status(e.status||502).json({error:e.message,details:e.details||null,source,quota}));
 app.get('/api/health',(_req,res)=>res.json({ok:true,provider:process.env.RAILRADAR_API_KEY?'railradar':'unconfigured',cacheMs,quota}));
 app.get('/api/status',route(async(req,res)=>{
  const train=String(req.query.train||'').trim();
@@ -69,7 +69,30 @@ app.get('/api/stations/:code/live',route(async(req,res)=>res.json(await rail(`/s
 app.get('/api/stations/:code/trains',route(async(req,res)=>res.json(await rail(`/stations/${encodeURIComponent(req.params.code)}/trains`))));
 app.post('/api/journeys/plan',route(async(req,res)=>res.json(await rail('/journeys/plan',{method:'POST',body:req.body}))));
 app.get('/api/alternatives',route(async(req,res)=>res.json(await rail('/trains/between/'+encodeURIComponent(req.query.from||'')+'/'+encodeURIComponent(req.query.to||''),{query:{date:req.query.date,live:true}}))));
-app.get('/api/weather',(_req,res)=>res.json({available:false,summary:'Weather provider not configured',advisory:'Weather updates are not currently available.'}));
+app.get('/api/weather',route(async(req,res)=>{
+ const station=String(req.query.station||'').trim().slice(0,120);
+ if(!station)return res.status(400).json({available:false,error:'A station name is required.'});
+ if(!process.env.OPENWEATHER_API_KEY)return res.status(503).json({available:false,source:'unconfigured',error:'OpenWeather API key is not configured.'});
+ const cacheKey=station.toLocaleLowerCase();const old=weatherCache.get(cacheKey);
+ if(old&&Date.now()-old.cachedAt<600000)return res.json({...old.data,cached:true});
+ let place=weatherPlaces.get(cacheKey);
+ if(!place){
+  const q=station.includes('·')?station.split('·').slice(1).join('·').trim():station;
+  const geoUrl=new URL('https://api.openweathermap.org/geo/1.0/direct');geoUrl.searchParams.set('q',`${q},IN`);geoUrl.searchParams.set('limit','1');geoUrl.searchParams.set('appid',process.env.OPENWEATHER_API_KEY);
+  const gr=await fetch(geoUrl,{signal:AbortSignal.timeout(10000)});if(!gr.ok){const e=new Error(gr.status===401?'OpenWeather rejected the API key. Check that the key is active.':`OpenWeather geocoding failed (${gr.status}).`);e.status=gr.status===401?503:502;throw e}
+  const matches=await gr.json();place=matches?.[0];if(!place)return res.status(404).json({available:false,source:'openweather',station,error:'Could not locate this station for weather lookup.'});weatherPlaces.set(cacheKey,place);
+ }
+ const weatherUrl=new URL('https://api.openweathermap.org/data/2.5/weather');weatherUrl.searchParams.set('lat',place.lat);weatherUrl.searchParams.set('lon',place.lon);weatherUrl.searchParams.set('units','metric');weatherUrl.searchParams.set('appid',process.env.OPENWEATHER_API_KEY);
+ const wr=await fetch(weatherUrl,{signal:AbortSignal.timeout(10000)});if(!wr.ok){const e=new Error(wr.status===401?'OpenWeather rejected the API key. Check that the key is active.':`OpenWeather current-weather request failed (${wr.status}).`);e.status=wr.status===401?503:502;throw e}
+ const raw=await wr.json(),condition=raw.weather?.[0],visibilityKm=raw.visibility==null?null:Number((raw.visibility/1000).toFixed(1));
+ const isFog=[701,721,741].includes(condition?.id)||visibilityKm!==null&&visibilityKm<=2;
+ const severity=visibilityKm!==null&&visibilityKm<=0.5?'high':isFog?'moderate':['Thunderstorm','Rain','Snow'].includes(condition?.main)?'caution':'clear';
+ let advisory='No fog or severe visibility issue reported near this station.';
+ if(isFog)advisory=visibilityKm!==null&&visibilityKm<=0.5?'Very low visibility reported nearby. Allow extra time around the station and check railway announcements.':'Fog, mist, or haze reported nearby. Allow extra time for outdoor transfers.';
+ else if(severity==='caution')advisory=`${condition.main} reported nearby. Allow extra time for outdoor transfers and check railway announcements.`;
+ const data={available:true,source:'openweather',station,location:place.name,country:place.country,summary:condition?.description||condition?.main||'Current conditions',condition:condition?.main||'Unknown',conditionId:condition?.id??null,isFog,visibility:visibilityKm,temperatureC:raw.main?.temp??null,feelsLikeC:raw.main?.feels_like??null,humidity:raw.main?.humidity??null,windSpeedMs:raw.wind?.speed??null,severity,advisory,observedAt:raw.dt?new Date(raw.dt*1000).toISOString():null,updatedAt:new Date().toISOString()};
+ weatherCache.set(cacheKey,{cachedAt:Date.now(),data});res.json(data);
+},'openweather'));
 app.post('/api/journeys',(req,res)=>{const j=req.body;if(!j?.source||!j?.destination||!Array.isArray(j.legs)||!j.legs.length)return res.status(400).json({error:'source, destination, and at least one leg are required'});const id=j.id||randomUUID(),saved={...j,id,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};journeys.set(id,saved);res.status(201).json(saved)});
 app.get('/api/journeys/:id',(req,res)=>{const j=journeys.get(req.params.id);j?res.json(j):res.status(404).json({error:'Journey not found'})});
 app.put('/api/journeys/:id',(req,res)=>{if(!journeys.has(req.params.id))return res.status(404).json({error:'Journey not found'});const j={...req.body,id:req.params.id,updatedAt:new Date().toISOString()};journeys.set(req.params.id,j);res.json(j)});

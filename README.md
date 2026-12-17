@@ -15,7 +15,7 @@ The frontend is served at the Vite URL. Run `npm run server` in another terminal
 
 - Frontend source lives at the repository root (`index.html`, `src.jsx`) and in `ui/`.
 - API service and its package manifest live in `backend/`.
-- Journey draft and history are stored in browser local storage. The API currently keeps journeys and in-app alerts in memory; restart clears them.
+- Journey draft, monitoring preference, notification rules, and history are stored in browser local storage (Capacitor Preferences on device). The API currently keeps journeys and in-app alerts in memory; restart clears them.
 
 ## Journey planner
 
@@ -23,7 +23,7 @@ Open **Find & track trains → Journey planner**. Search station names or codes 
 
 ## Data integrations
 
-Train status, alternative schedules, and weather responses are marked as demo or unavailable until a data provider is configured. Set `TRAIN_API_URL` only after adding a provider adapter in `backend/server.js`; do not present demo estimates as live status. `GET /api/health`, `GET /api/status`, `GET /api/alternatives`, `GET /api/weather`, and journey/alert routes are available. The interval monitor demonstrates risk reevaluation. Production deployment should trigger the same logic from EventBridge, store journeys in DynamoDB, and deliver alerts through SNS, with provider credentials managed as secrets.
+Train status, alternative schedules, and weather responses are marked as demo or unavailable until a data provider is configured. Set `TRAIN_API_URL` only after adding a provider adapter in `backend/server.js`; do not present demo estimates as live status. `GET /api/health`, `GET /api/status`, `GET /api/alternatives`, `GET /api/weather`, and journey/alert routes are available. The app checks tracked legs every five minutes while open, refreshes on return to the foreground, recalculates connection risk, and records configured in-app/device alerts. Monitoring can be paused from the header. Browser and native background suspension stops these client-side checks; always-on monitoring needs a deployed scheduler, persistent journey storage, and push delivery. Production deployment can run the same logic from EventBridge, store journeys in DynamoDB, and deliver alerts through SNS, with provider credentials managed as secrets.
 
 ## Risk estimate
 

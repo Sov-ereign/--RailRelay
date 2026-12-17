@@ -1,4 +1,14 @@
-export const sampleJourney = { id:'demo',source:'Manchester Piccadilly',destination:'Newcastle',date:new Date().toISOString().slice(0,10),buffer:8,legs:[{id:1,from:'Manchester Piccadilly',to:'York',operator:'TransPennine Express',train:'1P42',departure:'14:12',arrival:'16:03',delay:8,platform:'5'},{id:2,from:'York',to:'Newcastle',operator:'LNER',train:'1D34',departure:'16:15',arrival:'17:08',delay:0,platform:'9'}]};
+export function createDraftJourney(){
+ const id=(typeof crypto!=='undefined'&&crypto.randomUUID)?crypto.randomUUID():`trip-${Date.now()}`;
+ return {
+  id,
+  source:'',
+  destination:'',
+  date:new Date().toISOString().slice(0,10),
+  buffer:8,
+  legs:[{id:Date.now(),from:'',to:'',operator:'Indian Railways',train:'',departure:'08:00',arrival:'12:00',delay:0,platform:''}]
+ };
+}
 export const minutesOfDay = value => {const [h,m]=String(value||'00:00').split(':').map(Number);return h*60+m};
 export const formatMinutes = value => {
  const m = ((Math.round(Number(value) || 0) % 1440) + 1440) % 1440;
@@ -6,8 +16,10 @@ export const formatMinutes = value => {
 };
 export const levelClass = value => value.toLowerCase().replace(' ','-');
 export function getRisk(journey,index=0){
- if(index>=journey.legs.length-1)return{level:'LOW',slack:null,actual:null,gap:null,text:'Final leg of your journey.'};
- const leg=journey.legs[index],next=journey.legs[index+1];let gap=minutesOfDay(next.departure)-minutesOfDay(leg.arrival);if(gap<0)gap+=1440;
+ const legs=journey?.legs||[];
+ if(!legs.length)return{level:'LOW',slack:null,actual:null,gap:null,text:'Add or plan a train journey to begin live monitoring.'};
+ if(index>=legs.length-1)return{level:'LOW',slack:null,actual:null,gap:null,text:'Direct / final leg of your journey.'};
+ const leg=legs[index],next=legs[index+1];let gap=minutesOfDay(next.departure)-minutesOfDay(leg.arrival);if(gap<0)gap+=1440;
  const actual=gap-Number(leg.delay||0),reserve=Math.max(2,Math.ceil(journey.buffer*.3)),slack=actual-journey.buffer;
  if(actual<=0)return{level:'MISSED',slack,actual,gap,text:`Your train is expected ${Math.abs(actual)} minutes after the next service leaves.`};
  if(slack<reserve)return{level:'HIGH RISK',slack,actual,gap,text:`Only ${actual} minutes to change. Your personal buffer is ${journey.buffer} minutes.`};
@@ -182,4 +194,24 @@ export function evaluateRiskNotifications({ journey, previousBaseline, prefs = D
   });
  }
  return { nextBaseline, alerts: emitted };
+}
+
+export function summarizeAlerts(alerts = []){
+ if(!Array.isArray(alerts)||!alerts.length){
+  return { total: 0, unread: 0, critical: 0, moderate: 0, recovered: 0, headline: 'All quiet', text: 'No connection risk changes recorded yet.' };
+ }
+ const unread=alerts.filter(a=>!a.read).length;
+ const critical=alerts.filter(a=>['MISSED','HIGH RISK','delay-surge'].includes(a.kind)||['MISSED','HIGH RISK'].includes(a.level)).length;
+ const moderate=alerts.filter(a=>a.kind==='moderate'||a.level==='MODERATE').length;
+ const recovered=alerts.filter(a=>a.kind==='recovered').length;
+ const latest=alerts[0];
+ const parts=[];
+ if(critical)parts.push(`${critical} critical`);
+ if(moderate)parts.push(`${moderate} moderate`);
+ if(recovered)parts.push(`${recovered} improved`);
+ const headline=critical>0
+  ?`${critical} critical · ${alerts.length} total`
+  :`${alerts.length} update${alerts.length===1?'':'s'} logged`;
+ const text=`${parts.join(' · ')||'Logged updates'}. Latest: ${latest.title}.`;
+ return { total: alerts.length, unread, critical, moderate, recovered, headline, text };
 }

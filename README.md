@@ -1,50 +1,72 @@
 # RailRelay
 
-React journey planner for multi-leg rail trips, connection risk estimates, notifications, journey history, and a separate API backend.
+React and Capacitor journey monitor for multi-leg Indian Railways trips, live train delay tracking, connection risk estimates, alternative train suggestions, smart notifications, AI travel briefings, and an AWS-ready serverless backend.
 
-## Run it
+## Run locally
 
 ```sh
 npm install
 npm run dev
 ```
 
-The frontend is served at the Vite URL. Run `npm run server` in another terminal to enable the API proxy at `http://localhost:4000`.
+The frontend is served at the Vite URL (`http://localhost:5173/`). Run `npm run server` in another terminal to enable the API backend at `http://localhost:4000` (configure keys in `.env` based on [`.env.example`](.env.example)).
 
 ## Deploy the frontend to Vercel
 
 Import this repository in Vercel with the repository root as the project root. `vercel.json` configures the Vite production build, `dist` output, and SPA fallback. Vercel builds use root-relative asset URLs; Capacitor builds continue using relative URLs.
 
-For live train, weather, and assistant data, deploy the API separately and set `VITE_API_BASE_URL` in the Vercel project's Production and Preview environment variables to that backend's HTTPS origin (for example, `https://api.example.com`, with no trailing slash). Add the Vercel deployment origin(s) to the backend's `CORS_ORIGINS`, then redeploy the frontend after changing its environment variable. Keep RailRadar, OpenWeather, and Gemini secrets in the backend only; Vite environment values are included in the browser bundle. The frontend can deploy without a backend, but API-powered features will be unavailable.
+For live train, weather, and assistant data, deploy the API separately and set `VITE_API_BASE_URL` in the Vercel project's Production and Preview environment variables to that backend's HTTPS origin (for example, `https://api.example.com`, with no trailing slash). Add the Vercel deployment origin(s) to the backend's `CORS_ORIGINS`, then redeploy the frontend after changing its environment variable. Keep `RAILRADAR_API_KEY`, `OPENWEATHER_API_KEY`, `GEMINI_API_KEY`, and AWS credentials in the backend only; Vite environment values are included in the browser bundle.
 
 ## Project layout
 
-- Frontend source lives at the repository root (`index.html`, `src.jsx`) and in `ui/`.
-- API service and its package manifest live in `backend/`.
-- Journey draft, monitoring preference, notification rules, and history are stored in browser local storage (Capacitor Preferences on device). The API currently keeps journeys and in-app alerts in memory; restart clears them.
+- Frontend source lives at the repository root (`index.html`, `src.jsx`) and in `ui/` (`components/`, `domain/`, `hooks/`, `platform/`, `services/`).
+- Backend API, RailRadar client, and DynamoDB/SNS storage adapters live in `backend/` (`server.js`, `railradar.js`, `aws.js`).
+- AWS SAM infrastructure template and Lambda handlers live in `aws/` (`template.yaml`, `monitor.mjs`, `api.mjs`).
+- Journey state, monitoring preference, notification rules, and history are persisted locally in browser `localStorage` (or Capacitor `Preferences` on device) and synced to the backend (`DynamoDB` when configured, or in-memory fallback for local dev).
 
-## Journey planner
+## Dynamic journeys & live delay tracking
 
-Open **Find & track trains → Journey planner**. Search station names or codes and choose autocomplete values (shown as `CODE · Station name`), select the travel date, and search live timetable services. Add one or more service legs; for a transfer, search the next source/destination pair and add its service. Confirm the legs connect, then save the itinerary to the monitoring dashboard. Each leg includes its train number/name, segment stations, scheduled departure/arrival, and reported delay when supplied by the provider.
+The dashboard starts with no static demo trip. On **My journey**, you can:
+- **Track a train right now:** enter any 5-digit Indian Railways train number to pull its live route, stops, platform, and running delay from RailRadar.
+- **Open journey planner:** search origin and destination stations (`CODE · Station name`), compare direct and multi-leg connecting itineraries, and save one to the dashboard.
+- **Enter manually:** build or edit legs with custom station names, times, and transfer buffers.
 
-## Data integrations
+When monitoring is active (`MONITORING` toggle in the header), the dashboard polls `GET /api/status` every 5 minutes while visible (and on return to the foreground) with a 3-minute backend cache to conserve RailRadar's 500/month free-tier quota. Delays and platforms automatically recalculate connection risk and update the chronological **Journey timeline**.
 
-Train status, alternative schedules, and weather responses are marked as demo or unavailable until a data provider is configured. Set `TRAIN_API_URL` only after adding a provider adapter in `backend/server.js`; do not present demo estimates as live status. `GET /api/health`, `GET /api/status`, `GET /api/alternatives`, `GET /api/weather`, and journey/alert routes are available. The app checks tracked legs every five minutes while open, refreshes on return to the foreground, recalculates connection risk, and records configured in-app/device alerts. Monitoring can be paused from the header. Browser and native background suspension stops these client-side checks; always-on monitoring needs a deployed scheduler, persistent journey storage, and push delivery. Production deployment can run the same logic from EventBridge, store journeys in DynamoDB, and deliver alerts through SNS, with provider credentials managed as secrets.
+## Risk estimate & alternative trains
 
-## Risk estimate
+- Risk (`LOW`, `MODERATE`, `HIGH RISK`, `MISSED`) is estimated from scheduled change time, live reported delay, and your personal transfer buffer across all connecting legs.
+- `GET /api/alternatives` queries RailRadar `/trains/between/:from/:to` (cached 10 minutes), filters for catchable departures after your expected arrival (or next day via `nextDay=1`), ranks options by buffer fit, and lets you switch your connecting leg in one click.
 
-Risk is estimated from scheduled change time, reported delay, and the passenger's selected platform-change buffer. HIGH RISK and MISSED are based on those inputs; the app does not yet know station-specific platform layouts, delay confidence, or verified next-train availability.
+## Smart notifications & AI travel assistant
 
+- **Smart notifications (`NotificationCenter`):** tracks per-connection risk baselines with a 700ms debounce and 10-minute cooldown deduplication to emit escalations, recoveries, and `+10m` delay-surge alerts across in-app toasts, Web/Capacitor local notifications, and optional AWS SNS SMS/topic delivery.
+- **AI Travel Assistant & alert summaries (`POST /api/assistant`):** provides live **Journey brief** and **Alert summary** digests plus interactive Q&A (including `+Nm` delay what-if scenarios). Works out of the box with a local rule-based engine and upgrades to Gemini (`gemini-4-hydrogen` via the Interactions API) when `GEMINI_API_KEY` is set.
+
+## AWS serverless architecture (EventBridge, Lambda, DynamoDB, SNS)
+
+`aws/template.yaml` defines the production AWS SAM stack:
+- **EventBridge (`TrainWatchSchedule`):** triggers `MonitorFunction` periodically (`rate(15 minutes)` by default, configurable via `MonitorScheduleExpression`).
+- **Lambda (`MonitorFunction` & `ApiFunction`):** `aws/monitor.mjs` executes `runMonitorCycle` to check active journeys, recalculate delays and connection risk, and store snapshots; `aws/api.mjs` wraps the Express API for API Gateway HTTP API.
+- **DynamoDB (`RailRelayTable`):** single-table store (`PK`/`SK` + `GSI1` + TTL) for journeys (`META`), latest status snapshots (`STATUS#LATEST`), and alerts (`ALERT#...`).
+- **SNS (`RailRelayAlertsTopic` + SMS):** sends transactional SMS to passengers' E.164 phone numbers and/or publishes alerts to topic/email subscribers.
+
+Available backend routes include `GET /api/health`, `GET /api/status`, `GET /api/alternatives`, `GET /api/weather`, `GET/POST/PUT /api/journeys`, `GET /api/journeys/:id/status`, `GET/POST /api/alerts`, `POST /api/monitor/run`, and `POST /api/assistant`.
+
+### Deploying the AWS stack
+
+```sh
+sam build -t aws/template.yaml
+sam deploy --guided
+```
+
+Provide `RailRadarApiKey` (and optionally `OpenWeatherApiKey`, `GeminiApiKey`, `AlertEmail`, and `MonitorScheduleExpression`), then point `VITE_API_BASE_URL` to the stack's `ApiUrl` output. To run the local Express server against deployed AWS resources, set `AWS_REGION`, `DYNAMODB_TABLE`, `SNS_TOPIC_ARN`, and `SNS_SMS_ENABLED=true` in `.env`.
+
+## Station weather and fog
+
+The dashboard requests OpenWeatherMap conditions for the distinct stations in the active journey, including temperature, feels-like temperature, humidity, wind, visibility, condition icons, fog and poor-visibility alerts, and a journey-date forecast when available. Station names are geocoded server-side because the planner does not currently pass coordinates. Set `OPENWEATHER_API_KEY` only in the backend environment; it is never sent to the browser. Current weather and station geocoding are cached for ten minutes. Forecast data outside the provider's available window or unavailable under the account's API plan is shown as unavailable. Conditions are nearby estimates and do not imply a train delay.
 ## Capacitor mobile shell
 
 The frontend is a Vite-built React SPA with modular screens, hooks, domain logic, an API client, and native adapters. Capacitor 9 and Android/iOS packages are installed. `capacitor.config.ts` points Capacitor at `dist`; Vite uses relative asset paths and the page accounts for safe areas and keyboard resizing. Native adapters use Preferences for saved journey/history state, Local Notifications for device reminders, Share for the native share sheet, and Status Bar/Keyboard plugins. Web fallbacks remain available for browser development.
 
-Build and sync web assets with `npm run cap:sync`. Create the platform projects with `npm run cap:android` or `npm run cap:ios`, then run `npx cap sync` after plugin changes. iOS builds require macOS/Xcode; Android builds require Android Studio/SDK. Set `VITE_API_BASE_URL` to the deployed HTTPS backend origin for device builds; local browser development proxies `/api` to port 4000. RailRadar credentials stay in the backend environment and must never be exposed through a `VITE_` variable.
-
-## Station weather and fog
-
-The dashboard calls `GET /api/weather?station=...`. The backend geocodes the Indian station name and fetches OpenWeather current conditions, then normalizes visibility, temperature, humidity, fog/mist/haze classification, severity, observation time, and a passenger advisory. Set `OPENWEATHER_API_KEY` only in the backend environment. Weather and geocoding responses are cached in memory for ten minutes per station to respect provider update cadence. These are nearby weather estimates, not official railway operational alerts.
-
-### Station weather and journey forecast
-
-The journey dashboard requests current weather for each distinct station represented in the saved train legs. The existing RailRadar station lookup does not provide station coordinates in the planner flow, so the backend resolves station names with OpenWeather geocoding and caches those coordinates. Set `OPENWEATHER_API_KEY` only in the backend environment; it is never sent from the browser. Current conditions use `/data/2.5/weather`; `/data/2.5/forecast` is requested for the journey date and reports a clear unavailable message when the date falls outside the provider's forecast window or the account cannot access the endpoint. Fog codes include mist, smoke, haze, and fog; visibility is reported separately as poor visibility. Weather is informational and does not imply a train delay.
+Build and sync web assets with `npm run cap:sync`. Create the platform projects with `npm run cap:android` or `npm run cap:ios`, then run `npx cap sync` after plugin changes. iOS builds require macOS/Xcode; Android builds require Android Studio/SDK. Set `VITE_API_BASE_URL` to the deployed HTTPS backend origin for device builds; local browser development proxies `/api` to port 4000. Provider credentials stay in the backend environment and must never be exposed through a `VITE_` variable.

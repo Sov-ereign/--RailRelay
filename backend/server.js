@@ -1,64 +1,21 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
+import { createNotifier, createStore, getAwsStatus } from './aws.js';
+import { createRailRadarClient } from './railradar.js';
+import { runMonitorCycle } from '../aws/monitor.mjs';
 
-const app=express();
+export const app=express();
 const corsOrigins=new Set((process.env.CORS_ORIGINS||'http://localhost:5173,http://localhost:8100,capacitor://localhost,http://localhost,https://localhost').split(',').map(x=>x.trim()).filter(Boolean));
 app.use((req,res,next)=>{const origin=req.headers.origin;if(origin&&corsOrigins.has(origin)){res.setHeader('Access-Control-Allow-Origin',origin);res.setHeader('Vary','Origin');res.setHeader('Access-Control-Allow-Methods','GET,POST,PUT,OPTIONS');res.setHeader('Access-Control-Allow-Headers','Content-Type,Authorization');}if(req.method==='OPTIONS')return res.sendStatus(204);next()});
 app.use(express.json({limit:'64kb'}));
-const port=Number(process.env.PORT||4000),base='https://api.railradar.in/v1';
-const cacheMs=Number(process.env.RAILRADAR_CACHE_MS||180000);
-const journeys=new Map(), alerts=new Map(), cache=new Map(), weatherCache=new Map(), weatherPlaces=new Map();
-let quota=null;
-async function rail(path,options={}){
- if(!process.env.RAILRADAR_API_KEY) {const e=new Error('RailRadar is not configured. Set RAILRADAR_API_KEY in .env.');e.status=503;throw e}
- const url=new URL(base+path);for(const [k,v] of Object.entries(options.query||{}))if(v!==undefined&&v!=='')url.searchParams.set(k,String(v));
- const key=url.toString();const cached=cache.get(key);
- const minFreshAge=options.bypassCache?15000:(options.cacheMsOverride||cacheMs);
- if(cached&&Date.now()-cached.time<minFreshAge)return {...cached.body,_cached:true,_cachedAt:cached.time,_quota:quota};
- const response=await fetch(url,{method:options.method||'GET',headers:{Authorization:`Bearer ${process.env.RAILRADAR_API_KEY}`,Accept:'application/json','Content-Type':'application/json'},body:options.body?JSON.stringify(options.body):undefined,signal:AbortSignal.timeout(12000)});
- const limitMonth=response.headers.get('x-ratelimit-limit-month'),remainingMonth=response.headers.get('x-ratelimit-remaining-month'),limitMin=response.headers.get('x-ratelimit-limit-min'),remainingMin=response.headers.get('x-ratelimit-remaining-min');
- if(limitMonth!==null||remainingMonth!==null)quota={limitMonth:Number(limitMonth),remainingMonth:Number(remainingMonth),limitMin:limitMin!==null?Number(limitMin):null,remainingMin:remainingMin!==null?Number(remainingMin):null,updatedAt:new Date().toISOString()};
- const body=await response.json().catch(()=>({success:false,error:{message:'Invalid response from RailRadar'}}));
- if(!response.ok){const e=new Error(body.error?.message||body.message||`RailRadar error (${response.status})`);e.status=response.status;e.details=body.error||body;throw e}
- const now=Date.now();cache.set(key,{time:now,body});return {...body,_cached:false,_cachedAt:now,_quota:quota};
-}
-const route=(fn,source='railradar')=>(req,res)=>Promise.resolve(fn(req,res)).catch(e=>res.status(e.status||502).json({error:e.message,details:e.details||null,source,quota}));
-app.get('/api/health',(_req,res)=>res.json({ok:true,provider:process.env.RAILRADAR_API_KEY?'railradar':'unconfigured',cacheMs,quota}));
-app.get('/api/status',route(async(req,res)=>{
- const train=String(req.query.train||'').trim();
- const fromCode=String(req.query.fromCode||'').trim().toUpperCase();
- const toCode=String(req.query.toCode||'').trim().toUpperCase();
- if(!process.env.RAILRADAR_API_KEY)return res.json({available:false,source:'unconfigured',message:'RailRadar API key is not configured.',quota});
- if(!/^\d{5}$/.test(train))return res.json({available:false,source:'demo',message:'Live tracking requires a 5-digit Indian Railways train number.',quota});
- const resBody=await rail(`/trains/${encodeURIComponent(train)}/live`,{query:{authoritative:'true'},bypassCache:req.query.fresh==='1'});
- const data=resBody.data||{};
- const routeStops=Array.isArray(data.route)?data.route:[];
- const toStop=toCode?routeStops.find(s=>s.stationCode===toCode):null;
- const fromStop=fromCode?routeStops.find(s=>s.stationCode===fromCode):null;
- const rawDelay=toStop?.delayArrival??toStop?.delayDeparture??data.delayMinutes??data.currentLocation?.delayMinutes??0;
- const delayMinutes=Number.isFinite(Number(rawDelay))?Math.max(0,Number(rawDelay)):0;
- const platform=toStop?.platform||fromStop?.platform||'';
- res.json({
-  available:true,
-  source:'railradar',
-  cached:Boolean(resBody._cached),
-  cachedAt:resBody._cachedAt?new Date(resBody._cachedAt).toISOString():new Date().toISOString(),
-  trainNumber:data.trainNumber||train,
-  trainName:data.trainName||data.train?.name||'',
-  isLive:Boolean(data.isLive),
-  trackingMode:data.trackingMode||null,
-  delayMinutes,
-  overallDelayMinutes:Number.isFinite(Number(data.delayMinutes))?Math.max(0,Number(data.delayMinutes)):0,
-  platform,
-  status:data.status||data.currentLocation?.status||(data.isLive?'running':'scheduled'),
-  currentLocation:data.currentLocation||null,
-  nextHalt:data.nextHalt||null,
-  toStop:toStop?{stationCode:toStop.stationCode,stationName:toStop.stationName,scheduledArrival:toStop.scheduledArrival,expectedArrival:toStop.expectedArrival,actualArrival:toStop.actualArrival,delayArrival:toStop.delayArrival??null,platform:toStop.platform||null,status:toStop.status||null}:null,
-  fromStop:fromStop?{stationCode:fromStop.stationCode,stationName:fromStop.stationName,scheduledDeparture:fromStop.scheduledDeparture,expectedDeparture:fromStop.expectedDeparture,actualDeparture:fromStop.actualDeparture,delayDeparture:fromStop.delayDeparture??null,platform:fromStop.platform||null,status:fromStop.status||null}:null,
-  lastUpdatedAt:data.lastUpdatedAt||null,
-  quota:resBody._quota||quota
- });
-}));
+const port=Number(process.env.PORT||4000);
+const railClient=createRailRadarClient();
+const { rail, fetchTrainLiveStatus, cacheMs } = railClient;
+const store=createStore(), notifier=createNotifier();
+const weatherCache=new Map(), weatherPlaces=new Map(), assistantCache=new Map();
+const route=(fn,source='railradar')=>(req,res)=>Promise.resolve(fn(req,res)).catch(e=>res.status(e.status||502).json({error:e.message,details:e.details||null,source,quota:railClient.getQuota()}));
+app.get('/api/health',(_req,res)=>res.json({ok:true,provider:process.env.RAILRADAR_API_KEY?'railradar':'unconfigured',cacheMs,quota:railClient.getQuota(),storeMode:store.mode,aws:getAwsStatus()}));
+app.get('/api/status',route(async(req,res)=>res.json(await fetchTrainLiveStatus({train:req.query.train,fromCode:req.query.fromCode,toCode:req.query.toCode,bypassCache:req.query.fresh==='1'}))));
 app.get('/api/stations',route(async(req,res)=>res.json(await rail('/lookup/search/stations',{query:{q:String(req.query.q||'').slice(0,100),limit:10}}))));
 app.get('/api/trains/between/:from/:to',route(async(req,res)=>res.json(await rail(`/trains/between/${encodeURIComponent(req.params.from)}/${encodeURIComponent(req.params.to)}`,{query:{date:req.query.date,live:req.query.live||'true',byCity:req.query.byCity}}))));
 app.get('/api/trains/:number/live',route(async(req,res)=>res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/live`,{query:{authoritative:req.query.authoritative||'true'}}))));
@@ -144,7 +101,7 @@ app.get('/api/alternatives',route(async(req,res)=>{
   totalFound:rawTrains.length,
   alternatives:mapped.slice(0,5),
   cached:Boolean(resBody._cached),
-  quota:resBody._quota||quota
+  quota:resBody._quota||railClient.getQuota()
  });
 }));
 app.get('/api/weather',route(async(req,res)=>{
@@ -183,9 +140,243 @@ app.get('/api/weather/forecast',route(async(req,res)=>{
  const raw=await response.json(),items=(raw.list||[]).filter(x=>new Date(x.dt*1000).toISOString().slice(0,10)===date).map(x=>({time:new Date(x.dt*1000).toISOString(),temperatureC:x.main?.temp??null,condition:x.weather?.[0]?.description||'Unknown',icon:x.weather?.[0]?.icon||null,conditionId:x.weather?.[0]?.id??null,visibility:x.visibility==null?null:Number((x.visibility/1000).toFixed(1)),windSpeedMs:x.wind?.speed??null}));
  res.json({available:items.length>0,source:'openweather',station,date,items,message:items.length?null:'Forecast is outside the available forecast window.'});
 },'openweather'));
-app.post('/api/journeys',(req,res)=>{const j=req.body;if(!j?.source||!j?.destination||!Array.isArray(j.legs)||!j.legs.length)return res.status(400).json({error:'source, destination, and at least one leg are required'});const id=j.id||randomUUID(),saved={...j,id,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};journeys.set(id,saved);res.status(201).json(saved)});
-app.get('/api/journeys/:id',(req,res)=>{const j=journeys.get(req.params.id);j?res.json(j):res.status(404).json({error:'Journey not found'})});
-app.put('/api/journeys/:id',(req,res)=>{if(!journeys.has(req.params.id))return res.status(404).json({error:'Journey not found'});const j={...req.body,id:req.params.id,updatedAt:new Date().toISOString()};journeys.set(req.params.id,j);res.json(j)});
-app.post('/api/alerts',(req,res)=>{const {journeyId,status,message}=req.body||{};if(!journeyId||!status)return res.status(400).json({error:'journeyId and status are required'});const list=alerts.get(journeyId)||[];const a={id:randomUUID(),journeyId,status,message:String(message||'').slice(0,500),createdAt:new Date().toISOString()};list.unshift(a);alerts.set(journeyId,list.slice(0,30));res.status(201).json(a)});
-app.get('/api/alerts/:id',(req,res)=>res.json({alerts:alerts.get(req.params.id)||[]}));
-app.listen(port,()=>console.log(`RailRelay API listening on ${port} (${process.env.RAILRADAR_API_KEY?'RailRadar':'provider not configured'})`));
+app.get('/api/journeys',route(async(_req,res)=>res.json({journeys:await store.listActiveJourneys(),storeMode:store.mode}),'store'));
+app.post('/api/journeys',route(async(req,res)=>{const j=req.body;if(!j?.source||!j?.destination||!Array.isArray(j.legs)||!j.legs.length)return res.status(400).json({error:'source, destination, and at least one leg are required'});const saved=await store.saveJourney(j);res.status(201).json(saved)},'store'));
+app.get('/api/journeys/:id',route(async(req,res)=>{const j=await store.getJourney(req.params.id);j?res.json(j):res.status(404).json({error:'Journey not found'})},'store'));
+app.get('/api/journeys/:id/status',route(async(req,res)=>{const s=await store.getTrainStatus(req.params.id);s?res.json(s):res.status(404).json({error:'No stored status snapshot yet'})},'store'));
+app.put('/api/journeys/:id',route(async(req,res)=>{const j=req.body;if(!j?.source||!j?.destination||!Array.isArray(j.legs)||!j.legs.length)return res.status(400).json({error:'source, destination, and at least one leg are required'});const saved=await store.saveJourney({...j,id:req.params.id});res.json(saved)},'store'));
+app.post('/api/alerts',route(async(req,res)=>{const {journeyId,status,message,title,kind,notify,phoneNumber}=req.body||{};if(!journeyId||!status)return res.status(400).json({error:'journeyId and status are required'});const text=String(message||'').slice(0,500);const saved=await store.saveAlert(journeyId,{id:randomUUID(),journeyId,status,level:status,kind:kind||'alert',title:String(title||status).slice(0,120),body:text,message:text});let sns=null;if(notify){const j=await store.getJourney(journeyId);sns=await notifier.sendNotification({subject:`RailRelay: ${saved.title}`,message:saved.body||saved.title,phoneNumber:phoneNumber||j?.passengerPhone||''})}res.status(201).json({...saved,sns})},'store'));
+app.get('/api/alerts/:id',route(async(req,res)=>res.json({alerts:await store.listAlerts(req.params.id),storeMode:store.mode}),'store'));
+app.post('/api/monitor/run',route(async(req,res)=>res.json(await runMonitorCycle({store,notifier,fetchStatus:params=>fetchTrainLiveStatus(params),forceAll:Boolean(req.body?.forceAll)})),'monitor'));
+
+function buildAlertDigest(alertList=[]){
+ if(!Array.isArray(alertList)||!alertList.length){
+  return {total:0,unread:0,critical:0,recovered:0,text:'No connection risk alerts recorded yet.'};
+ }
+ const unread=alertList.filter(a=>!a.read).length;
+ const critical=alertList.filter(a=>['MISSED','HIGH RISK','delay-surge'].includes(a.kind)||['MISSED','HIGH RISK'].includes(a.level)).length;
+ const moderate=alertList.filter(a=>a.kind==='moderate'||a.level==='MODERATE').length;
+ const recovered=alertList.filter(a=>a.kind==='recovered').length;
+ const latest=alertList[0];
+ const parts=[];
+ if(critical)parts.push(`${critical} critical`);
+ if(moderate)parts.push(`${moderate} moderate`);
+ if(recovered)parts.push(`${recovered} recovered`);
+ const trend=latest?.kind==='recovered'
+  ?'Latest update shows your connection improving.'
+  :['missed','high-risk','delay-surge'].includes(latest?.kind)
+  ?'Latest alert shows worsening connection pressure.'
+  :'Latest alert reflects a tighter transfer window.';
+ return {
+  total:alertList.length,
+  unread,
+  critical,
+  moderate,
+  recovered,
+  text:`${alertList.length} alert${alertList.length===1?'':'s'} (${parts.join(', ')||'logged'}). Latest: ${latest?.title||'Status change'}${latest?.body?` — ${latest.body}`:''} ${trend}`.trim()
+ };
+}
+
+function buildLocalAssistantReply({mode='briefing',question='',journey={},riskSummary={},statusData=null,weather=null,alternatives=null,alerts:alertList=[]}){
+ const safeJourney=journey||{};
+ const legs=Array.isArray(safeJourney.legs)?safeJourney.legs:[];
+ const leg0=legs[0]||{},leg1=legs[1]||null;
+ const worst=riskSummary?.worst||{level:'LOW',slack:null,actual:null,text:'Monitoring your itinerary.'};
+ if(!legs.length&&mode!=='alerts'){
+  return {
+   provider:'smart-local',
+   headline:'No active journey yet',
+   summary:'Track a 5-digit Indian Railways train number or plan a route in Find & track trains to get live delay risk, weather, and backup train briefings.',
+   alertSummary:buildAlertDigest(alertList).text,
+   actions:[{label:'Open alert log',type:'open-alerts'}]
+  };
+ }
+ const digest=buildAlertDigest(alertList);
+ const delay0=Number(leg0.delay||0);
+ const topAlt=alternatives?.alternatives?.[0]||null;
+ const actions=[];
+ if(legs.length>1&&['HIGH RISK','MISSED'].includes(worst.level))actions.push({label:'Find backup trains',type:'find-backups'});
+ if(alertList.length>0)actions.push({label:'Open alert log',type:'open-alerts'});
+ actions.push({label:'Refresh live status',type:'refresh-status'});
+ if(weather?.isFog&&legs.length>1&&worst.level!=='LOW')actions.push({label:'Add +3m fog buffer',type:'bump-buffer'});
+
+ const weatherClause=weather?.available
+  ?(weather.isFog
+   ?` Fog/low visibility (${weather.visibility??'—'} km) is reported near ${weather.location||leg0.from}; allow extra time on foot.`
+   :weather.severity==='caution'
+   ?` ${weather.condition} is reported near ${weather.location||leg0.from}; keep outdoor transfer buffer handy.`
+   :` Local weather near ${weather.location||leg0.from} looks clear.`)
+  :'';
+
+ const altClause=topAlt
+  ?` Best backup seen: ${topAlt.trainNumber} (${topAlt.expectedDeparture||topAlt.departure} → ${topAlt.arrival}, ${topAlt.waitMinutes!=null?`${topAlt.waitMinutes}m after arrival`:'later departure'}).`
+  :'';
+
+ const liveClause=statusData?.available&&statusData.currentLocation?.stationName
+  ?` ${leg0.train||'Lead train'} was last reported near ${statusData.currentLocation.stationName} (${delay0>0?`+${delay0}m late`:'on time'}).`
+  :(delay0>0?` ${leg0.train||'Your first train'} currently has a +${delay0}m delay.`:` ${leg0.train||'Your first train'} is currently showing on time.`);
+
+ if(mode==='alerts'){
+  const headline=alertList.length===0
+   ?'No risk alerts to summarize'
+   :digest.critical>0
+   ?`${digest.critical} critical alert${digest.critical===1?'':'s'} across ${alertList.length} update${alertList.length===1?'':'s'}`
+   :`${alertList.length} connection update${alertList.length===1?'':'s'} summarized`;
+  return {
+   provider:'smart-local',
+   headline,
+   summary:`${digest.text}${legs.length>1?` Current connection status: ${worst.level}${worst.actual!=null?` (${worst.actual} min to change vs ${journey.buffer||8} min buffer)`:''}.`:''}${altClause}`,
+   alertSummary:digest.text,
+   actions:actions.slice(0,3)
+  };
+ }
+
+ if(mode==='chat'&&question.trim()){
+  const q=question.toLowerCase();
+  const extraDelayMatch=q.match(/(?:\+\s*)?(\d+)\s*(?:m|min|mins|minute|minutes)\b/);
+  if((q.includes('what if')||q.includes('if ')||q.includes('slip')||q.includes('grow')||q.includes('delay'))&&extraDelayMatch&&leg1){
+   const added=Number(extraDelayMatch[1]||10);
+   const baseActual=worst.actual!=null?worst.actual:0;
+   const simActual=baseActual-added;
+   const simSlack=simActual-Number(journey.buffer||8);
+   const simState=simActual<=0?`MISSED by ${Math.abs(simActual)} min`:simSlack<Math.max(2,Math.ceil((journey.buffer||8)*0.3))?`HIGH RISK (${simActual} min left)`:`manageable (${simActual} min left)`;
+   return {
+    provider:'smart-local',
+    headline:`Scenario: +${added}m additional delay`,
+    summary:`If ${leg0.train||'your incoming train'} slips another ${added} min (to +${delay0+added}m total), your transfer at ${leg1.from} becomes ${simState}.${altClause}`,
+    alertSummary:digest.text,
+    actions:actions.slice(0,3)
+   };
+  }
+  if(q.includes('make')||q.includes('connection')||q.includes('transfer')||q.includes('catch')){
+   return {
+    provider:'smart-local',
+    headline:worst.level==='MISSED'?`Likely missed at ${leg1?.from||'transfer'}`:`${worst.level} transfer at ${leg1?.from||'transfer'}`,
+    summary:`${worst.text}${liveClause}${weatherClause}${altClause}`.trim(),
+    alertSummary:digest.text,
+    actions:actions.slice(0,3)
+   };
+  }
+  if(q.includes('weather')||q.includes('fog')||q.includes('visibility')||q.includes('rain')){
+   return {
+    provider:'smart-local',
+    headline:weather?.available?`Weather near ${weather.location||leg0.from}`:'Weather status',
+    summary:weather?.available?`${weather.summary} (${weather.visibility!=null?`visibility ${weather.visibility} km, `:''}${weather.temperatureC!=null?`${Math.round(weather.temperatureC)}°C`:''}). ${weather.advisory}`:'Weather data is not available for this station yet.',
+    alertSummary:digest.text,
+    actions:actions.slice(0,3)
+   };
+  }
+  if(q.includes('alert')||q.includes('notif')||q.includes('summary')||q.includes('happened')){
+   return {
+    provider:'smart-local',
+    headline:'Recent alert summary',
+    summary:digest.text,
+    alertSummary:digest.text,
+    actions:actions.slice(0,3)
+   };
+  }
+  if(q.includes('backup')||q.includes('alternative')||q.includes('miss')||q.includes('next train')){
+   return {
+    provider:'smart-local',
+    headline:topAlt?`Top backup: ${topAlt.trainNumber}`:'Backup options',
+    summary:topAlt
+     ?`${topAlt.trainNumber} (${topAlt.trainName}) departs ${topAlt.fromCode} at ${topAlt.expectedDeparture||topAlt.departure} and arrives ${topAlt.toCode} at ${topAlt.arrival} (${topAlt.waitMinutes} min after your expected arrival, ${topAlt.meetsBuffer?'fits your buffer':'tight transfer'}).`
+     :(legs.length>1?'No backup trains are loaded yet—click "Find backup trains" to search live later departures on this segment.':'You are on a direct leg; use "Find backups" to look for other departures on this route.'),
+    alertSummary:digest.text,
+    actions:actions.slice(0,3)
+   };
+  }
+ }
+
+ const headline=legs.length<=1
+  ?(delay0>0?`Running +${delay0}m late on direct trip`:'Direct trip on schedule')
+  :worst.level==='MISSED'
+  ?`Connection likely missed at ${leg1?.from||'transfer'}`
+  :worst.level==='HIGH RISK'
+  ?`Tight ${worst.actual}m transfer at ${leg1?.from||'transfer'}`
+  :worst.level==='MODERATE'
+  ?`Watch transfer window at ${leg1?.from||'transfer'}`
+  :`Connection looks safe (${worst.actual??'—'}m window)`;
+
+ const summary=`${worst.text}${liveClause}${weatherClause}${altClause}`.trim();
+ return {
+  provider:'smart-local',
+  headline,
+  summary,
+  alertSummary:digest.text,
+  actions:actions.slice(0,3)
+ };
+}
+
+function extractInteractionText(body){
+ if(typeof body?.output_text==='string'&&body.output_text.trim())return body.output_text.trim();
+ const steps=Array.isArray(body?.steps)?body.steps:[];
+ const modelSteps=steps.filter(s=>s?.type==='model_output');
+ const last=modelSteps.at(-1);
+ if(!last||!Array.isArray(last.content))return '';
+ return last.content.filter(c=>c?.type==='text'&&typeof c.text==='string').map(c=>c.text).join('\n').trim();
+}
+
+app.post('/api/assistant',route(async(req,res)=>{
+ const {mode='briefing',question='',journey={},riskSummary={},statusData=null,weather=null,alternatives=null,alerts:alertList=[]}=req.body||{};
+ const safeMode=['briefing','alerts','chat'].includes(mode)?mode:'briefing';
+ const safeQuestion=String(question||'').trim().slice(0,300);
+ const local=buildLocalAssistantReply({mode:safeMode,question:safeQuestion,journey,riskSummary,statusData,weather,alternatives,alerts:alertList});
+ if(!process.env.GEMINI_API_KEY)return res.json(local);
+
+ const safeJourney=journey||{};
+ const context={
+  mode:safeMode,
+  question:safeQuestion||undefined,
+  route:`${safeJourney.source||''} -> ${safeJourney.destination||''} (${safeJourney.date||''})`,
+  bufferMinutes:safeJourney.buffer,
+  legs:(safeJourney.legs||[]).map(l=>({train:l.train,from:l.from,to:l.to,dep:l.departure,arr:l.arrival,delayMin:l.delay,platform:l.platform})),
+  worstRisk:riskSummary?.worst,
+  liveStatus:statusData?.available?{train:statusData.trainNumber,isLive:statusData.isLive,delayMin:statusData.delayMinutes,location:statusData.currentLocation?.stationName,nextHalt:statusData.nextHalt?.stationName}:null,
+  weather:weather?.available?{summary:weather.summary,isFog:weather.isFog,visibilityKm:weather.visibility,advisory:weather.advisory}:null,
+  topAlternatives:(alternatives?.alternatives||[]).slice(0,3).map(a=>({train:a.trainNumber,name:a.trainName,dep:a.expectedDeparture||a.departure,arr:a.arrival,waitMin:a.waitMinutes,fitsBuffer:a.meetsBuffer})),
+  recentAlerts:(alertList||[]).slice(0,8).map(a=>({level:a.level,kind:a.kind,title:a.title,body:a.body,at:a.createdAt}))
+ };
+ const cacheKey=safeMode==='chat'?null:JSON.stringify(context);
+ if(cacheKey){
+  const cached=assistantCache.get(cacheKey);
+  if(cached&&Date.now()-cached.time<60000)return res.json({...cached.data,cached:true});
+ }
+ try{
+  const model=process.env.GEMINI_MODEL||'gemini-4-hydrogen';
+  const prompt=safeMode==='chat'
+   ?`Answer the traveler's question concisely using ONLY the provided rail data.\nQuestion: ${safeQuestion}\nData: ${JSON.stringify(context)}`
+   :safeMode==='alerts'
+   ?`Summarize the traveler's recent risk alerts and what they mean right now using ONLY the provided rail data.\nData: ${JSON.stringify(context)}`
+   :`Give a concise, helpful travel briefing (2-3 sentences) and alert digest using ONLY the provided rail data.\nData: ${JSON.stringify(context)}`;
+  const systemInstruction='You are RailRelay AI Travel Assistant. Ground every train number, time, delay, station, weather, and alert fact strictly in the supplied JSON data. Never invent schedules or platform numbers. Reply ONLY as raw JSON (no markdown fences) with keys: {"headline":"short <=8 word title","summary":"2-3 concise actionable sentences","alertSummary":"1-2 sentence digest of recent alerts"}.';
+  const r=await fetch('https://generativelanguage.googleapis.com/v1beta/interactions',{
+   method:'POST',
+   headers:{'x-goog-api-key':process.env.GEMINI_API_KEY,'Content-Type':'application/json','Api-Revision':'2026-05-20'},
+   body:JSON.stringify({model,system_instruction:systemInstruction,input:prompt,store:false,generation_config:{max_output_tokens:450}}),
+   signal:AbortSignal.timeout(12000)
+  });
+  if(!r.ok)throw new Error(`Gemini HTTP ${r.status}`);
+  const body=await r.json();
+  const rawText=extractInteractionText(body);
+  if(!rawText)throw new Error('Empty Gemini response');
+  const cleaned=rawText.replace(/^```json\s*/i,'').replace(/```$/,'').trim();
+  let parsed=null;
+  try{parsed=JSON.parse(cleaned);}catch{}
+  const result={
+   provider:'gemini',
+   model,
+   headline:parsed?.headline||local.headline,
+   summary:parsed?.summary||cleaned,
+   alertSummary:parsed?.alertSummary||local.alertSummary,
+   actions:local.actions
+  };
+  if(cacheKey)assistantCache.set(cacheKey,{time:Date.now(),data:result});
+  return res.json(result);
+ }catch{
+  return res.json(local);
+ }
+},'assistant'));
+if(!process.env.AWS_LAMBDA_FUNCTION_NAME){
+ app.listen(port,()=>console.log(`RailRelay API listening on ${port} (RailRadar: ${process.env.RAILRADAR_API_KEY?'ready':'unconfigured'}, Store: ${store.mode}, SNS: ${notifier.configured?'ready':'unconfigured'})`));
+}

@@ -1,0 +1,164 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  RailRelay serverless backend: EventBridge scheduled train polling, Lambda
+  delay and connection risk engine, DynamoDB journey/status/alert storage,
+  and SNS SMS & notification delivery.
+
+Parameters:
+  RailRadarApiKey:
+    Type: String
+    NoEcho: true
+    Description: RailRadar API key for live Indian Railways status.
+  OpenWeatherApiKey:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Optional OpenWeather API key for station fog advisories.
+  GeminiApiKey:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Optional Gemini API key for AI Travel Assistant briefings.
+  AlertEmail:
+    Type: String
+    Default: ''
+    Description: Optional email address subscribed to the SNS Alerts topic.
+  MonitorScheduleExpression:
+    Type: String
+    Default: 'rate(15 minutes)'
+    Description: EventBridge schedule (use rate(15 minutes) for RailRadar free tier or rate(5 minutes) on paid tier).
+  CorsOrigins:
+    Type: String
+    Default: 'http://localhost:5173,capacitor://localhost,http://localhost,https://localhost'
+    Description: Allowed CORS origins for the API Gateway endpoint.
+
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Timeout: 20
+    MemorySize: 256
+    Environment:
+      Variables:
+        DYNAMODB_TABLE: !Ref RailRelayTable
+        SNS_TOPIC_ARN: !Ref RailRelayAlertsTopic
+        SNS_SMS_ENABLED: 'true'
+        RAILRADAR_API_KEY: !Ref RailRadarApiKey
+        OPENWEATHER_API_KEY: !Ref OpenWeatherApiKey
+        GEMINI_API_KEY: !Ref GeminiApiKey
+        CORS_ORIGINS: !Ref CorsOrigins
+
+Resources:
+  RailRelayTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: GSI1PK
+          AttributeType: S
+        - AttributeName: GSI1SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - AttributeName: GSI1PK
+              KeyType: HASH
+            - AttributeName: GSI1SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  RailRelayAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: RailRelay Alerts
+
+  AlertEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      TopicArn: !Ref RailRelayAlertsTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  MonitorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../
+      Handler: aws/monitor.handler
+      Description: Periodic EventBridge Lambda checking train delays, calculating connection risk, updating DynamoDB, and dispatching SNS alerts.
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RailRelayTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt RailRelayAlertsTopic.TopicName
+        - Statement:
+            - Effect: Allow
+              Action:
+                - sns:Publish
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  'sns:Protocol': sms
+      Events:
+        TrainWatchSchedule:
+          Type: Schedule
+          Properties:
+            Schedule: !Ref MonitorScheduleExpression
+            Description: Trigger periodic RailRelay train status and connection risk checks.
+            Enabled: true
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../
+      Handler: aws/api.handler
+      Description: RailRelay HTTP API backed by DynamoDB and SNS.
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RailRelayTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt RailRelayAlertsTopic.TopicName
+        - Statement:
+            - Effect: Allow
+              Action:
+                - sns:Publish
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  'sns:Protocol': sms
+      Events:
+        HttpProxy:
+          Type: HttpApi
+          Properties:
+            Path: /{proxy+}
+            Method: ANY
+
+Outputs:
+  ApiUrl:
+    Description: Base URL for the deployed RailRelay HTTP API (set as VITE_API_BASE_URL).
+    Value: !Sub 'https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com'
+  TableName:
+    Description: DynamoDB table storing journeys, train statuses, and alerts.
+    Value: !Ref RailRelayTable
+  AlertsTopicArn:
+    Description: SNS topic ARN for RailRelay notifications.
+    Value: !Ref RailRelayAlertsTopic
+  MonitorFunctionArn:
+    Description: EventBridge-scheduled Lambda function ARN.
+    Value: !GetAtt MonitorFunction.Arn

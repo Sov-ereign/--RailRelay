@@ -11,6 +11,12 @@ npm run dev
 
 The frontend is served at the Vite URL. Run `npm run server` in another terminal to enable the API proxy at `http://localhost:4000`.
 
+## Deploy the frontend to Vercel
+
+Import this repository in Vercel with the repository root as the project root. `vercel.json` configures the Vite production build, `dist` output, and SPA fallback. Vercel builds use root-relative asset URLs; Capacitor builds continue using relative URLs.
+
+For live train, weather, and assistant data, deploy the API separately and set `VITE_API_BASE_URL` in the Vercel project's Production and Preview environment variables to that backend's HTTPS origin (for example, `https://api.example.com`, with no trailing slash). Add the Vercel deployment origin(s) to the backend's `CORS_ORIGINS`, then redeploy the frontend after changing its environment variable. Keep RailRadar, OpenWeather, and Gemini secrets in the backend only; Vite environment values are included in the browser bundle. The frontend can deploy without a backend, but API-powered features will be unavailable.
+
 ## Project layout
 
 - Frontend source lives at the repository root (`index.html`, `src.jsx`) and in `ui/`.

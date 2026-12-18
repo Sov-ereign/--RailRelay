@@ -206,4 +206,33 @@ describe('connectingRoutes hub discovery', () => {
     assert.equal(builtUpcoming[0].legs[0].train.number, '102');
     assert.equal(builtUpcoming[0].legs[1].train.number, '202');
   });
+
+  it('chooses non-backtracking hub DDJ over terminus SDAH when both carry the same train pair with equal total time', () => {
+    const viaSdah = {
+      kind: 'connection',
+      hub: { code: 'SDAH', name: 'Sealdah', estimatedDistanceKm: 90 },
+      totalDurationMinutes: 308,
+      legs: [
+        { train: { number: '33860' }, from: { code: 'BT', departure: '23:46' }, to: { code: 'SDAH', arrival: '00:30' }, durationMinutes: 44 },
+        { train: { number: '31811' }, from: { code: 'SDAH', departure: '03:20' }, to: { code: 'PDX', arrival: '04:54' }, durationMinutes: 94 },
+      ],
+      transfers: [{ station: { code: 'SDAH', name: 'Sealdah' }, waitMinutes: 170 }],
+    };
+    const viaDdj = {
+      kind: 'connection',
+      hub: { code: 'DDJ', name: 'Dum Dum', estimatedDistanceKm: 76.2 },
+      totalDurationMinutes: 308,
+      legs: [
+        { train: { number: '33860' }, from: { code: 'BT', departure: '23:46' }, to: { code: 'DDJ', arrival: '00:13' }, durationMinutes: 27 },
+        { train: { number: '31811' }, from: { code: 'DDJ', departure: '03:32' }, to: { code: 'PDX', arrival: '04:54' }, durationMinutes: 82 },
+      ],
+      transfers: [{ station: { code: 'DDJ', name: 'Dum Dum' }, waitMinutes: 199 }],
+    };
+
+    const merged = mergeAndRankConnectingItineraries([], [viaSdah, viaDdj]);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].hub.code, 'DDJ');
+    assert.equal(merged[0].transfers[0].waitMinutes, 199);
+    assert.equal(merged[0].totalDurationMinutes, 308);
+  });
 });

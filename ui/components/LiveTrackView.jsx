@@ -1,13 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowLeft,
   Bell,
   CalendarDays,
   ChevronRight,
   Compass,
   LocateFixed,
   MapPin,
+  Menu,
   RefreshCw,
+  Search,
   Share2,
   TrainFront,
   TriangleAlert,
@@ -35,9 +38,12 @@ export default function LiveTrackView({
   date,
   refreshing = false,
   onRefresh,
+  onBack,
+  onChangeTrain,
+  onOpenMenu,
   onTrackOnDashboard,
   onShare,
-  onLoadCoaches,
+  coachText = '',
   alarmStop,
   setAlarmStop,
   alarmMinutes,
@@ -46,6 +52,7 @@ export default function LiveTrackView({
   onSetAlarm,
   onCancelAlarm,
   panelRef,
+  fullScreen = false,
 }) {
   const [gpsEnabled, setGpsEnabled] = useState(false);
   const [gpsLocating, setGpsLocating] = useState(false);
@@ -54,6 +61,7 @@ export default function LiveTrackView({
   const [coordsByCode, setCoordsByCode] = useState({});
   const [coordsLoading, setCoordsLoading] = useState(false);
   const [alarmOpen, setAlarmOpen] = useState(false);
+  const [coachesOpen, setCoachesOpen] = useState(false);
   const [expandedStopKey, setExpandedStopKey] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
   const stopWatchRef = useRef(null);
@@ -66,6 +74,7 @@ export default function LiveTrackView({
   const lastStop = route.length ? route[route.length - 1] : null;
   const firstStop = route.length ? route[0] : null;
   const displayDate = live?.startDate || date;
+  const hasCoaches = Boolean(coachText && coachText.trim());
 
   // Keep relative "Updated X ago" fresh while viewing live status.
   useEffect(() => {
@@ -73,12 +82,13 @@ export default function LiveTrackView({
     return () => clearInterval(id);
   }, []);
 
-  // Reset GPS position state when switching trains, while preserving cleanup.
+  // Reset per-train transient state when switching trains.
   useEffect(() => {
     setGpsPosition(null);
     setGpsError('');
     setExpandedStopKey('');
     setAlarmOpen(false);
+    setCoachesOpen(false);
     autoScrolledKeyRef.current = '';
     if (fetchedTrainCoordsRef.current !== selected) {
       setCoordsByCode({});
@@ -222,10 +232,9 @@ export default function LiveTrackView({
         ? 'is-late'
         : 'is-ontime';
 
-  // Determine which stop row hosts the active marker and whether it's on the dot or between stops.
   const markerRowIndex = activePos.status === 'between-stations' ? activePos.fromIndex : activePos.stopIndex;
   const markerBetween = activePos.status === 'between-stations';
-  const markerProgress = Math.max(0.12, Math.min(0.88, Number(activePos.progress || 0.5)));
+  const markerProgress = Math.max(0.14, Math.min(0.86, Number(activePos.progress || 0.5)));
 
   const statusHeadline = usingGps
     ? gpsMatch.label
@@ -257,247 +266,311 @@ export default function LiveTrackView({
   }
 
   return (
-    <section className="wimt-shell" ref={panelRef} aria-label="Live train tracking">
-      <header className="wimt-header">
-        <div className="wimt-header-top">
-          <div className="wimt-title-group">
-            <span className="wimt-train-no">{selected}</span>
-            <h2>{trainName}</h2>
-            <p>
-              {originName && destName ? `${originName} → ${destName}` : detail?.train?.type || 'Indian Railways'}
-              {destEtaRaw && formatClock12(destEtaRaw) !== '---' ? ` · Arrive ${destName || 'destination'} ${formatClock12(destEtaRaw)}` : ''}
-            </p>
-          </div>
-          <span className={`wimt-status-pill ${chipTone}`}>{chipLabel}</span>
-        </div>
-
-        <div className="wimt-actions" role="toolbar" aria-label="Train actions">
-          <span className="wimt-pill is-date">
-            <CalendarDays size={13} aria-hidden="true" />
-            {formatJourneyDateChip(displayDate)}
-          </span>
-          <button
-            type="button"
-            className={`wimt-pill ${alarmArmed || alarmOpen ? 'is-active' : ''}`}
-            onClick={() => setAlarmOpen(v => !v)}
-            aria-expanded={alarmOpen}
-          >
-            <Bell size={13} aria-hidden="true" />
-            {alarmArmed ? 'Alarm on' : 'Alarm'}
-          </button>
-          <button type="button" className="wimt-pill" onClick={onShare}>
-            <Share2 size={13} aria-hidden="true" />
-            Share
-          </button>
-          {route.length >= 2 && (
-            <button type="button" className="wimt-pill" onClick={onTrackOnDashboard}>
-              <Activity size={13} aria-hidden="true" />
-              Save trip
-            </button>
-          )}
-          <button type="button" className="wimt-pill" onClick={onLoadCoaches}>
-            <TrainFront size={13} aria-hidden="true" />
-            Coaches
-          </button>
-        </div>
-
-        {alarmOpen && (
-          <div className="wimt-alarm-drawer">
-            <label className="wimt-alarm-select">
-              <span>REMIND BEFORE STOP</span>
-              <select value={alarmStop} onChange={e => setAlarmStop(e.target.value)}>
-                {route.map((stop, idx) => {
-                  const code = getStopCode(stop);
-                  if (!code) return null;
-                  return (
-                    <option key={code || idx} value={code}>
-                      {getStopName(stop)} ({code})
-                    </option>
-                  );
-                })}
-              </select>
-            </label>
-            <div className="wimt-alarm-leads">
-              {ALARM_LEADS.map(min => (
+    <section
+      className={`wimt-shell ${fullScreen ? 'is-fullscreen' : ''}`}
+      ref={panelRef}
+      aria-label="Live train tracking"
+    >
+      <div className="wimt-top-anchor">
+        <header className="wimt-header">
+          {fullScreen && (
+            <div className="wimt-nav-row">
+              {onBack && (
                 <button
-                  key={min}
                   type="button"
-                  className={`wimt-lead-chip ${alarmMinutes === min ? 'active' : ''}`}
-                  onClick={() => setAlarmMinutes(min)}
+                  className="wimt-nav-btn"
+                  onClick={onBack}
+                  aria-label="Go back"
                 >
-                  {min}m
+                  <ArrowLeft size={18} aria-hidden="true" />
                 </button>
-              ))}
+              )}
+              <span className="wimt-nav-kicker">
+                <TrainFront size={14} aria-hidden="true" />
+                Spot Train
+              </span>
+              <div className="wimt-nav-actions">
+                {onChangeTrain && (
+                  <button
+                    type="button"
+                    className="wimt-nav-btn"
+                    onClick={onChangeTrain}
+                    aria-label="Search another train"
+                    title="Search another train"
+                  >
+                    <Search size={17} aria-hidden="true" />
+                  </button>
+                )}
+                {onOpenMenu && (
+                  <button
+                    type="button"
+                    className="wimt-nav-btn"
+                    onClick={onOpenMenu}
+                    aria-label="Open menu"
+                    title="Open menu"
+                  >
+                    <Menu size={18} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             </div>
+          )}
+
+          <div className="wimt-header-top">
+            <div className="wimt-title-group">
+              <span className="wimt-train-no">{selected}</span>
+              <h2>{trainName}</h2>
+              <p>
+                {originName && destName ? `${originName} → ${destName}` : detail?.train?.type || 'Indian Railways'}
+                {destEtaRaw && formatClock12(destEtaRaw) !== '---' ? ` · Arrive ${destName || 'destination'} ${formatClock12(destEtaRaw)}` : ''}
+              </p>
+            </div>
+            <span className={`wimt-status-pill ${chipTone}`}>{chipLabel}</span>
+          </div>
+
+          <div className="wimt-actions" role="toolbar" aria-label="Train actions">
+            <span className="wimt-pill is-date">
+              <CalendarDays size={13} aria-hidden="true" />
+              {formatJourneyDateChip(displayDate)}
+            </span>
             <button
               type="button"
-              className={`wimt-alarm-btn ${alarmArmed ? 'is-armed' : ''}`}
-              onClick={alarmArmed ? onCancelAlarm : onSetAlarm}
+              className={`wimt-pill ${alarmArmed || alarmOpen ? 'is-active' : ''}`}
+              onClick={() => {
+                setCoachesOpen(false);
+                setAlarmOpen(v => !v);
+              }}
+              aria-expanded={alarmOpen}
             >
-              {alarmArmed ? 'Cancel reminder' : `Remind me ${alarmMinutes} min before`}
+              <Bell size={13} aria-hidden="true" />
+              {alarmArmed ? 'Alarm on' : 'Alarm'}
             </button>
+            <button type="button" className="wimt-pill" onClick={onShare}>
+              <Share2 size={13} aria-hidden="true" />
+              Share
+            </button>
+            {route.length >= 2 && (
+              <button type="button" className="wimt-pill" onClick={onTrackOnDashboard}>
+                <Activity size={13} aria-hidden="true" />
+                Save trip
+              </button>
+            )}
+            {hasCoaches && (
+              <button
+                type="button"
+                className={`wimt-pill ${coachesOpen ? 'is-active' : ''}`}
+                onClick={() => {
+                  setAlarmOpen(false);
+                  setCoachesOpen(v => !v);
+                }}
+                aria-expanded={coachesOpen}
+              >
+                <TrainFront size={13} aria-hidden="true" />
+                Coaches
+              </button>
+            )}
+          </div>
+
+          {alarmOpen && (
+            <div className="wimt-alarm-drawer">
+              <label className="wimt-alarm-select">
+                <span>REMIND BEFORE STOP</span>
+                <select value={alarmStop} onChange={e => setAlarmStop(e.target.value)}>
+                  {route.map((stop, idx) => {
+                    const code = getStopCode(stop);
+                    if (!code) return null;
+                    return (
+                      <option key={code || idx} value={code}>
+                        {getStopName(stop)} ({code})
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+              <div className="wimt-alarm-leads">
+                {ALARM_LEADS.map(min => (
+                  <button
+                    key={min}
+                    type="button"
+                    className={`wimt-lead-chip ${alarmMinutes === min ? 'active' : ''}`}
+                    onClick={() => setAlarmMinutes(min)}
+                  >
+                    {min}m
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className={`wimt-alarm-btn ${alarmArmed ? 'is-armed' : ''}`}
+                onClick={alarmArmed ? onCancelAlarm : onSetAlarm}
+              >
+                {alarmArmed ? 'Cancel reminder' : `Remind me ${alarmMinutes} min before`}
+              </button>
+            </div>
+          )}
+        </header>
+
+        {hasCoaches && coachesOpen && (
+          <div className="wimt-coach-strip">
+            <span className="label">COACH POSITION</span>
+            <p>{coachText}</p>
           </div>
         )}
-      </header>
 
-      {schedule?.coachData && (
-        <div className="wimt-coach-strip">
-          <span className="label">COACH POSITION</span>
-          <p>{schedule.coachData.coachPosition || schedule.coachData.data?.coachPosition || 'Coach position unavailable for this service.'}</p>
+        {gpsEnabled && (
+          <div
+            className={`wimt-gps-banner ${
+              gpsError
+                ? 'is-error'
+                : gpsLocating || coordsLoading
+                  ? 'is-loading'
+                  : usingGps
+                    ? 'is-locked'
+                    : 'is-fallback'
+            }`}
+            role="status"
+            aria-live="polite"
+          >
+            {gpsError ? (
+              <>
+                <TriangleAlert size={15} aria-hidden="true" />
+                <span>{gpsError} Showing live API status.</span>
+              </>
+            ) : gpsLocating || coordsLoading ? (
+              <>
+                <RefreshCw size={14} className="spin" aria-hidden="true" />
+                <span>{gpsLocating ? 'Acquiring your live GPS signal…' : 'Matching station coordinates along this route…'}</span>
+              </>
+            ) : usingGps ? (
+              <>
+                <LocateFixed size={15} aria-hidden="true" />
+                <span>
+                  <b>GPS locked · {gpsMatch.label}</b>
+                  {gpsMatch.accuracyM != null ? ` (±${gpsMatch.accuracyM} m)` : ''}
+                </span>
+              </>
+            ) : (
+              <>
+                <Compass size={15} aria-hidden="true" />
+                <span>{gpsMatch?.reason || 'Not near this train route. Showing live API status.'}</span>
+              </>
+            )}
+          </div>
+        )}
+
+        <div className="wimt-columns" aria-hidden="true">
+          <span>Arrival</span>
+          <span className="wimt-col-date">{formatJourneyDateChip(displayDate)}</span>
+          <span>Departure</span>
         </div>
-      )}
-
-      {gpsEnabled && (
-        <div
-          className={`wimt-gps-banner ${
-            gpsError
-              ? 'is-error'
-              : gpsLocating || coordsLoading
-                ? 'is-loading'
-                : usingGps
-                  ? 'is-locked'
-                  : 'is-fallback'
-          }`}
-          role="status"
-          aria-live="polite"
-        >
-          {gpsError ? (
-            <>
-              <TriangleAlert size={15} aria-hidden="true" />
-              <span>{gpsError} Showing live API status.</span>
-            </>
-          ) : gpsLocating || coordsLoading ? (
-            <>
-              <RefreshCw size={14} className="spin" aria-hidden="true" />
-              <span>{gpsLocating ? 'Acquiring your live GPS signal…' : 'Matching station coordinates along this route…'}</span>
-            </>
-          ) : usingGps ? (
-            <>
-              <LocateFixed size={15} aria-hidden="true" />
-              <span>
-                <b>GPS locked · {gpsMatch.label}</b>
-                {gpsMatch.accuracyM != null ? ` (±${gpsMatch.accuracyM} m)` : ''}
-              </span>
-            </>
-          ) : (
-            <>
-              <Compass size={15} aria-hidden="true" />
-              <span>{gpsMatch?.reason || 'Not near this train route. Showing live API status.'}</span>
-            </>
-          )}
-        </div>
-      )}
-
-      <div className="wimt-columns" aria-hidden="true">
-        <span>Arrival</span>
-        <span className="wimt-col-date">{formatJourneyDateChip(displayDate)}</span>
-        <span>Departure</span>
       </div>
 
-      <div className="wimt-timeline" role="list" aria-label="Train route stops">
-        {route.map((stop, idx) => {
-          const code = getStopCode(stop);
-          const name = getStopName(stop);
-          const rowKey = code || String(idx);
-          const isFirst = idx === 0;
-          const isLast = idx === route.length - 1;
+      <div className="wimt-scroll-area">
+        <div className="wimt-timeline" role="list" aria-label="Train route stops">
+          {route.map((stop, idx) => {
+            const code = getStopCode(stop);
+            const name = getStopName(stop);
+            const rowKey = code || String(idx);
+            const isFirst = idx === 0;
+            const isLast = idx === route.length - 1;
 
-          const schedArr = isFirst ? null : stop.scheduledArrival || stop.arrival;
-          const liveArr = isFirst ? null : stop.actualArrival || stop.expectedArrival;
-          const arrDelay = Number(stop.delayArrival || 0);
-          const arrText = isFirst ? 'Start' : formatClock12(schedArr || liveArr);
-          const arrLiveText = isFirst ? '' : liveArr ? formatClock12(liveArr) : '';
+            const schedArr = isFirst ? null : stop.scheduledArrival || stop.arrival;
+            const liveArr = isFirst ? null : stop.actualArrival || stop.expectedArrival;
+            const arrDelay = Number(stop.delayArrival || 0);
+            const arrText = isFirst ? 'Start' : formatClock12(schedArr || liveArr);
+            const arrLiveText = isFirst ? '' : liveArr ? formatClock12(liveArr) : '';
 
-          const schedDep = isLast ? null : stop.scheduledDeparture || stop.departure;
-          const liveDep = isLast ? null : stop.actualDeparture || stop.expectedDeparture;
-          const depDelay = Number(stop.delayDeparture || 0);
-          const depText = isLast ? 'End' : formatClock12(schedDep || liveDep);
-          const depLiveText = isLast ? '' : liveDep ? formatClock12(liveDep) : '';
+            const schedDep = isLast ? null : stop.scheduledDeparture || stop.departure;
+            const liveDep = isLast ? null : stop.actualDeparture || stop.expectedDeparture;
+            const depDelay = Number(stop.delayDeparture || 0);
+            const depText = isLast ? 'End' : formatClock12(schedDep || liveDep);
+            const depLiveText = isLast ? '' : liveDep ? formatClock12(liveDep) : '';
 
-          const passedByStatus = String(stop.status || '').toLowerCase() === 'departed' || String(stop.status || '').toLowerCase() === 'passed';
-          const passedByPos = activePos.stopIndex >= 0 && idx < activePos.stopIndex;
-          const isPassed = passedByPos || (!usingGps && passedByStatus);
-          const isCurrentDot = activePos.stopIndex === idx && !markerBetween;
-          const hasMarkerHere = markerRowIndex === idx;
-          const isExpanded = expandedStopKey === rowKey;
-          const showDirections = isCurrentDot || isExpanded || (markerBetween && activePos.toIndex === idx);
-          const filledBelow = activePos.stopIndex >= 0 && (idx < activePos.stopIndex || (idx === markerRowIndex && markerBetween));
-          const filledAbove = activePos.stopIndex >= 0 && idx <= activePos.stopIndex;
-          const distanceText = stop.distance != null && stop.distance !== '' ? `${stop.distance} km` : isFirst ? '0 km' : '';
+            const passedByStatus = String(stop.status || '').toLowerCase() === 'departed' || String(stop.status || '').toLowerCase() === 'passed';
+            const passedByPos = activePos.stopIndex >= 0 && idx < activePos.stopIndex;
+            const isPassed = passedByPos || (!usingGps && passedByStatus);
+            const isCurrentDot = activePos.stopIndex === idx && !markerBetween;
+            const hasMarkerHere = markerRowIndex === idx;
+            const isExpanded = expandedStopKey === rowKey;
+            const showDirections = isCurrentDot || isExpanded || (markerBetween && activePos.toIndex === idx);
+            const filledBelow = activePos.stopIndex >= 0 && (idx < activePos.stopIndex || (idx === markerRowIndex && markerBetween));
+            const filledAbove = activePos.stopIndex >= 0 && idx <= activePos.stopIndex;
+            const distanceText = stop.distance != null && stop.distance !== '' ? `${stop.distance} km` : isFirst ? '0 km' : '';
 
-          return (
-            <div
-              key={rowKey}
-              role="listitem"
-              className={`wimt-stop-row ${isPassed ? 'is-passed' : ''} ${isCurrentDot ? 'is-current' : ''} ${hasMarkerHere ? 'has-marker' : ''} ${isExpanded ? 'is-expanded' : ''}`}
-              onClick={() => setExpandedStopKey(prev => (prev === rowKey ? '' : rowKey))}
-            >
-              <div className="wimt-time-col wimt-arr">
-                <b className={isFirst ? 'is-marker-label' : ''}>{arrText}</b>
-                {arrLiveText && arrLiveText !== arrText && (
-                  <small className={arrDelay > 0 ? 'is-delayed' : 'is-ontime'}>{arrLiveText}</small>
-                )}
-                {!arrLiveText && arrDelay > 0 && !isFirst && (
-                  <small className="is-delayed">+{arrDelay}m</small>
-                )}
-              </div>
-
-              <div className="wimt-rail-col" aria-hidden="true">
-                {!isFirst && <span className={`wimt-rail-line top ${filledAbove ? 'is-filled' : ''}`} />}
-                {!isLast && <span className={`wimt-rail-line bottom ${filledBelow ? 'is-filled' : ''}`} />}
-                <span className={`wimt-dot ${isPassed || isCurrentDot ? 'is-filled' : ''} ${isCurrentDot ? 'is-active' : ''} ${usingGps && isCurrentDot ? 'is-gps' : ''}`} />
-                {hasMarkerHere && (
-                  <span
-                    ref={markerRef}
-                    className={`wimt-train-marker ${usingGps ? 'is-gps' : 'is-api'} ${markerBetween ? 'is-between' : ''}`}
-                    style={markerBetween ? { top: `calc(50% + ${Math.round(markerProgress * 100)}%)` } : undefined}
-                    title={statusHeadline}
-                  >
-                    <TrainFront size={13} />
-                  </span>
-                )}
-              </div>
-
-              <div className="wimt-station-col">
-                <div className="wimt-station-title">
-                  <b>{name}</b>
-                  {code && <span className="wimt-code">{code}</span>}
+            return (
+              <div
+                key={rowKey}
+                role="listitem"
+                className={`wimt-stop-row ${isPassed ? 'is-passed' : ''} ${isCurrentDot ? 'is-current' : ''} ${hasMarkerHere ? 'has-marker' : ''} ${isExpanded ? 'is-expanded' : ''}`}
+                onClick={() => setExpandedStopKey(prev => (prev === rowKey ? '' : rowKey))}
+              >
+                <div className="wimt-time-col wimt-arr">
+                  <b className={isFirst ? 'is-marker-label' : ''}>{arrText}</b>
+                  {arrLiveText && arrLiveText !== arrText && (
+                    <small className={arrDelay > 0 ? 'is-delayed' : 'is-ontime'}>{arrLiveText}</small>
+                  )}
+                  {!arrLiveText && arrDelay > 0 && !isFirst && (
+                    <small className="is-delayed">+{arrDelay}m</small>
+                  )}
                 </div>
-                <div className="wimt-station-meta">
-                  {distanceText && <span>{distanceText}</span>}
-                  {stop.platform && <span className="wimt-platform">PF {stop.platform}</span>}
-                  {isCurrentDot && usingGps && <span className="wimt-badge-gps">YOU ARE HERE</span>}
-                  {isCurrentDot && !usingGps && live?.isLive && <span className="wimt-badge-api">LIVE</span>}
-                  {arrDelay > 0 && !isFirst && <span className="wimt-delay-tag">{arrDelay}m late</span>}
-                </div>
-                {showDirections && (
-                  <div className="wimt-directions-wrap" onClick={e => e.stopPropagation()}>
-                    <a
-                      className="wimt-directions-btn"
-                      href={buildStationDirectionsUrl(stop, coordsByCode)}
-                      target="_blank"
-                      rel="noopener noreferrer"
+
+                <div className="wimt-rail-col" aria-hidden="true">
+                  {!isFirst && <span className={`wimt-rail-line top ${filledAbove ? 'is-filled' : ''}`} />}
+                  {!isLast && <span className={`wimt-rail-line bottom ${filledBelow ? 'is-filled' : ''}`} />}
+                  <span className={`wimt-dot ${isPassed || isCurrentDot ? 'is-filled' : ''} ${isCurrentDot ? 'is-active' : ''} ${usingGps && isCurrentDot ? 'is-gps' : ''}`} />
+                  {hasMarkerHere && (
+                    <span
+                      ref={markerRef}
+                      className={`wimt-train-marker ${usingGps ? 'is-gps' : 'is-api'} ${markerBetween ? 'is-between' : ''}`}
+                      style={markerBetween ? { top: `calc(50% + ${Math.round(markerProgress * 100)}%)` } : undefined}
+                      title={statusHeadline}
                     >
-                      <MapPin size={13} aria-hidden="true" />
-                      Get directions
-                      <ChevronRight size={12} aria-hidden="true" />
-                    </a>
-                  </div>
-                )}
-              </div>
+                      <TrainFront size={13} />
+                    </span>
+                  )}
+                </div>
 
-              <div className="wimt-time-col wimt-dep">
-                <b className={isLast ? 'is-marker-label' : ''}>{depText}</b>
-                {depLiveText && depLiveText !== depText && (
-                  <small className={depDelay > 0 ? 'is-delayed' : 'is-ontime'}>{depLiveText}</small>
-                )}
-                {!depLiveText && depDelay > 0 && !isLast && (
-                  <small className="is-delayed">+{depDelay}m</small>
-                )}
+                <div className="wimt-station-col">
+                  <div className="wimt-station-title">
+                    <b>{name}</b>
+                    {code && <span className="wimt-code">{code}</span>}
+                  </div>
+                  <div className="wimt-station-meta">
+                    {distanceText && <span>{distanceText}</span>}
+                    {stop.platform && <span className="wimt-platform">PF {stop.platform}</span>}
+                    {isCurrentDot && usingGps && <span className="wimt-badge-gps">YOU ARE HERE</span>}
+                    {isCurrentDot && !usingGps && live?.isLive && <span className="wimt-badge-api">LIVE</span>}
+                    {arrDelay > 0 && !isFirst && <span className="wimt-delay-tag">{arrDelay}m late</span>}
+                  </div>
+                  {showDirections && (
+                    <div className="wimt-directions-wrap" onClick={e => e.stopPropagation()}>
+                      <a
+                        className="wimt-directions-btn"
+                        href={buildStationDirectionsUrl(stop, coordsByCode)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <MapPin size={13} aria-hidden="true" />
+                        Get directions
+                        <ChevronRight size={12} aria-hidden="true" />
+                      </a>
+                    </div>
+                  )}
+                </div>
+
+                <div className="wimt-time-col wimt-dep">
+                  <b className={isLast ? 'is-marker-label' : ''}>{depText}</b>
+                  {depLiveText && depLiveText !== depText && (
+                    <small className={depDelay > 0 ? 'is-delayed' : 'is-ontime'}>{depLiveText}</small>
+                  )}
+                  {!depLiveText && depDelay > 0 && !isLast && (
+                    <small className="is-delayed">+{depDelay}m</small>
+                  )}
+                </div>
               </div>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
 
       <div className="wimt-bottom-dock">

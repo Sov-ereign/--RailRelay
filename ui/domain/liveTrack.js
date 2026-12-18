@@ -502,3 +502,29 @@ export function buildStationDirectionsUrl(stop, coordsByCode = null) {
     : `${getStopName(stop)} ${getStopCode(stop)} railway station India`.trim();
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(query)}`;
 }
+
+/**
+ * Extract a displayable coach composition string from a RailRadar coaches API payload.
+ * Returns an empty string when no real coach layout is available.
+ */
+export function extractCoachPositionText(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  const data = payload.data ?? payload;
+  const direct = data?.coachPosition ?? data?.composition;
+  if (typeof direct === 'string') {
+    const cleaned = direct.trim();
+    if (cleaned && !/^unavailable|^n\/?a$/i.test(cleaned)) return cleaned;
+  }
+  const list = Array.isArray(direct)
+    ? direct
+    : Array.isArray(data?.coaches)
+      ? data.coaches
+      : null;
+  if (list && list.length > 0) {
+    return list
+      .map(c => (typeof c === 'string' ? c.trim() : String(c?.code || c?.label || c?.name || '').trim()))
+      .filter(Boolean)
+      .join(' · ');
+  }
+  return '';
+}

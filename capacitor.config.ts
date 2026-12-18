@@ -7,6 +7,12 @@ const config: CapacitorConfig = {
   ios: { contentInset: 'automatic' },
   android: { allowMixedContent: false },
   plugins: {
+    LocalNotifications: {
+      smallIcon: 'ic_stat_railrelay',
+      iconColor: '#1b286b',
+      sound: 'railrelay_loud_train_alert.wav',
+      presentationOptions: ['badge', 'sound', 'banner', 'list'],
+    },
     PushNotifications: {
       presentationOptions: ['badge', 'sound'],
     },

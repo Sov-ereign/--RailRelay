@@ -9,7 +9,7 @@ import { Keyboard, KeyboardResize } from '@capacitor/keyboard';
 export const NOTIFICATION_CHANNELS = {
   RISK_CRITICAL: 'railrelay_risk_critical',
   RISK_UPDATES: 'railrelay_risk_updates',
-  STATION_ALARMS: 'railrelay_station_alarms',
+  STATION_ALARMS: 'railrelay_station_alarms_v2',
 };
 
 const ANDROID_NOTIFICATION_CHANNELS = [
@@ -35,16 +35,18 @@ const ANDROID_NOTIFICATION_CHANNELS = [
   },
   {
     id: NOTIFICATION_CHANNELS.STATION_ALARMS,
-    name: 'Station Approach Reminders',
-    description: 'Local reminders scheduled before arrival at your selected station.',
+    name: 'Station Approach Alarms',
+    description: 'Loud alarm alerts triggered before arrival at your selected station.',
     importance: 4,
     visibility: 1,
     lights: true,
     lightColor: '#C7F36B',
     vibration: true,
+    sound: 'railrelay_loud_train_alert.wav',
   },
 ];
 
+const MAX_TIMEOUT_MS = 2147483647;
 const browserNotificationTimers = new Map();
 
 export const isNative = () => Capacitor.isNativePlatform();
@@ -54,10 +56,18 @@ export const isNative = () => Capacitor.isNativePlatform();
  */
 export async function ensureNotificationChannels() {
   if (!isNative() || Capacitor.getPlatform() !== 'android') return;
+  try {
+    await LocalNotifications.deleteChannel({ id: 'railrelay_station_alarms' });
+  } catch {}
   for (const channel of ANDROID_NOTIFICATION_CHANNELS) {
     try {
       await PushNotifications.createChannel(channel);
     } catch {}
+    if (channel.id === NOTIFICATION_CHANNELS.STATION_ALARMS) {
+      try {
+        await LocalNotifications.createChannel(channel);
+      } catch {}
+    }
   }
 }
 
@@ -67,41 +77,118 @@ export async function shareContent({ title, text, url }) { if (isNative()) retur
 export async function getNotificationPermission() { if (isNative()) { try { const p = await LocalNotifications.checkPermissions(); return p.display; } catch { return 'prompt'; } } if (!('Notification' in window)) return 'unsupported'; return Notification.permission; }
 export async function requestNotificationAccess() { if (isNative()) { let p = await LocalNotifications.checkPermissions(); if (p.display !== 'granted') p = await LocalNotifications.requestPermissions(); return p.display === 'granted'; } if (!('Notification' in window)) return false; let p = Notification.permission; if (p === 'default') p = await Notification.requestPermission(); return p === 'granted'; }
 
-export async function scheduleDeviceNotification({ id, title, body, at }) {
-  const numericId = id !== undefined && id !== null && id !== '' && Number.isFinite(Number(id))
-    ? Number(id)
-    : Date.now() % 2147483647;
-
-  if (isNative()) {
-    const allowed = await requestNotificationAccess();
-    if (!allowed) throw new Error('Notification permission was not granted.');
-    return LocalNotifications.schedule({ notifications: [{ id: numericId, title, body, schedule: { at: new Date(at) } }] });
-  }
-
-  if (!('Notification' in window)) throw new Error('Notifications are not supported in this browser.');
-  let p = Notification.permission;
-  if (p === 'default') p = await Notification.requestPermission();
-  if (p !== 'granted') throw new Error('Notification permission was not granted.');
-
-  const existingTimer = browserNotificationTimers.get(numericId);
-  if (existingTimer !== undefined) {
-    clearTimeout(existingTimer);
+function clearBrowserNotificationTimer(numericId) {
+  const cancel = browserNotificationTimers.get(numericId);
+  if (typeof cancel === 'function') {
+    cancel();
+    browserNotificationTimers.delete(numericId);
+  } else if (cancel !== undefined) {
+    clearTimeout(cancel);
     browserNotificationTimers.delete(numericId);
   }
+}
+
+function scheduleLongTimeout(callback, delayMs) {
+  let disposed = false;
+  let timerId = null;
+  const arm = remaining => {
+    if (disposed) return;
+    if (remaining <= MAX_TIMEOUT_MS) {
+      timerId = setTimeout(() => {
+        if (!disposed) callback();
+      }, Math.max(0, remaining));
+      return;
+    }
+    timerId = setTimeout(() => {
+      if (!disposed) arm(remaining - MAX_TIMEOUT_MS);
+    }, MAX_TIMEOUT_MS);
+  };
+  arm(delayMs);
+  return () => {
+    disposed = true;
+    if (timerId !== null) clearTimeout(timerId);
+  };
+}
+
+export async function scheduleDeviceNotification({
+  id,
+  title,
+  body,
+  at,
+  channelId,
+  sound,
+  allowWhileIdle = false,
+  requireSystemPermission = true,
+  onTrigger,
+  extra,
+}) {
+  const numericId = id !== undefined && id !== null && id !== '' && Number.isFinite(Number(id))
+    ? Number(id)
+    : (Date.now() % 2147483647) + 1;
+
+  if (isNative()) {
+    await ensureNotificationChannels();
+    const allowed = await requestNotificationAccess();
+    if (!allowed) throw new Error('Notification permission was not granted.');
+    return LocalNotifications.schedule({
+      notifications: [
+        {
+          id: numericId,
+          title,
+          body,
+          ...(channelId ? { channelId } : {}),
+          ...(sound ? { sound } : {}),
+          ...(extra ? { extra } : {}),
+          schedule: {
+            at: new Date(at),
+            ...(allowWhileIdle ? { allowWhileIdle: true } : {}),
+          },
+        },
+      ],
+    });
+  }
+
+  let hasSystemPermission = false;
+  if (typeof Notification !== 'undefined') {
+    let p = Notification.permission;
+    if (p === 'default') {
+      try {
+        p = await Notification.requestPermission();
+      } catch {}
+    }
+    hasSystemPermission = p === 'granted';
+  }
+
+  if (requireSystemPermission) {
+    if (typeof Notification === 'undefined') {
+      throw new Error('Notifications are not supported in this browser.');
+    }
+    if (!hasSystemPermission) {
+      throw new Error('Notification permission was not granted.');
+    }
+  }
+
+  clearBrowserNotificationTimer(numericId);
+
+  const fire = () => {
+    clearBrowserNotificationTimer(numericId);
+    if (hasSystemPermission && typeof Notification !== 'undefined') {
+      try {
+        new Notification(title, { body });
+      } catch {}
+    }
+    onTrigger?.();
+  };
 
   const delay = new Date(at).getTime() - Date.now();
   if (delay <= 0) {
-    new Notification(title, { body });
-    return;
+    fire();
+    return { inAppOnly: !hasSystemPermission };
   }
 
-  const timerId = setTimeout(() => {
-    if (browserNotificationTimers.get(numericId) === timerId) {
-      browserNotificationTimers.delete(numericId);
-      new Notification(title, { body });
-    }
-  }, delay);
-  browserNotificationTimers.set(numericId, timerId);
+  const cancel = scheduleLongTimeout(fire, delay);
+  browserNotificationTimers.set(numericId, cancel);
+  return { inAppOnly: !hasSystemPermission };
 }
 
 export async function cancelDeviceNotification(id) {
@@ -109,15 +196,24 @@ export async function cancelDeviceNotification(id) {
     throw new Error('A valid notification ID is required to cancel.');
   }
   const numericId = Number(id);
+  clearBrowserNotificationTimer(numericId);
 
   if (isNative()) {
     return LocalNotifications.cancel({ notifications: [{ id: numericId }] });
   }
+}
 
-  const timerId = browserNotificationTimers.get(numericId);
-  if (timerId !== undefined) {
-    clearTimeout(timerId);
-    browserNotificationTimers.delete(numericId);
+export async function listenForLocalNotifications(onReceived) {
+  if (!isNative()) return () => {};
+  try {
+    const handle = await LocalNotifications.addListener('localNotificationReceived', notification => {
+      onReceived?.(notification);
+    });
+    return () => {
+      try { handle.remove(); } catch {}
+    };
+  } catch {
+    return () => {};
   }
 }
 

@@ -235,4 +235,65 @@ describe('connectingRoutes hub discovery', () => {
     assert.equal(merged[0].transfers[0].waitMinutes, 199);
     assert.equal(merged[0].totalDurationMinutes, 308);
   });
+
+  it('prefers backtracking terminus SDAH when its express train reaches Z earliest on the physical clock, and returns multiple delay-aware choices', () => {
+    const viaSdahExpress = {
+      kind: 'connection',
+      hub: { code: 'SDAH', name: 'Sealdah', estimatedDistanceKm: 90 },
+      totalDurationMinutes: 284,
+      arrivalSortMinutes: 23 * 60 + 46 + 284, // arrives 04:30
+      effectiveArrivalClock: '04:30',
+      legs: [
+        { train: { number: '33860' }, from: { code: 'BT', departure: '23:46' }, to: { code: 'SDAH', arrival: '00:30' }, durationMinutes: 44 },
+        { train: { number: '13105' }, from: { code: 'SDAH', departure: '03:10' }, to: { code: 'PDX', arrival: '04:30' }, durationMinutes: 80 },
+      ],
+      transfers: [{ station: { code: 'SDAH', name: 'Sealdah' }, waitMinutes: 160, risk: 'low' }],
+    };
+    const viaDdjLocal = {
+      kind: 'connection',
+      hub: { code: 'DDJ', name: 'Dum Dum', estimatedDistanceKm: 76.2 },
+      totalDurationMinutes: 308,
+      arrivalSortMinutes: 23 * 60 + 46 + 308, // arrives 04:54
+      effectiveArrivalClock: '04:54',
+      legs: [
+        { train: { number: '33860' }, from: { code: 'BT', departure: '23:46' }, to: { code: 'DDJ', arrival: '00:13' }, durationMinutes: 27 },
+        { train: { number: '31811' }, from: { code: 'DDJ', departure: '03:32' }, to: { code: 'PDX', arrival: '04:54' }, durationMinutes: 82 },
+      ],
+      transfers: [{ station: { code: 'DDJ', name: 'Dum Dum' }, waitMinutes: 199, risk: 'low' }],
+    };
+
+    const ranked = mergeAndRankConnectingItineraries([], [viaDdjLocal, viaSdahExpress], 12, { prioritizeEarliestArrival: true });
+    assert.equal(ranked.length, 2);
+    assert.equal(ranked[0].hub.code, 'SDAH');
+    assert.equal(ranked[0].effectiveArrivalClock, '04:30');
+    assert.equal(ranked[1].hub.code, 'DDJ');
+
+    // Delay accounting: leg1 delay misses on-time leg2, while delayed leg2 opens a delay-dependent connection alongside safe choices
+    const built = buildConnectingItineraries({
+      leg1Trains: [
+        { train: { number: '33860', name: 'Late Night' }, from: { code: 'BT', departure: '23:46' }, to: { code: 'DDJ', arrival: '00:13' }, duration: 27, live: { delayMinutes: 0 } },
+      ],
+      leg2Trains: [
+        { train: { number: '63110', name: 'On-time Missed' }, from: { code: 'DDJ', departure: '00:15' }, to: { code: 'PDX', arrival: '01:30' }, duration: 75, live: { delayMinutes: 0 } },
+        { train: { number: '63111', name: 'Delayed Catchable' }, from: { code: 'DDJ', departure: '00:10' }, to: { code: 'PDX', arrival: '01:29' }, duration: 79, live: { delayMinutes: 18 } },
+        { train: { number: '31811', name: 'Safe First Morning' }, from: { code: 'DDJ', departure: '03:32' }, to: { code: 'PDX', arrival: '04:54' }, duration: 82, live: { delayMinutes: 12 } },
+        { train: { number: '53171', name: 'Safe Backup' }, from: { code: 'DDJ', departure: '03:59' }, to: { code: 'PDX', arrival: '05:22' }, duration: 83, live: { delayMinutes: 3 } },
+      ],
+      hub: { code: 'DDJ', name: 'Dum Dum' },
+      fromStation: { code: 'BT', name: 'Barasat' },
+      toStation: { code: 'PDX', name: 'Payradanga' },
+      date: '2026-12-18',
+      minTransferMinutes: 8,
+      prioritizeEarliestArrival: true,
+    });
+
+    assert.equal(built.length, 3);
+    assert.equal(built[0].legs[1].train.number, '31811');
+    assert.equal(built[0].effectiveArrivalClock, '05:06');
+    assert.equal(built[0].transfers[0].waitMinutes, 211);
+    assert.equal(built[1].legs[1].train.number, '53171');
+    assert.equal(built[2].legs[1].train.number, '63111');
+    assert.equal(built[2].transfers[0].delayDependent, true);
+    assert.equal(built[2].effectiveArrivalClock, '01:47');
+  });
 });

@@ -189,7 +189,7 @@ app.post('/api/journeys/plan',route(async(req,res)=>{
     onlyUpcoming,
     minDepartureMinutes:cutoffMins,
    });
-   const merged=mergeAndRankConnectingItineraries(railItineraries,fallback.itineraries,limit);
+   const merged=mergeAndRankConnectingItineraries(railItineraries,fallback.itineraries,limit,{prioritizeEarliestArrival:cutoffMins!==null});
    if(merged.length>0||(cutoffMins!==null&&!planError)){
     const topHub=merged[0]?.hub||merged[0]?.transfers?.[0]?.station||fallback.bestHub||null;
     const nextPlan={

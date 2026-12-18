@@ -1,0 +1,59 @@
+# Note: AWS SAM CLI does NOT natively support `.samignore`.
+# Primary Lambda packaging isolation is enforced by `Metadata.BuildMethod: esbuild`
+# in `aws/template.yaml`, which bundles ONLY each function's imported module graph
+# (`aws/monitor.mjs` and `aws/api.mjs`) into `.aws-sam/build/`.
+#
+# This `.npmignore` serves as a secondary exclusion list for standard `npm pack` /
+# non-esbuild Node.js packaging. Do NOT exclude `ui/domain/`, because `aws/monitor.mjs`
+# imports `../ui/domain/journey.js`.
+#
+# Always deploy via `sam build -t aws/template.yaml && sam deploy` (never run
+# `sam package`/`sam deploy` directly on the unbuilt repository root).
+
+# VCS & CI
+.git/
+.github/
+.aws-sam/
+
+# Local environment & secrets
+.env
+.env.*
+**/.env
+**/.env.*
+*.pem
+*.key
+*.jks
+*.keystore
+keystore.properties
+google-services.json
+GoogleService-Info.plist
+*firebase-adminsdk*.json
+firebase-service-account*.json
+*service-account*.json
+
+# Mobile native projects & build caches
+android/
+ios/
+.kotlin/
+capacitor.config.*
+
+# Web build output & frontend-only sources
+dist/
+index.html
+vite.config.*
+ui/App.jsx
+ui/main.jsx
+ui/style.css
+ui/components/
+ui/platform/
+ui/services/
+ui/styles/
+
+# Tests, logs, docs, non-Lambda configs
+tests/
+coverage/
+*.log
+*.map
+docs/
+README.md
+render.yaml

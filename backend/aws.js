@@ -23,13 +23,14 @@ export function getAwsStatus({
   smsEnabled = process.env.SNS_SMS_ENABLED === 'true',
   region = process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || 'ap-south-1',
 } = {}) {
+  const explicitSmsEnabled = smsEnabled === true;
   return {
     region,
     dynamoConfigured: Boolean(tableName),
     tableName: tableName || null,
-    snsConfigured: Boolean(topicArn || smsEnabled),
+    snsConfigured: Boolean(topicArn || explicitSmsEnabled),
     snsTopicConfigured: Boolean(topicArn),
-    smsEnabled: Boolean(smsEnabled || topicArn),
+    smsEnabled: explicitSmsEnabled,
   };
 }
 
@@ -559,7 +560,9 @@ export function createNotifier({
   region = process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || 'ap-south-1',
   snsClient = null,
 } = {}) {
-  const canPublish = Boolean(snsClient || topicArn || smsEnabled);
+  const explicitSmsEnabled = smsEnabled === true;
+  const topicConfigured = Boolean(topicArn);
+  const canPublish = Boolean(snsClient || topicConfigured || explicitSmsEnabled);
   const client = snsClient || (canPublish ? new SNSClient({ region }) : null);
 
   async function sendNotification({ subject = 'RailRelay Alert', message, phoneNumber = '' } = {}) {
@@ -579,7 +582,7 @@ export function createNotifier({
     const messageIds = [];
     const errors = [];
 
-    if (validPhone && (smsEnabled || topicArn || snsClient)) {
+    if (validPhone && explicitSmsEnabled) {
       try {
         const res = await client.send(new PublishCommand({
           PhoneNumber: validPhone,
@@ -595,7 +598,7 @@ export function createNotifier({
       }
     }
 
-    if (topicArn) {
+    if (topicConfigured) {
       try {
         const res = await client.send(new PublishCommand({
           TopicArn: topicArn,
@@ -609,17 +612,26 @@ export function createNotifier({
       }
     }
 
+    let skippedReason;
+    if (channels.length === 0 && !errors.length) {
+      skippedReason = validPhone && !explicitSmsEnabled && !topicConfigured
+        ? 'SMS delivery is disabled (set SNS_SMS_ENABLED=true) and no SNS topic is configured.'
+        : 'No valid phone number or SNS topic configured.';
+    }
+
     return {
       sent: channels.length > 0,
       channels,
       messageIds,
       errors: errors.length ? errors : undefined,
-      skippedReason: channels.length === 0 && !errors.length ? 'No valid phone number or SNS topic configured.' : undefined,
+      skippedReason,
     };
   }
 
   return {
-    configured: Boolean(topicArn || smsEnabled),
+    configured: Boolean(topicConfigured || explicitSmsEnabled),
+    topicConfigured,
+    smsEnabled: explicitSmsEnabled,
     sendNotification,
   };
 }

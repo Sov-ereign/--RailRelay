@@ -110,9 +110,20 @@ Resources:
 
   MonitorFunction:
     Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Sourcemap: false
+        Format: cjs
+        Target: node22
+        OutExtension:
+          - .js=.cjs
+        EntryPoints:
+          - aws/monitor.mjs
     Properties:
       CodeUri: ../
-      Handler: aws/monitor.handler
+      Handler: monitor.handler
       Description: Periodic EventBridge Lambda checking train delays, calculating connection risk, updating DynamoDB, and dispatching SNS alerts.
       Policies:
         - DynamoDBCrudPolicy:
@@ -137,9 +148,20 @@ Resources:
 
   ApiFunction:
     Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Sourcemap: false
+        Format: cjs
+        Target: node22
+        OutExtension:
+          - .js=.cjs
+        EntryPoints:
+          - aws/api.mjs
     Properties:
       CodeUri: ../
-      Handler: aws/api.handler
+      Handler: api.handler
       Description: RailRelay HTTP API backed by DynamoDB and SNS.
       Policies:
         - DynamoDBCrudPolicy:

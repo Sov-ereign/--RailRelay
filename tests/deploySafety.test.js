@@ -1,0 +1,709 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import {
+  inspectFirebaseConfig,
+  mergeLambdaEnv,
+  upsertLambda,
+  validateLambdaEnv,
+} from '../aws/deploy.mjs';
+import { createNotifier, getAwsStatus } from '../backend/aws.js';
+
+const BASE_EXISTING = {
+  DYNAMODB_TABLE: 'RailRelayTable',
+  SNS_TOPIC_ARN: 'arn:aws:sns:ap-south-1:123456789012:RailRelayAlerts',
+  SNS_SMS_ENABLED: 'false',
+  RAILRADAR_API_KEY: 'rr-secret-existing',
+  DEVICE_SECRET_PEPPER: 'pepper-secret-existing-12345',
+  MONITOR_TRIGGER_SECRET: 'monitor-secret-existing-12345',
+  FIREBASE_SERVICE_ACCOUNT_JSON: '{"project_id":"rr-prod","private_key":"FAKE_KEY"}',
+  CORS_ORIGINS: 'https://custom.example.com',
+  CUSTOM_REMOTE_FLAG: 'keep-me',
+};
+
+test('mergeLambdaEnv preserves existing variables, merges non-empty overrides, and applies defaults only when absent', () => {
+  const result = mergeLambdaEnv({
+    existingEnv: BASE_EXISTING,
+    suppliedEnv: {
+      RAILRADAR_API_KEY: '',
+      FIREBASE_SERVICE_ACCOUNT_JSON: undefined,
+      DEVICE_SECRET_PEPPER: null,
+      RAILRADAR_FALLBACK_API_KEY: 'rr-fallback-new',
+    },
+    defaultEnv: {
+      SNS_SMS_ENABLED: 'true',
+      CORS_ORIGINS: 'https://default.example.com',
+      NEW_DEFAULT_ONLY: 'applied',
+    },
+  });
+
+  assert.equal(result.merged.RAILRADAR_API_KEY, 'rr-secret-existing');
+  assert.equal(result.merged.FIREBASE_SERVICE_ACCOUNT_JSON, BASE_EXISTING.FIREBASE_SERVICE_ACCOUNT_JSON);
+  assert.equal(result.merged.DEVICE_SECRET_PEPPER, BASE_EXISTING.DEVICE_SECRET_PEPPER);
+  assert.equal(result.merged.MONITOR_TRIGGER_SECRET, BASE_EXISTING.MONITOR_TRIGGER_SECRET);
+  assert.equal(result.merged.CUSTOM_REMOTE_FLAG, 'keep-me');
+  assert.equal(result.merged.SNS_SMS_ENABLED, 'false');
+  assert.equal(result.merged.CORS_ORIGINS, 'https://custom.example.com');
+  assert.equal(result.merged.RAILRADAR_FALLBACK_API_KEY, 'rr-fallback-new');
+  assert.equal(result.merged.NEW_DEFAULT_ONLY, 'applied');
+  assert.deepEqual(result.updatedKeys, ['RAILRADAR_FALLBACK_API_KEY']);
+  assert.deepEqual(result.defaultedKeys, ['NEW_DEFAULT_ONLY']);
+  assert.deepEqual(result.removedKeys, []);
+});
+
+test('mergeLambdaEnv requires explicit opt-in for removal and guards critical keys', () => {
+  assert.throws(
+    () => mergeLambdaEnv({ existingEnv: BASE_EXISTING, removeKeys: ['DEVICE_SECRET_PEPPER'] }),
+    /Refusing to remove critical api Lambda env key/
+  );
+  assert.throws(
+    () => mergeLambdaEnv({ existingEnv: BASE_EXISTING, removeKeys: ['MONITOR_TRIGGER_SECRET'] }),
+    /Refusing to remove critical api Lambda env key/
+  );
+
+  const removed = mergeLambdaEnv({
+    existingEnv: BASE_EXISTING,
+    removeKeys: ['CUSTOM_REMOTE_FLAG', 'NON_EXISTENT'],
+  });
+  assert.equal('CUSTOM_REMOTE_FLAG' in removed.merged, false);
+  assert.equal(removed.merged.DEVICE_SECRET_PEPPER, BASE_EXISTING.DEVICE_SECRET_PEPPER);
+  assert.deepEqual(removed.removedKeys, ['CUSTOM_REMOTE_FLAG']);
+
+  const overrideCritical = mergeLambdaEnv({
+    existingEnv: BASE_EXISTING,
+    removeKeys: ['MONITOR_TRIGGER_SECRET'],
+    allowRemoveCritical: true,
+  });
+  assert.equal('MONITOR_TRIGGER_SECRET' in overrideCritical.merged, false);
+});
+
+test('validateLambdaEnv enforces critical secrets, Firebase preservation, and never leaks values', () => {
+  assert.throws(
+    () => validateLambdaEnv({ ...BASE_EXISTING, DEVICE_SECRET_PEPPER: '' }, { functionName: 'RailRelayApi', existingEnv: BASE_EXISTING }),
+    /DEVICE_SECRET_PEPPER/
+  );
+  assert.throws(
+    () => validateLambdaEnv({ ...BASE_EXISTING, MONITOR_TRIGGER_SECRET: '' }, { functionName: 'RailRelayApi', existingEnv: BASE_EXISTING }),
+    /MONITOR_TRIGGER_SECRET/
+  );
+  assert.throws(
+    () => validateLambdaEnv({ ...BASE_EXISTING, FIREBASE_SERVICE_ACCOUNT_JSON: '' }, { functionName: 'RailRelayMonitor', existingEnv: BASE_EXISTING }),
+    /Firebase configuration would be lost/
+  );
+
+  // Unchanged existing non-empty pepper remains valid with no pepper warning
+  const unchanged = validateLambdaEnv(
+    { ...BASE_EXISTING },
+    { functionName: 'RailRelayApi', existingEnv: BASE_EXISTING }
+  );
+  assert.equal(unchanged.warnings.some(w => /DEVICE_SECRET_PEPPER/.test(w)), false);
+
+  // Changed existing non-empty pepper is blocked by default without leaking either value
+  assert.throws(
+    () => validateLambdaEnv(
+      { ...BASE_EXISTING, DEVICE_SECRET_PEPPER: 'new-pepper-never-log-me' },
+      { functionName: 'RailRelayApi', existingEnv: BASE_EXISTING }
+    ),
+    err => /Refusing to change existing DEVICE_SECRET_PEPPER/.test(err.message) &&
+      !err.message.includes('new-pepper-never-log-me') &&
+      !err.message.includes(BASE_EXISTING.DEVICE_SECRET_PEPPER)
+  );
+
+  // Explicit opt-in permits the change and emits a warning without leaking either value
+  const { warnings } = validateLambdaEnv(
+    { ...BASE_EXISTING, DEVICE_SECRET_PEPPER: 'new-pepper-never-log-me' },
+    { functionName: 'RailRelayApi', existingEnv: BASE_EXISTING, allowPepperChange: true }
+  );
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /DEVICE_SECRET_PEPPER value changed/);
+  assert.equal(warnings[0].includes('new-pepper-never-log-me'), false);
+  assert.equal(warnings[0].includes(BASE_EXISTING.DEVICE_SECRET_PEPPER), false);
+});
+
+const FAKE_COMMANDS = {
+  GetFunctionCommand: class GetFunctionCommand { constructor(input) { this.input = input; } },
+  UpdateFunctionCodeCommand: class UpdateFunctionCodeCommand { constructor(input) { this.input = input; } },
+  UpdateFunctionConfigurationCommand: class UpdateFunctionConfigurationCommand { constructor(input) { this.input = input; } },
+  CreateFunctionCommand: class CreateFunctionCommand { constructor(input) { this.input = input; } },
+};
+
+test('upsertLambda fails safely when existing config cannot be retrieved', async () => {
+  const calls = [];
+  const fakeLambda = {
+    async send(cmd) {
+      calls.push(cmd.constructor.name);
+      if (cmd.constructor.name === 'GetFunctionCommand') {
+        throw Object.assign(new Error('Access denied'), { name: 'AccessDeniedException' });
+      }
+      return {};
+    },
+  };
+
+  await assert.rejects(
+    () => upsertLambda({
+      name: 'RailRelayApi',
+      description: 'test',
+      zipBuffer: Buffer.from('zip'),
+      roleArn: 'arn:aws:iam::123456789012:role/test',
+      envVars: { RAILRADAR_API_KEY: 'new-key' },
+      lambdaClient: fakeLambda,
+      commands: FAKE_COMMANDS,
+      waitActive: async () => {},
+      waitUpdated: async () => {},
+    }),
+    /Failed to retrieve existing Lambda configuration/
+  );
+  assert.deepEqual(calls, ['GetFunctionCommand']);
+});
+
+test('upsertLambda preserves existing env, retries update-in-progress, and never logs values', async () => {
+  const calls = [];
+  let codeAttempts = 0;
+  let waitedCount = 0;
+  const fakeLambda = {
+    async send(cmd) {
+      const name = cmd.constructor.name;
+      calls.push({ name, input: cmd.input });
+      if (name === 'GetFunctionCommand') {
+        return {
+          Configuration: {
+            FunctionArn: 'arn:aws:lambda:ap-south-1:123456789012:function:RailRelayApi',
+            State: 'Active',
+            LastUpdateStatus: 'Successful',
+            Environment: { Variables: BASE_EXISTING },
+          },
+        };
+      }
+      if (name === 'UpdateFunctionCodeCommand') {
+        codeAttempts += 1;
+        if (codeAttempts === 1) {
+          throw Object.assign(
+            new Error('An update is in progress for this resource.'),
+            { name: 'ResourceConflictException' }
+          );
+        }
+        return {};
+      }
+      return {};
+    },
+  };
+
+  const logs = [];
+  const origLog = console.log;
+  const origWarn = console.warn;
+  console.log = (...args) => logs.push(args.join(' '));
+  console.warn = (...args) => logs.push(args.join(' '));
+  try {
+    const arn = await upsertLambda({
+      name: 'RailRelayApi',
+      description: 'test',
+      zipBuffer: Buffer.from('zip'),
+      roleArn: 'arn:aws:iam::123456789012:role/test',
+      envVars: {
+        RAILRADAR_API_KEY: '',
+        FIREBASE_SERVICE_ACCOUNT_JSON: '',
+        DEVICE_SECRET_PEPPER: '',
+        MONITOR_TRIGGER_SECRET: '',
+        RAILRADAR_FALLBACK_API_KEY: 'secret-fallback-should-not-log',
+      },
+      defaultEnv: { SNS_SMS_ENABLED: 'true' },
+      lambdaClient: fakeLambda,
+      commands: FAKE_COMMANDS,
+      waitActive: async () => {},
+      waitUpdated: async () => { waitedCount += 1; },
+    });
+    assert.match(arn, /RailRelayApi$/);
+  } finally {
+    console.log = origLog;
+    console.warn = origWarn;
+  }
+
+  assert.equal(codeAttempts, 2);
+  assert.ok(waitedCount >= 3);
+  const configCall = calls.find(c => c.name === 'UpdateFunctionConfigurationCommand');
+  assert.ok(configCall);
+  const sentVars = configCall.input.Environment.Variables;
+  assert.equal(sentVars.FIREBASE_SERVICE_ACCOUNT_JSON, BASE_EXISTING.FIREBASE_SERVICE_ACCOUNT_JSON);
+  assert.equal(sentVars.DEVICE_SECRET_PEPPER, BASE_EXISTING.DEVICE_SECRET_PEPPER);
+  assert.equal(sentVars.MONITOR_TRIGGER_SECRET, BASE_EXISTING.MONITOR_TRIGGER_SECRET);
+  assert.equal(sentVars.SNS_SMS_ENABLED, 'false');
+  assert.equal(sentVars.RAILRADAR_FALLBACK_API_KEY, 'secret-fallback-should-not-log');
+
+  const combinedLogs = logs.join('\n');
+  assert.equal(combinedLogs.includes('secret-fallback-should-not-log'), false);
+  assert.equal(combinedLogs.includes(BASE_EXISTING.DEVICE_SECRET_PEPPER), false);
+  assert.equal(combinedLogs.includes(BASE_EXISTING.FIREBASE_SERVICE_ACCOUNT_JSON), false);
+});
+
+const SPLIT_FIREBASE = {
+  FIREBASE_PROJECT_ID: 'rr-split-proj',
+  FIREBASE_CLIENT_EMAIL: 'fcm@rr-split-proj.iam.gserviceaccount.com',
+  FIREBASE_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\nFAKE\n-----END PRIVATE KEY-----',
+};
+
+test('API and Monitor have separate validation requirements and critical key guards', () => {
+  const monitorEnv = {
+    DYNAMODB_TABLE: 'RailRelayTable',
+    SNS_TOPIC_ARN: 'arn:aws:sns:ap-south-1:123456789012:RailRelayAlerts',
+    RAILRADAR_API_KEY: 'rr-key',
+  };
+
+  // Monitor does NOT require DEVICE_SECRET_PEPPER or MONITOR_TRIGGER_SECRET (new or existing)
+  const monNew = validateLambdaEnv(monitorEnv, { functionName: 'RailRelayMonitor', functionRole: 'monitor', existingEnv: null });
+  assert.equal(monNew.warnings.some(w => /No Firebase credentials/.test(w)), true);
+
+  // Removing API-only secrets from monitor is allowed (e.g. cleaning up legacy shared env)
+  const monCleaned = mergeLambdaEnv({
+    existingEnv: { ...monitorEnv, DEVICE_SECRET_PEPPER: 'old-api-only', MONITOR_TRIGGER_SECRET: 'old-api-only' },
+    removeKeys: ['DEVICE_SECRET_PEPPER', 'MONITOR_TRIGGER_SECRET'],
+    functionRole: 'monitor',
+  });
+  assert.equal('DEVICE_SECRET_PEPPER' in monCleaned.merged, false);
+  assert.equal('MONITOR_TRIGGER_SECRET' in monCleaned.merged, false);
+
+  // Monitor still protects DYNAMODB_TABLE
+  assert.throws(
+    () => mergeLambdaEnv({ existingEnv: monitorEnv, removeKeys: ['DYNAMODB_TABLE'], functionRole: 'monitor' }),
+    /Refusing to remove critical monitor Lambda env key/
+  );
+
+  // New API deployment requires both DEVICE_SECRET_PEPPER and MONITOR_TRIGGER_SECRET
+  assert.throws(
+    () => validateLambdaEnv(monitorEnv, { functionName: 'RailRelayApi', functionRole: 'api', existingEnv: null }),
+    /DEVICE_SECRET_PEPPER is required for new API Lambda deployments[\s\S]*MONITOR_TRIGGER_SECRET/
+  );
+});
+
+test('existing API deployment with historically empty/missing pepper stays compatible and guards introducing a pepper', () => {
+  const legacyExisting = {
+    DYNAMODB_TABLE: 'RailRelayTable',
+    SNS_TOPIC_ARN: 'arn:aws:sns:ap-south-1:123456789012:RailRelayAlerts',
+    RAILRADAR_API_KEY: 'rr-key',
+    MONITOR_TRIGGER_SECRET: 'mon-secret',
+    FIREBASE_SERVICE_ACCOUNT_JSON: BASE_EXISTING.FIREBASE_SERVICE_ACCOUNT_JSON,
+  };
+
+  // Keeping empty/missing pepper on an existing API Lambda is allowed with a warning
+  const compat = validateLambdaEnv(legacyExisting, {
+    functionName: 'RailRelayApi',
+    functionRole: 'api',
+    existingEnv: legacyExisting,
+  });
+  assert.equal(compat.warnings.some(w => /historical empty-pepper compatibility/.test(w)), true);
+
+  // Introducing a brand-new pepper onto an existing unpeppered API Lambda is blocked by default
+  assert.throws(
+    () => validateLambdaEnv(
+      { ...legacyExisting, DEVICE_SECRET_PEPPER: 'new-pepper-secret' },
+      { functionName: 'RailRelayApi', functionRole: 'api', existingEnv: legacyExisting }
+    ),
+    /Refusing to introduce DEVICE_SECRET_PEPPER/
+  );
+
+  // Explicit opt-in allows intentional migration (never logging the value)
+  const optedIn = validateLambdaEnv(
+    { ...legacyExisting, DEVICE_SECRET_PEPPER: 'new-pepper-secret' },
+    { functionName: 'RailRelayApi', functionRole: 'api', existingEnv: legacyExisting, allowPepperChange: true }
+  );
+  assert.equal(optedIn.warnings.join('\n').includes('new-pepper-secret'), false);
+});
+
+test('Firebase credential transitions reject partial/conflicting sets and cleanly switch formats', () => {
+  // Partial split supplied fails clearly without leaking values
+  assert.throws(
+    () => mergeLambdaEnv({
+      existingEnv: BASE_EXISTING,
+      suppliedEnv: { FIREBASE_PROJECT_ID: 'only-project-no-leak' },
+    }),
+    err => /Incomplete split Firebase credentials/.test(err.message) &&
+      /FIREBASE_CLIENT_EMAIL/.test(err.message) &&
+      /FIREBASE_PRIVATE_KEY/.test(err.message) &&
+      !err.message.includes('only-project-no-leak')
+  );
+
+  // Conflicting JSON + split supplied together fails clearly
+  assert.throws(
+    () => mergeLambdaEnv({
+      existingEnv: BASE_EXISTING,
+      suppliedEnv: {
+        FIREBASE_SERVICE_ACCOUNT_JSON: '{"project_id":"a"}',
+        FIREBASE_PROJECT_ID: 'b',
+      },
+    }),
+    /Conflicting Firebase credentials supplied/
+  );
+
+  // JSON -> split transition removes stale JSON key cleanly
+  const jsonToSplit = mergeLambdaEnv({
+    existingEnv: BASE_EXISTING,
+    suppliedEnv: SPLIT_FIREBASE,
+  });
+  assert.equal(BASE_EXISTING.FIREBASE_SERVICE_ACCOUNT_JSON !== undefined, true);
+  assert.equal('FIREBASE_SERVICE_ACCOUNT_JSON' in jsonToSplit.merged, false);
+  assert.equal(jsonToSplit.merged.FIREBASE_PROJECT_ID, SPLIT_FIREBASE.FIREBASE_PROJECT_ID);
+  assert.equal(jsonToSplit.merged.FIREBASE_CLIENT_EMAIL, SPLIT_FIREBASE.FIREBASE_CLIENT_EMAIL);
+  assert.equal(jsonToSplit.merged.FIREBASE_PRIVATE_KEY, SPLIT_FIREBASE.FIREBASE_PRIVATE_KEY);
+  assert.equal(jsonToSplit.removedKeys.includes('FIREBASE_SERVICE_ACCOUNT_JSON'), true);
+  assert.equal(inspectFirebaseConfig(jsonToSplit.merged).hasConflict, false);
+  validateLambdaEnv(jsonToSplit.merged, { functionName: 'RailRelayApi', existingEnv: BASE_EXISTING });
+
+  // Split -> JSON transition removes stale split keys cleanly
+  const splitExisting = { ...jsonToSplit.merged };
+  const splitToJson = mergeLambdaEnv({
+    existingEnv: splitExisting,
+    suppliedEnv: { FIREBASE_SERVICE_ACCOUNT_JSON: '{"project_id":"new-json"}' },
+  });
+  assert.equal(splitToJson.merged.FIREBASE_SERVICE_ACCOUNT_JSON, '{"project_id":"new-json"}');
+  for (const k of Object.keys(SPLIT_FIREBASE)) {
+    assert.equal(k in splitToJson.merged, false);
+    assert.equal(splitToJson.removedKeys.includes(k), true);
+  }
+  validateLambdaEnv(splitToJson.merged, { functionName: 'RailRelayApi', existingEnv: splitExisting });
+
+  // Pre-existing conflict in remote env is rejected by validateLambdaEnv
+  assert.throws(
+    () => validateLambdaEnv(
+      { ...BASE_EXISTING, FIREBASE_PROJECT_ID: 'stale-split' },
+      { functionName: 'RailRelayApi', existingEnv: { ...BASE_EXISTING, FIREBASE_PROJECT_ID: 'stale-split' } }
+    ),
+    /Conflicting Firebase credentials in effective environment/
+  );
+});
+
+test('mergeLambdaEnv gives explicit removals precedence over defaults and suppliedEnv, and ignores whitespace-only values', () => {
+  const result = mergeLambdaEnv({
+    existingEnv: {
+      ...BASE_EXISTING,
+      OPTIONAL_KEEP: 'valid-value',
+    },
+    suppliedEnv: {
+      OPTIONAL_KEEP: '   \t\n  ',
+      RAILRADAR_API_KEY: '   ',
+      CORS_ORIGINS: 'https://should-stay-removed.example.com',
+      EXTRA_REMOVED: 'should-not-apply',
+    },
+    defaultEnv: {
+      SNS_SMS_ENABLED: 'true',
+      CORS_ORIGINS: 'https://default-should-not-readd.example.com',
+    },
+    removeKeys: ['SNS_SMS_ENABLED', 'CORS_ORIGINS', 'EXTRA_REMOVED'],
+  });
+
+  // Explicit removals are NOT undone by defaultEnv or suppliedEnv
+  assert.equal('SNS_SMS_ENABLED' in result.merged, false);
+  assert.equal('CORS_ORIGINS' in result.merged, false);
+  assert.equal('EXTRA_REMOVED' in result.merged, false);
+  assert.deepEqual(result.removedKeys, ['CORS_ORIGINS', 'SNS_SMS_ENABLED']);
+  assert.deepEqual(result.defaultedKeys, []);
+  assert.deepEqual(result.skippedRemovedSuppliedKeys, ['CORS_ORIGINS', 'EXTRA_REMOVED']);
+
+  // Whitespace-only supplied values do NOT overwrite existing valid values
+  assert.equal(result.merged.OPTIONAL_KEEP, 'valid-value');
+  assert.equal(result.merged.RAILRADAR_API_KEY, BASE_EXISTING.RAILRADAR_API_KEY);
+});
+
+test('upsertLambda passes RevisionId, re-fetches and recomputes env preserving concurrent changes on conflict', async () => {
+  let getCount = 0;
+  const calls = [];
+  const fakeLambda = {
+    async send(cmd) {
+      const name = cmd.constructor.name;
+      calls.push({ name, input: cmd.input });
+      if (name === 'GetFunctionCommand') {
+        getCount += 1;
+        if (getCount === 1) {
+          return {
+            Configuration: {
+              FunctionArn: 'arn:aws:lambda:ap-south-1:123456789012:function:RailRelayApi',
+              RevisionId: 'rev-1',
+              State: 'Active',
+              LastUpdateStatus: 'Successful',
+              Environment: { Variables: BASE_EXISTING },
+            },
+          };
+        }
+        return {
+          Configuration: {
+            FunctionArn: 'arn:aws:lambda:ap-south-1:123456789012:function:RailRelayApi',
+            RevisionId: 'rev-2',
+            State: 'Active',
+            LastUpdateStatus: 'Successful',
+            Environment: {
+              Variables: {
+                ...BASE_EXISTING,
+                CONCURRENT_OPERATOR_KEY: 'preserve-from-console',
+              },
+            },
+          },
+        };
+      }
+      if (name === 'UpdateFunctionConfigurationCommand') {
+        if (cmd.input.RevisionId === 'rev-1') {
+          throw Object.assign(
+            new Error('The revision ID provided does not match the latest revision ID.'),
+            { name: 'PreconditionFailedException' }
+          );
+        }
+        return { RevisionId: 'rev-3' };
+      }
+      return { RevisionId: 'rev-4' };
+    },
+  };
+
+  await upsertLambda({
+    name: 'RailRelayApi',
+    description: 'test',
+    zipBuffer: Buffer.from('zip'),
+    roleArn: 'arn:aws:iam::123456789012:role/test',
+    functionRole: 'api',
+    envVars: { RAILRADAR_FALLBACK_API_KEY: 'new-fallback' },
+    lambdaClient: fakeLambda,
+    commands: FAKE_COMMANDS,
+    waitActive: async () => {},
+    waitUpdated: async () => {},
+  });
+
+  assert.equal(getCount, 2);
+  const configCalls = calls.filter(c => c.name === 'UpdateFunctionConfigurationCommand');
+  assert.equal(configCalls.length, 2);
+  assert.equal(configCalls[0].input.RevisionId, 'rev-1');
+  assert.equal(configCalls[1].input.RevisionId, 'rev-2');
+  assert.equal(configCalls[1].input.Environment.Variables.CONCURRENT_OPERATOR_KEY, 'preserve-from-console');
+  assert.equal(configCalls[1].input.Environment.Variables.RAILRADAR_FALLBACK_API_KEY, 'new-fallback');
+
+  const codeCall = calls.find(c => c.name === 'UpdateFunctionCodeCommand');
+  assert.ok(codeCall);
+  assert.equal(codeCall.input.RevisionId, 'rev-3');
+});
+
+test('upsertLambda aborts safely after maxAttempts on persistent revision conflict', async () => {
+  let getCount = 0;
+  let configCount = 0;
+  const fakeLambda = {
+    async send(cmd) {
+      const name = cmd.constructor.name;
+      if (name === 'GetFunctionCommand') {
+        getCount += 1;
+        return {
+          Configuration: {
+            FunctionArn: 'arn:aws:lambda:ap-south-1:123456789012:function:RailRelayApi',
+            RevisionId: `rev-${getCount}`,
+            State: 'Active',
+            LastUpdateStatus: 'Successful',
+            Environment: { Variables: BASE_EXISTING },
+          },
+        };
+      }
+      if (name === 'UpdateFunctionConfigurationCommand') {
+        configCount += 1;
+        throw Object.assign(new Error('Revision mismatch'), { name: 'PreconditionFailedException' });
+      }
+      return {};
+    },
+  };
+
+  await assert.rejects(
+    () => upsertLambda({
+      name: 'RailRelayApi',
+      description: 'test',
+      zipBuffer: Buffer.from('zip'),
+      roleArn: 'arn:aws:iam::123456789012:role/test',
+      functionRole: 'api',
+      maxAttempts: 2,
+      lambdaClient: fakeLambda,
+      commands: FAKE_COMMANDS,
+      waitActive: async () => {},
+      waitUpdated: async () => {},
+    }),
+    /Aborted after 2 attempt\(s\)/
+  );
+  assert.equal(getCount, 2);
+  assert.equal(configCount, 2);
+});
+
+test('SNS_SMS_ENABLED=false with valid topic sends topic only and reports smsEnabled=false', async () => {
+  const prevTopic = process.env.SNS_TOPIC_ARN;
+  const prevSms = process.env.SNS_SMS_ENABLED;
+  process.env.SNS_TOPIC_ARN = 'arn:aws:sns:ap-south-1:123456789012:RailRelayAlerts';
+  process.env.SNS_SMS_ENABLED = 'false';
+
+  const published = [];
+  const fakeSns = {
+    async send(cmd) {
+      published.push(cmd.input);
+      return { MessageId: `msg-${published.length}` };
+    },
+  };
+
+  try {
+    const status = getAwsStatus();
+    assert.equal(status.snsConfigured, true);
+    assert.equal(status.snsTopicConfigured, true);
+    assert.equal(status.smsEnabled, false);
+
+    const notifier = createNotifier({ snsClient: fakeSns });
+    assert.equal(notifier.configured, true);
+    assert.equal(notifier.topicConfigured, true);
+    assert.equal(notifier.smsEnabled, false);
+
+    const res = await notifier.sendNotification({
+      subject: 'Delay alert',
+      message: 'Train delayed by 30m',
+      phoneNumber: '+919876543210',
+    });
+    assert.equal(res.sent, true);
+    assert.deepEqual(res.channels, ['topic']);
+    assert.equal(published.length, 1);
+    assert.equal(published[0].TopicArn, process.env.SNS_TOPIC_ARN);
+    assert.equal(published[0].PhoneNumber, undefined);
+  } finally {
+    if (prevTopic === undefined) delete process.env.SNS_TOPIC_ARN; else process.env.SNS_TOPIC_ARN = prevTopic;
+    if (prevSms === undefined) delete process.env.SNS_SMS_ENABLED; else process.env.SNS_SMS_ENABLED = prevSms;
+  }
+});
+
+test('SNS_SMS_ENABLED=true with valid topic sends both SMS and topic and reports smsEnabled=true', async () => {
+  const prevTopic = process.env.SNS_TOPIC_ARN;
+  const prevSms = process.env.SNS_SMS_ENABLED;
+  process.env.SNS_TOPIC_ARN = 'arn:aws:sns:ap-south-1:123456789012:RailRelayAlerts';
+  process.env.SNS_SMS_ENABLED = 'true';
+
+  const published = [];
+  const fakeSns = {
+    async send(cmd) {
+      published.push(cmd.input);
+      return { MessageId: `msg-${published.length}` };
+    },
+  };
+
+  try {
+    const status = getAwsStatus();
+    assert.equal(status.snsConfigured, true);
+    assert.equal(status.snsTopicConfigured, true);
+    assert.equal(status.smsEnabled, true);
+
+    const notifier = createNotifier({ snsClient: fakeSns });
+    assert.equal(notifier.smsEnabled, true);
+
+    const res = await notifier.sendNotification({
+      subject: 'Delay alert',
+      message: 'Train delayed by 30m',
+      phoneNumber: '+919876543210',
+    });
+    assert.equal(res.sent, true);
+    assert.deepEqual(res.channels, ['sms', 'topic']);
+    assert.equal(published.length, 2);
+    assert.equal(published[0].PhoneNumber, '+919876543210');
+    assert.equal(published[1].TopicArn, process.env.SNS_TOPIC_ARN);
+  } finally {
+    if (prevTopic === undefined) delete process.env.SNS_TOPIC_ARN; else process.env.SNS_TOPIC_ARN = prevTopic;
+    if (prevSms === undefined) delete process.env.SNS_SMS_ENABLED; else process.env.SNS_SMS_ENABLED = prevSms;
+  }
+});
+
+test('missing SNS_SMS_ENABLED with valid topic does not enable SMS', async () => {
+  const prevTopic = process.env.SNS_TOPIC_ARN;
+  const prevSms = process.env.SNS_SMS_ENABLED;
+  process.env.SNS_TOPIC_ARN = 'arn:aws:sns:ap-south-1:123456789012:RailRelayAlerts';
+  delete process.env.SNS_SMS_ENABLED;
+
+  const published = [];
+  const fakeSns = {
+    async send(cmd) {
+      published.push(cmd.input);
+      return { MessageId: `msg-${published.length}` };
+    },
+  };
+
+  try {
+    const status = getAwsStatus();
+    assert.equal(status.snsConfigured, true);
+    assert.equal(status.snsTopicConfigured, true);
+    assert.equal(status.smsEnabled, false);
+
+    const notifier = createNotifier({ snsClient: fakeSns });
+    const res = await notifier.sendNotification({
+      subject: 'Delay alert',
+      message: 'Train delayed by 30m',
+      phoneNumber: '+919876543210',
+    });
+    assert.equal(res.sent, true);
+    assert.deepEqual(res.channels, ['topic']);
+    assert.equal(published.length, 1);
+    assert.equal(published[0].PhoneNumber, undefined);
+  } finally {
+    if (prevTopic === undefined) delete process.env.SNS_TOPIC_ARN; else process.env.SNS_TOPIC_ARN = prevTopic;
+    if (prevSms === undefined) delete process.env.SNS_SMS_ENABLED; else process.env.SNS_SMS_ENABLED = prevSms;
+  }
+});
+
+test('missing SNS_TOPIC_ARN separates SMS status and respects SNS_SMS_ENABLED', async () => {
+  const prevTopic = process.env.SNS_TOPIC_ARN;
+  const prevSms = process.env.SNS_SMS_ENABLED;
+  delete process.env.SNS_TOPIC_ARN;
+
+  const published = [];
+  const fakeSns = {
+    async send(cmd) {
+      published.push(cmd.input);
+      return { MessageId: `msg-${published.length}` };
+    },
+  };
+
+  try {
+    // Subcase A: missing both
+    delete process.env.SNS_SMS_ENABLED;
+    let status = getAwsStatus();
+    assert.equal(status.snsConfigured, false);
+    assert.equal(status.snsTopicConfigured, false);
+    assert.equal(status.smsEnabled, false);
+
+    let notifier = createNotifier({ snsClient: fakeSns });
+    assert.equal(notifier.configured, false);
+    let res = await notifier.sendNotification({ message: 'Test', phoneNumber: '+919876543210' });
+    assert.equal(res.sent, false);
+    assert.deepEqual(res.channels, []);
+    assert.match(res.skippedReason, /SMS delivery is disabled/);
+    assert.equal(published.length, 0);
+
+    // Subcase B: SNS_SMS_ENABLED=true without topic
+    process.env.SNS_SMS_ENABLED = 'true';
+    status = getAwsStatus();
+    assert.equal(status.snsConfigured, true);
+    assert.equal(status.snsTopicConfigured, false);
+    assert.equal(status.smsEnabled, true);
+
+    notifier = createNotifier({ snsClient: fakeSns });
+    assert.equal(notifier.configured, true);
+    assert.equal(notifier.topicConfigured, false);
+    assert.equal(notifier.smsEnabled, true);
+
+    res = await notifier.sendNotification({ message: 'SMS only', phoneNumber: '+919876543210' });
+    assert.equal(res.sent, true);
+    assert.deepEqual(res.channels, ['sms']);
+    assert.equal(published.length, 1);
+    assert.equal(published[0].PhoneNumber, '+919876543210');
+  } finally {
+    if (prevTopic === undefined) delete process.env.SNS_TOPIC_ARN; else process.env.SNS_TOPIC_ARN = prevTopic;
+    if (prevSms === undefined) delete process.env.SNS_SMS_ENABLED; else process.env.SNS_SMS_ENABLED = prevSms;
+  }
+});
+
+test('SAM template uses esbuild bundling and .npmignore excludes secrets and mobile projects', () => {
+  const template = readFileSync(new URL('../aws/template.yaml', import.meta.url), 'utf8');
+  assert.match(template, /Handler:\s*monitor\.handler/);
+  assert.match(template, /Handler:\s*api\.handler/);
+  assert.equal((template.match(/BuildMethod:\s*esbuild/g) || []).length, 2);
+  assert.equal((template.match(/Format:\s*cjs/g) || []).length, 2);
+  assert.equal((template.match(/\.js=\.cjs/g) || []).length, 2);
+  assert.match(template, /EntryPoints:\s*\n\s*-\s*aws\/monitor\.mjs/);
+  assert.match(template, /EntryPoints:\s*\n\s*-\s*aws\/api\.mjs/);
+
+  assert.equal(existsSync(new URL('../.samignore', import.meta.url)), false);
+  const npmignore = readFileSync(new URL('../.npmignore', import.meta.url), 'utf8');
+  for (const required of ['.git/', '.env', '.env.*', 'android/', 'ios/', 'dist/', 'google-services.json']) {
+    assert.ok(npmignore.includes(required), `.npmignore should exclude ${required}`);
+  }
+  assert.equal(/^ui\/?\s*$/m.test(npmignore), false, '.npmignore must not exclude ui/domain/journey.js');
+  assert.equal(/^ui\/domain\/?/m.test(npmignore), false, '.npmignore must not exclude ui/domain/');
+});

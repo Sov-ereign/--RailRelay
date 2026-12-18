@@ -6,6 +6,62 @@ const MAX_ITINERARIES = 12;
 const PREFERRED_MAX_WAIT_MINUTES = 180;
 const MAX_WAIT_MINUTES = 360;
 
+/**
+ * Return current Indian Standard Time (UTC+05:30) date, clock string, and minutes since midnight.
+ * Avoids host-timezone or Intl midnight-24 quirks on UTC Lambda runtimes.
+ */
+export function getIstNow(nowMs = Date.now()) {
+  const ist = new Date(nowMs + 330 * 60_000);
+  const y = ist.getUTCFullYear();
+  const m = String(ist.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(ist.getUTCDate()).padStart(2, '0');
+  const hours = ist.getUTCHours();
+  const mins = ist.getUTCMinutes();
+  return {
+    date: `${y}-${m}-${d}`,
+    minutes: hours * 60 + mins,
+    clock: `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`,
+  };
+}
+
+export function resolveMinDepartureMinutes({ date, onlyUpcoming = false, minDepartureMinutes = null, nowMs = Date.now() } = {}) {
+  if (!onlyUpcoming) return null;
+  if (minDepartureMinutes !== null && minDepartureMinutes !== undefined && minDepartureMinutes !== '' && Number.isFinite(Number(minDepartureMinutes))) {
+    return Number(minDepartureMinutes);
+  }
+  const ist = getIstNow(nowMs);
+  const cleanDate = String(date || '').trim().slice(0, 10);
+  if (!cleanDate || cleanDate === ist.date) return ist.minutes;
+  return null;
+}
+
+export function isDepartingAtOrAfter(entry, minMinutes, searchDate = '') {
+  if (!Number.isFinite(minMinutes)) return true;
+  const entryDate = String(entry?.from?.date || entry?.date || '').trim().slice(0, 10);
+  const cleanSearchDate = String(searchDate || '').trim().slice(0, 10);
+  if (entryDate && cleanSearchDate) {
+    if (entryDate > cleanSearchDate) return true;
+    if (entryDate < cleanSearchDate) return false;
+  }
+  const dep = parseClockMinutes(entry?.from?.departure || entry?.departure || entry?.live?.expectedDeparture);
+  if (dep === null) return true;
+  const delay = Math.max(0, Number(entry?.expectedDelayMinutes ?? entry?.live?.delayMinutes ?? 0) || 0);
+  return dep + delay >= minMinutes;
+}
+
+export function filterUpcomingTrains(trains = [], minMinutes, searchDate = '') {
+  if (!Array.isArray(trains) || !Number.isFinite(minMinutes)) return Array.isArray(trains) ? trains : [];
+  return trains.filter(t => isDepartingAtOrAfter(t, minMinutes, searchDate));
+}
+
+export function filterUpcomingItineraries(itineraries = [], minMinutes, searchDate = '') {
+  if (!Array.isArray(itineraries) || !Number.isFinite(minMinutes)) return Array.isArray(itineraries) ? itineraries : [];
+  return itineraries.filter(it => {
+    const firstLeg = Array.isArray(it?.legs) ? it.legs[0] : null;
+    return firstLeg ? isDepartingAtOrAfter(firstLeg, minMinutes, searchDate) : true;
+  });
+}
+
 function parseClockMinutes(value) {
   const match = String(value || '').trim().match(/(\d{1,2}):(\d{2})/);
   if (!match) return null;
@@ -256,10 +312,12 @@ export function buildConnectingItineraries({
   minTransferMinutes = 10,
   maxWaitMinutes = MAX_WAIT_MINUTES,
   maxPerHub = 6,
+  minDepartureMinutes = null,
 }) {
   const firstLegs = leg1Trains
     .map(raw => normalizeBetweenLeg(raw, fromStation, hub, date))
-    .filter(Boolean);
+    .filter(Boolean)
+    .filter(leg => isDepartingAtOrAfter(leg, minDepartureMinutes, date));
   const secondLegs = leg2Trains
     .map(raw => normalizeBetweenLeg(raw, hub, toStation, date))
     .filter(Boolean);
@@ -319,7 +377,11 @@ export async function findConnectingRoutes({
   minTransferMinutes = 10,
   maxItineraries = MAX_ITINERARIES,
   maxHubs = MAX_HUBS_TO_QUERY,
+  onlyUpcoming = false,
+  minDepartureMinutes = null,
+  nowMs = Date.now(),
 }) {
+  const cutoffMins = resolveMinDepartureMinutes({ date, onlyUpcoming, minDepartureMinutes, nowMs });
   const from = normalizeCode(fromCode);
   const to = normalizeCode(toCode);
   if (!from || !to || from === to) {
@@ -448,6 +510,7 @@ export async function findConnectingRoutes({
         toStation,
         date,
         minTransferMinutes: effectiveMinWait,
+        minDepartureMinutes: cutoffMins,
       });
       allItineraries.push(...found);
     } catch {

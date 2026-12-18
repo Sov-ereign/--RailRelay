@@ -2,10 +2,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildConnectingItineraries,
+  filterUpcomingTrains,
   findConnectingRoutes,
   findInterchangeStopsFromRoutes,
   findSharedTerminalHubs,
+  getIstNow,
+  isDepartingAtOrAfter,
   mergeAndRankConnectingItineraries,
+  resolveMinDepartureMinutes,
   shouldRunHubDiscovery,
 } from '../backend/connectingRoutes.js';
 
@@ -160,5 +164,46 @@ describe('connectingRoutes hub discovery', () => {
     assert.equal(merged.length, 1);
     assert.equal(merged[0].hub.code, 'DDJ');
     assert.equal(merged[0].totalDurationMinutes, 112);
+  });
+
+  it('filters departed trains when onlyUpcoming is enabled for today (IST) and skips filter on future dates', () => {
+    const nowUtc = Date.UTC(2026, 11, 18, 17, 26, 0); // 22:56 IST on 2026-12-18
+    const ist = getIstNow(nowUtc);
+    assert.equal(ist.date, '2026-12-18');
+    assert.equal(ist.clock, '22:56');
+
+    const todayCutoff = resolveMinDepartureMinutes({ date: '2026-12-18', onlyUpcoming: true, nowMs: nowUtc });
+    const futureCutoff = resolveMinDepartureMinutes({ date: '2026-12-19', onlyUpcoming: true, nowMs: nowUtc });
+    assert.equal(todayCutoff, 22 * 60 + 56);
+    assert.equal(futureCutoff, null);
+
+    const trains = [
+      { train: { number: '1' }, from: { departure: '09:08' } },
+      { train: { number: '2' }, from: { departure: '22:45' }, live: { delayMinutes: 20 } }, // effective 23:05 -> catchable
+      { train: { number: '3' }, from: { departure: '23:15' } },
+    ];
+    const upcoming = filterUpcomingTrains(trains, todayCutoff, '2026-12-18');
+    assert.deepEqual(upcoming.map(t => t.train.number), ['2', '3']);
+    assert.equal(isDepartingAtOrAfter({ from: { date: '2026-12-19', departure: '01:00' } }, todayCutoff, '2026-12-18'), true);
+
+    const builtUpcoming = buildConnectingItineraries({
+      leg1Trains: [
+        { train: { number: '101', name: 'Past' }, from: { code: 'BT', departure: '17:23' }, to: { code: 'DDJ', arrival: '17:50' }, duration: 27 },
+        { train: { number: '102', name: 'Night' }, from: { code: 'BT', departure: '23:10' }, to: { code: 'DDJ', arrival: '23:36' }, duration: 26 },
+      ],
+      leg2Trains: [
+        { train: { number: '201', name: 'Past2' }, from: { code: 'DDJ', departure: '18:02' }, to: { code: 'PDX', arrival: '19:15' }, duration: 73 },
+        { train: { number: '202', name: 'Night2' }, from: { code: 'DDJ', departure: '23:55' }, to: { code: 'PDX', arrival: '01:10' }, duration: 75 },
+      ],
+      hub: { code: 'DDJ', name: 'Dum Dum' },
+      fromStation: { code: 'BT', name: 'Barasat' },
+      toStation: { code: 'PDX', name: 'Payradanga' },
+      date: '2026-12-18',
+      minTransferMinutes: 8,
+      minDepartureMinutes: todayCutoff,
+    });
+    assert.equal(builtUpcoming.length, 1);
+    assert.equal(builtUpcoming[0].legs[0].train.number, '102');
+    assert.equal(builtUpcoming[0].legs[1].train.number, '202');
   });
 });

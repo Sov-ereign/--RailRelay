@@ -6,6 +6,11 @@ const config: CapacitorConfig = {
   webDir: 'dist',
   ios: { contentInset: 'automatic' },
   android: { allowMixedContent: false },
+  plugins: {
+    PushNotifications: {
+      presentationOptions: ['badge', 'sound'],
+    },
+  },
 };
 
 export default config;

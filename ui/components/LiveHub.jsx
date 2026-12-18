@@ -1,31 +1,248 @@
-import React, { useEffect, useState } from 'react';
-import { Activity, ArrowRight, ArrowUpRight, Bell, MapPin, Plus, Search, TrainFront, Trash2, TriangleAlert } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Activity, ArrowRight, Bell, TriangleAlert } from 'lucide-react';
 import JourneyPlanner from './JourneyPlanner.jsx';
+import NearbyStations from './NearbyStations.jsx';
 import { apiFetch } from '../services/api.js';
-import { scheduleDeviceNotification, shareContent } from '../platform/native.js';
-const LIVE_POLL_MS=5*60*1000;
+import { extractStationCode, getStationSelectionKey } from '../services/location.js';
+import { cancelDeviceNotification, scheduleDeviceNotification, shareContent } from '../platform/native.js';
+
+const LIVE_POLL_MS = 5 * 60 * 1000;
+
+function parseClockMinutes(value) {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  const raw = String(value).trim();
+  const match = raw.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (!Number.isInteger(hours) || !Number.isInteger(minutes) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+    return null;
+  }
+  return { hours, minutes, totalMinutes: hours * 60 + minutes };
+}
+
+function parseIsoDateParts(value) {
+  if (typeof value !== 'string') return null;
+  const match = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (utc.getUTCFullYear() !== year || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) {
+    return null;
+  }
+  return { year, month, day };
+}
+
+function hhmm(value) {
+  if (typeof value !== 'string' && typeof value !== 'number') return '00:00';
+  const raw = String(value).trim();
+  if (!raw) return '00:00';
+
+  const plain = parseClockMinutes(raw);
+  if (plain) {
+    return `${String(plain.hours).padStart(2, '0')}:${String(plain.minutes).padStart(2, '0')}`;
+  }
+
+  if (/^\d{4}-\d{2}-\d{2}[T\s]\d{1,2}:\d{2}/.test(raw)) {
+    if (/Z$/i.test(raw)) {
+      const parsed = new Date(raw);
+      if (!Number.isNaN(parsed.getTime())) {
+        return `${String(parsed.getHours()).padStart(2, '0')}:${String(parsed.getMinutes()).padStart(2, '0')}`;
+      }
+    }
+    const isoTimeMatch = raw.match(/[T\s](\d{1,2}):(\d{2})/);
+    if (isoTimeMatch) {
+      const h = Number(isoTimeMatch[1]);
+      const m = Number(isoTimeMatch[2]);
+      if (Number.isInteger(h) && Number.isInteger(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+        return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+      }
+    }
+  }
+
+  const embedded = raw.match(/\b(\d{1,2}):(\d{2})(?::\d{2})?\b/);
+  if (embedded) {
+    const h = Number(embedded[1]);
+    const m = Number(embedded[2]);
+    if (Number.isInteger(h) && Number.isInteger(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    }
+  }
+
+  return '00:00';
+}
+
+function resolveAlarmEtaDate({ eta, stop, route = [], stopIndex = -1, journeyDate = '' }) {
+  if (typeof eta !== 'string' || !eta.trim()) return null;
+  const rawEta = eta.trim();
+
+  if (/^\d{4}-\d{2}-\d{2}[T\s]\d{1,2}:\d{2}/.test(rawEta)) {
+    const parsed = new Date(rawEta);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+
+  const etaClock = parseClockMinutes(rawEta);
+  if (!etaClock) return null;
+
+  const explicitStopDate = parseIsoDateParts(stop?.date || stop?.arrivalDate);
+  if (explicitStopDate) {
+    return new Date(
+      explicitStopDate.year,
+      explicitStopDate.month - 1,
+      explicitStopDate.day,
+      etaClock.hours,
+      etaClock.minutes,
+      0,
+      0
+    );
+  }
+
+  const baseDateParts =
+    parseIsoDateParts(journeyDate) ||
+    parseIsoDateParts(new Date().toISOString().slice(0, 10));
+
+  let dayOffset = 0;
+  const startDay = Number(route[0]?.day);
+  const stopDay = Number(stop?.day);
+  if (stop?.day != null && Number.isFinite(stopDay)) {
+    dayOffset = Number.isFinite(startDay) ? Math.max(0, stopDay - startDay) : Math.max(0, stopDay);
+  } else if (Array.isArray(route) && route.length > 0) {
+    const targetIdx = stopIndex >= 0 ? stopIndex : route.length - 1;
+    let prevMins = null;
+    for (let i = 0; i <= targetIdx && i < route.length; i += 1) {
+      const s = route[i];
+      const candidates =
+        i === 0
+          ? [s?.scheduledDeparture || s?.expectedDeparture || s?.scheduledArrival || s?.expectedArrival]
+          : i === targetIdx
+            ? [s?.scheduledArrival || rawEta]
+            : [s?.scheduledArrival || s?.expectedArrival, s?.scheduledDeparture || s?.expectedDeparture];
+
+      for (const candidate of candidates) {
+        const parsed = parseClockMinutes(candidate);
+        if (!parsed) continue;
+        if (prevMins !== null && parsed.totalMinutes < prevMins) {
+          dayOffset += 1;
+        }
+        prevMins = parsed.totalMinutes;
+      }
+    }
+  }
+
+  if (stop?.expectedArrival && rawEta === stop.expectedArrival.trim() && stop?.scheduledArrival) {
+    const schedClock = parseClockMinutes(stop.scheduledArrival);
+    if (schedClock && etaClock.totalMinutes < schedClock.totalMinutes) {
+      dayOffset += 1;
+    }
+  }
+
+  return new Date(
+    baseDateParts.year,
+    baseDateParts.month - 1,
+    baseDateParts.day + dayOffset,
+    etaClock.hours,
+    etaClock.minutes,
+    0,
+    0
+  );
+}
+
+function getSharedTrainFromSearch(search) {
+  if (typeof search !== 'string' || !search) return '';
+  const raw = new URLSearchParams(search).get('train');
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  return /^[A-Za-z0-9]{1,10}$/.test(trimmed) ? trimmed : '';
+}
+
+function getAlarmNotificationId(train, stopCode) {
+  const key = `${train}-${stopCode}`;
+  let hash = 0;
+  for (let i = 0; i < key.length; i += 1) {
+    hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0;
+  }
+  return (hash >>> 0) % 2147483647 + 1;
+}
+
 export default function LiveHub({onSave,initialSearch='',onInitialSearchUsed}){
- const [mode,setMode]=useState('find'),[from,setFrom]=useState(''),[to,setTo]=useState(''),[date,setDate]=useState(new Date().toISOString().slice(0,10)),[trainNo,setTrainNo]=useState(''),[station,setStation]=useState(''),[options,setOptions]=useState([]),[results,setResults]=useState([]),[live,setLive]=useState(null),[schedule,setSchedule]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[selected,setSelected]=useState(''),[alarmStop,setAlarmStop]=useState(''),[alarmMinutes,setAlarmMinutes]=useState(15),[alarmArmed,setAlarmArmed]=useState(false);
- useEffect(()=>{if(initialSearch){setFrom(initialSearch);setMode('find');onInitialSearchUsed?.()}},[initialSearch]);
+ const [mode,setMode]=useState('find'),[from,setFrom]=useState(''),[to,setTo]=useState(''),[date,setDate]=useState(new Date().toISOString().slice(0,10)),[trainNo,setTrainNo]=useState(''),[station,setStation]=useState(''),[options,setOptions]=useState([]),[results,setResults]=useState([]),[live,setLive]=useState(null),[schedule,setSchedule]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[selected,setSelected]=useState(''),[alarmStop,setAlarmStop]=useState(''),[alarmMinutes,setAlarmMinutes]=useState(15),[alarmArmed,setAlarmArmed]=useState(false),[selectedNearbyKey,setSelectedNearbyKey]=useState(''),[plannerPicks,setPlannerPicks]=useState({from:null,to:null}),[plannerStations,setPlannerStations]=useState({from:'',to:''}),[unencodedStationInput,setUnencodedStationInput]=useState('');
+ const autoTrackedTrainRef=useRef('');
+ const pickSeqRef=useRef(0);
+ const onInitialSearchUsedRef=useRef(onInitialSearchUsed);
+ onInitialSearchUsedRef.current=onInitialSearchUsed;
  const searchStations=async q=>{if(q.length<2)return;try{const r=await apiFetch('/api/stations?q='+encodeURIComponent(q));const j=await r.json();setOptions(j.data||[])}catch{}};
+ useEffect(()=>{
+  const query=String(initialSearch||'').trim();
+  if(!query)return;
+  setMode('find');
+  setFrom(query);
+  setPlannerStations(prev=>({...prev,from:query}));
+  setSelectedNearbyKey('');
+  setError('');
+  if(query.length>=2)searchStations(query);
+  onInitialSearchUsedRef.current?.();
+ },[initialSearch]);
  const request=async path=>{setBusy(true);setError('');try{const r=await apiFetch(path),j=await r.json();if(!r.ok)throw Error(j.error||'Rail data request failed');return j.data??j}catch(e){setError(e.message);return null}finally{setBusy(false)}};
- const search=async e=>{e.preventDefault();const a=from.split(' · ')[0],b=to.split(' · ')[0];if(!a||!b)return setError('Choose both stations from the suggestions.');const d=await request(`/api/trains/between/${encodeURIComponent(a)}/${encodeURIComponent(b)}?date=${date}&live=true`);if(d)setResults(d.trains||[])};
- const track=async n=>{if(!n)return;setMode('track');setSelected(n);setTrainNo(n);const [l,s]=await Promise.all([request(`/api/trains/${encodeURIComponent(n)}/live`),request(`/api/trains/${encodeURIComponent(n)}/schedule`)]);setLive(l);setSchedule(s)};
- const stationBoard=async e=>{e.preventDefault();const d=await request(`/api/stations/${encodeURIComponent(station.split(' · ')[0])}/live?hours=4`);if(d)setResults(d.trains||[])};
+ const search=async e=>{e.preventDefault();const a=extractStationCode(from),b=extractStationCode(to);if(!a||!b){const missing=!a&&from.trim()?from.trim():(!b&&to.trim()?to.trim():'');return setError(missing?`"${missing}" does not have a supported station code yet. Choose a matching station from the suggestions.`:'Choose both stations from the suggestions to use their station codes.');}const d=await request(`/api/trains/between/${encodeURIComponent(a)}/${encodeURIComponent(b)}?date=${date}&live=true`);if(d)setResults(d.trains||[])};
+ const track=async n=>{const train=String(n||'').trim();if(!train)return;setMode('track');if(train!==selected){setAlarmStop('');setAlarmArmed(false);}setSelected(train);setTrainNo(train);const [l,s]=await Promise.all([request(`/api/trains/${encodeURIComponent(train)}/live`),request(`/api/trains/${encodeURIComponent(train)}/schedule`)]);setLive(l);setSchedule(s)};
+ const loadStationBoard=async input=>{const trimmed=String(input||'').trim();const blockedUnencoded=unencodedStationInput&&trimmed===unencodedStationInput;const code=blockedUnencoded?'':extractStationCode(trimmed,{allowLowercase:true});if(!code){setError(trimmed?`"${trimmed}" does not have a supported station code yet. Pick a station from the suggestions or enter a station code (e.g. NDLS).`:'Enter or select a valid station code to view its live board.');return;}const d=await request(`/api/stations/${encodeURIComponent(code)}/live?hours=4`);if(d)setResults(d.trains||[]);};
+ const stationBoard=async e=>{e.preventDefault();await loadStationBoard(station);};
+ const handleSelectNearbyStation=(picked,target='from')=>{
+  if(!picked)return;
+  const label=picked.code?`${picked.code} · ${picked.name}`:picked.name;
+  setSelectedNearbyKey(getStationSelectionKey(picked));
+  setError('');
+  if(target==='board'){
+   setMode('station');
+   setResults([]);
+   setStation(label);
+   if(picked.code){setUnencodedStationInput('');loadStationBoard(label);}
+   else{setUnencodedStationInput(picked.name);searchStations(picked.name);setError(`"${picked.name}" has no supported station code yet. Pick a matching station code from the suggestions to load its live board.`);}
+   return;
+  }
+  if(mode!=='plan'&&mode!=='find'){setMode('find');setResults([]);}
+  const nextMode=mode==='plan'?'plan':'find';
+  const role=target==='to'?'to':'from';
+  if(role==='to'){setTo(label);}else{setFrom(label);}
+  const nextId=++pickSeqRef.current;
+  setPlannerPicks(prev=>({...prev,[role]:{value:label,id:nextId}}));
+  setPlannerStations(prev=>({...prev,[role]:label}));
+  if(!picked.code){
+   if(nextMode!=='plan')searchStations(picked.name);
+   setError(`Selected "${picked.name}" (no station code detected). Choose a matching suggestion with a station code before searching trains.`);
+  }
+ };
+ const consumePlannerPick=useCallback((role,id)=>{
+  setPlannerPicks(prev=>prev[role]?.id===id?{...prev,[role]:null}:prev);
+ },[]);
+ const updatePlannerStation=useCallback((role,value)=>{
+  const key=role==='to'?'to':'from';
+  setPlannerStations(prev=>({...prev,[key]:value}));
+  if(key==='to'){setTo(value);}else{setFrom(value);}
+  setSelectedNearbyKey('');
+  setError('');
+ },[]);
+ const clearError=useCallback(()=>setError(''),[]);
  const share=async()=>{const url=new URL(location.href);url.searchParams.set('train',selected);try{await shareContent({title:'Train status on RailRelay',text:`Track train ${selected} on RailRelay`,url:url.toString()});setError('Train status shared.')}catch(e){setError(e.message)}};
- const alarm=async()=>{if(!alarmStop)return setError('Choose a stop for the reminder.');const stop=route.find(s=>s.stationCode===alarmStop),eta=stop?.expectedArrival||stop?.scheduledArrival;if(!eta)return setError('No arrival estimate is available for this stop yet.');const at=new Date(new Date(eta).getTime()-alarmMinutes*60000);try{await scheduleDeviceNotification({id:`${selected}-${alarmStop}`.split('').reduce((a,c)=>((a<<5)-a+c.charCodeAt(0))|0,0),title:'Your train is approaching',body:`${stop.stationName} is about ${alarmMinutes} minutes away.`,at});setAlarmArmed(true);setError(`Reminder scheduled for ${stop.stationName}.`)}catch(e){setError(e.message)}};
  const route=live?.route||schedule?.route||[];const current=live?.currentLocation||{};
- useEffect(()=>{if(!selected||mode!=='track')return;const id=setInterval(async()=>{if(document.visibilityState!=='visible')return;try{const r=await apiFetch(`/api/trains/${selected}/live?authoritative=true`),j=await r.json();if(r.ok)setLive(j.data??j)}catch{}},LIVE_POLL_MS);return()=>clearInterval(id)},[selected,mode]);
+ const cancelAlarm=async()=>{if(!selected||!alarmStop){setError('No active destination reminder to cancel.');return;}const stop=route.find(s=>s.stationCode===alarmStop);try{await cancelDeviceNotification(getAlarmNotificationId(selected,alarmStop));setAlarmArmed(false);setError(stop?`Reminder cancelled for ${stop.stationName}.`:'Destination reminder cancelled.');}catch(e){setError(e.message||'Could not cancel destination reminder.');}};
+ const alarm=async()=>{if(!alarmStop)return setError('Choose a stop for the reminder.');const stopIndex=route.findIndex(s=>s.stationCode===alarmStop);const stop=stopIndex>=0?route[stopIndex]:null,eta=stop?.expectedArrival||stop?.scheduledArrival;if(!stop||!eta)return setError('No arrival estimate is available for this stop yet.');const etaDate=resolveAlarmEtaDate({eta,stop,route,stopIndex,journeyDate:live?.startDate||date});if(!etaDate)return setError('No valid arrival estimate is available for this stop yet.');const at=new Date(etaDate.getTime()-alarmMinutes*60000);try{await scheduleDeviceNotification({id:getAlarmNotificationId(selected,alarmStop),title:'Your train is approaching',body:`${stop.stationName} is about ${alarmMinutes} minutes away.`,at});setAlarmArmed(true);setError(`Reminder scheduled for ${stop.stationName}.`)}catch(e){setError(e.message)}};
+ useEffect(()=>{const sharedTrain=getSharedTrainFromSearch(globalThis.location?.search||'');if(!sharedTrain||autoTrackedTrainRef.current===sharedTrain)return;autoTrackedTrainRef.current=sharedTrain;track(sharedTrain);},[]);
+ useEffect(()=>{if(!selected||mode!=='track')return;const id=setInterval(async()=>{if(document.visibilityState!=='visible')return;try{const r=await apiFetch(`/api/trains/${encodeURIComponent(selected)}/live?authoritative=true`),j=await r.json();if(r.ok)setLive(j.data??j)}catch{}},LIVE_POLL_MS);return()=>clearInterval(id)},[selected,mode]);
  useEffect(()=>{if(!alarmStop&&route.length)setAlarmStop(route.at(-1)?.stationCode||'')},[route,alarmStop]);
- useEffect(()=>{if(!alarmArmed||!alarmStop||!live)return;setAlarmArmed(false)},[live,alarmArmed,alarmStop,alarmMinutes]);
+ useEffect(()=>{setAlarmArmed(false)},[selected,alarmStop,alarmMinutes]);
  const trackOnDashboard=()=>{if(!live||route.length<2)return;const first=route[0],last=route.at(-1);onSave({source:first.stationName,destination:last.stationName,date:live.startDate||date,legs:[{id:Date.now(),from:first.stationName,fromCode:first.stationCode,stationFromCode:first.stationCode,to:last.stationName,toCode:last.stationCode,stationToCode:last.stationCode,operator:live.train?.type||'Indian Railways',train:live.trainNumber||selected,trainName:live.trainName||live.train?.name||'',departure:hhmm(first.scheduledDeparture||first.expectedDeparture),arrival:hhmm(last.scheduledArrival||last.expectedArrival),delay:Number(live.delayMinutes||0),platform:last.platform||first.platform||''}]});};
  return <div className="content live-hub"><div className="welcome"><div><div className="eyebrow">INDIAN RAILWAYS <span>·</span> POWERED BY RAILRADAR</div><h1>Plan your <em>journey.</em></h1><p>Choose stations and date, then build a trip from scheduled train services.</p></div></div><div className="hub-tabs"><button className={mode==='plan'?'active':''} onClick={()=>setMode('plan')}>Journey planner</button><button className={mode==='find'?'active':''} onClick={()=>{setMode('find');setResults([])}}>Trains between stations</button><button className={mode==='track'?'active':''} onClick={()=>setMode('track')}>Spot your train</button><button className={mode==='station'?'active':''} onClick={()=>{setMode('station');setResults([])}}>Station board</button></div>
- {mode==='plan'&&<JourneyPlanner onSave={onSave}/>}
- {mode==='find'&&<form className="search-form" onSubmit={search}><label>FROM<input value={from} onChange={e=>{setFrom(e.target.value);searchStations(e.target.value)}} placeholder="Station name or code" list="stations"/><small>Pick a station suggestion to use its code.</small></label><ArrowRight size={16}/><label>TO<input value={to} onChange={e=>{setTo(e.target.value);searchStations(e.target.value)}} placeholder="Station name or code" list="stations"/><datalist id="stations">{options.map(s=><option key={s.code} value={`${s.code} · ${s.name}`}/>)}</datalist></label><label>DATE<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label><button className="primary-button" disabled={busy}>{busy?'Searching…':'Find trains'}</button></form>}
+ <NearbyStations mode={mode} selectedStationKey={selectedNearbyKey} onSelectStation={handleSelectNearbyStation}/>
+ {error&&<div className="api-error"><TriangleAlert size={15}/> <span>{error}</span></div>}
+ {mode==='plan'&&<JourneyPlanner onSave={onSave} stationPicks={plannerPicks} savedStations={plannerStations} onConsumeStationPick={consumePlannerPick} onStationChange={updatePlannerStation} onBeforeFind={clearError}/>}
+ {mode==='find'&&<form className="search-form" onSubmit={search}><label>FROM<input value={from} onChange={e=>{const v=e.target.value;setFrom(v);setPlannerStations(prev=>({...prev,from:v}));setSelectedNearbyKey('');setError('');searchStations(v)}} placeholder="Station name or code" list="stations"/><small>Pick a station suggestion to use its code.</small></label><ArrowRight size={16}/><label>TO<input value={to} onChange={e=>{const v=e.target.value;setTo(v);setPlannerStations(prev=>({...prev,to:v}));setSelectedNearbyKey('');setError('');searchStations(v)}} placeholder="Station name or code" list="stations"/><datalist id="stations">{options.map(s=><option key={s.code} value={`${s.code} · ${s.name}`}/>)}</datalist></label><label>DATE<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label><button className="primary-button" disabled={busy}>{busy?'Searching…':'Find trains'}</button></form>}
  {mode==='track'&&<form className="track-form" onSubmit={e=>{e.preventDefault();track(trainNo)}}><label>TRAIN NUMBER<input inputMode="numeric" placeholder="e.g. 12919" value={trainNo} onChange={e=>setTrainNo(e.target.value.replace(/\D/g,'').slice(0,5))}/></label><button className="primary-button" disabled={busy}>{busy?'Checking…':'Spot train'}</button>{selected&&<button type="button" className="secondary-button" onClick={share}>Share status</button>}</form>}
- {mode==='station'&&<form className="track-form" onSubmit={stationBoard}><label>STATION CODE<input value={station} onChange={e=>{setStation(e.target.value);searchStations(e.target.value)}} placeholder="e.g. NDLS" list="stations"/></label><button className="primary-button" disabled={busy}>Show live board</button></form>}
- {error&&<div className="api-error"><TriangleAlert size={15}/>{error}</div>}{busy&&<div className="loading-state">Loading live rail data…</div>}
+ {mode==='station'&&<form className="track-form" onSubmit={stationBoard}><label>STATION CODE<input value={station} onChange={e=>{setStation(e.target.value);setUnencodedStationInput('');setSelectedNearbyKey('');setError('');searchStations(e.target.value)}} placeholder="e.g. NDLS" list="stations"/></label><button className="primary-button" disabled={busy}>Show live board</button></form>}
+ {busy&&<div className="loading-state">Loading live rail data…</div>}
  {results.length>0&&<section className="results"><div className="panel-head"><div><span className="label">{mode==='station'?'LIVE STATION BOARD':'AVAILABLE SERVICES'}</span><h3>{results.length} trains found</h3></div><span className="live"><i/> RAILRADAR</span></div>{results.map((x,i)=><button className="train-result" key={x.train?.number||i} onClick={()=>track(x.train?.number)}><div><b>{x.from?.departure||x.live?.expectedDeparture||x.departure||'—'}</b><small>{x.from?.name||x.train?.number}</small></div><div className="result-line"><i/>─────────<i/></div><div><b>{x.to?.arrival||x.live?.expectedArrival||'—'}</b><small>{x.to?.name||x.live?.type||''}</small></div><div className="result-train"><b>{x.train?.number} · {x.train?.name}</b><small>{x.train?.type||''} {x.live?.delayMinutes?`· ${x.live.delayMinutes} min late`:''}</small></div></button>)}</section>}
- {mode==='track'&&live&&<section className="live-detail"><div className="live-hero"><div><span className="label">{live.isLive?'LIVE RUNNING STATUS':'SCHEDULE / LAST REPORT'}</span><h2>{live.train?.name||`Train ${selected}`}</h2><p>{selected} · {live.train?.type||'Indian Railways'}</p></div><span className="delay-chip">{live.delayMinutes>0?`${live.delayMinutes} MIN LATE`:live.isLive?'RUNNING ON TIME':'NO LIVE REPORT'}</span></div><div className="live-stats"><div><small>CURRENT LOCATION</small><b>{current.stationName||live.previousHalt?.stationName||'No location report'}</b><span>{current.status||live.trackingMode||'Status unavailable'}</span></div><div><small>NEXT HALT</small><b>{live.nextHalt?.stationName||'—'}</b><span>{live.nextHalt?.distance?`${live.nextHalt.distance} km away`:''}</span></div><div><small>SPEED</small><b>{current.speedKmh?`${current.speedKmh} km/h`:'—'}</b><span>Reported by provider</span></div></div><div className="live-tools">{route.length>=2&&<button className="primary-button" onClick={trackOnDashboard}><Activity size={14}/> Track on My Journey</button>}<button className="secondary-button" onClick={alarm}><Bell size={14}/> Set destination reminder</button><button className="secondary-button" onClick={()=>{const u=new URL(location.href);u.searchParams.set('train',selected);navigator.clipboard?.writeText(u.href);setError('Train link copied.')}}>Share train status</button><button className="secondary-button" onClick={async()=>{const c=await request(`/api/trains/${selected}/coaches`);if(c)setSchedule({...schedule,coachData:c})}}>Coach layout</button></div>{schedule?.coachData&&<div className="coach-strip"><span className="label">COACH POSITION</span><p>{schedule.coachData.coachPosition||schedule.coachData.data?.coachPosition||'Coach position unavailable for this service.'}</p></div>}<div className="route-table"><div className="panel-head"><div><span className="label">TRAIN ROUTE</span><h3>Stops and expected times</h3></div></div>{route.map((s,i)=><div className={`route-stop ${s.status==='departed'?'passed':''} ${s.stationCode===current.stationCode?'current':''}`} key={s.stationCode||i}><span className="route-time">{s.actualArrival||s.expectedArrival||s.scheduledArrival||s.scheduledDeparture||'—'}</span><i/><div><b>{s.stationName}</b><small>{s.status||'scheduled'}{s.platform?` · Platform ${s.platform}`:''}{s.delayArrival?` · ${s.delayArrival} min late`:''}</small></div><span className="route-distance">{s.distance?`${s.distance} km`:''}</span></div>)}</div></section>}
+ {mode==='track'&&live&&<section className="live-detail"><div className="live-hero"><div><span className="label">{live.isLive?'LIVE RUNNING STATUS':'SCHEDULE / LAST REPORT'}</span><h2>{live.train?.name||`Train ${selected}`}</h2><p>{selected} · {live.train?.type||'Indian Railways'}</p></div><span className="delay-chip">{live.delayMinutes>0?`${live.delayMinutes} MIN LATE`:live.isLive?'RUNNING ON TIME':'NO LIVE REPORT'}</span></div><div className="live-stats"><div><small>CURRENT LOCATION</small><b>{current.stationName||live.previousHalt?.stationName||'No location report'}</b><span>{current.status||live.trackingMode||'Status unavailable'}</span></div><div><small>NEXT HALT</small><b>{live.nextHalt?.stationName||'—'}</b><span>{live.nextHalt?.distance?`${live.nextHalt.distance} km away`:''}</span></div><div><small>SPEED</small><b>{current.speedKmh?`${current.speedKmh} km/h`:'—'}</b><span>Reported by provider</span></div></div><div className="live-tools">{route.length>=2&&<button className="primary-button" onClick={trackOnDashboard}><Activity size={14}/> Track on My Journey</button>}<button className="secondary-button" onClick={alarmArmed?cancelAlarm:alarm}><Bell size={14}/> {alarmArmed?'Cancel destination reminder':'Set destination reminder'}</button><button className="secondary-button" onClick={()=>{const u=new URL(location.href);u.searchParams.set('train',selected);navigator.clipboard?.writeText(u.href);setError('Train link copied.')}}>Share train status</button><button className="secondary-button" onClick={async()=>{const c=await request(`/api/trains/${selected}/coaches`);if(c)setSchedule({...schedule,coachData:c})}}>Coach layout</button></div>{schedule?.coachData&&<div className="coach-strip"><span className="label">COACH POSITION</span><p>{schedule.coachData.coachPosition||schedule.coachData.data?.coachPosition||'Coach position unavailable for this service.'}</p></div>}<div className="route-table"><div className="panel-head"><div><span className="label">TRAIN ROUTE</span><h3>Stops and expected times</h3></div></div>{route.map((s,i)=><div className={`route-stop ${s.status==='departed'?'passed':''} ${s.stationCode===current.stationCode?'current':''}`} key={s.stationCode||i}><span className="route-time">{s.actualArrival||s.expectedArrival||s.scheduledArrival||s.scheduledDeparture||'—'}</span><i/><div><b>{s.stationName}</b><small>{s.status||'scheduled'}{s.platform?` · Platform ${s.platform}`:''}{s.delayArrival?` · ${s.delayArrival} min late`:''}</small></div><span className="route-distance">{s.distance?`${s.distance} km`:''}</span></div>)}</div></section>}
  </div>
 }

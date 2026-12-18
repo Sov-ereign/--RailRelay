@@ -48,5 +48,7 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>RailRelay uses your current location when requested to detect nearby railway stations.</string>
 </dict>
 </plist>

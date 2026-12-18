@@ -40,8 +40,8 @@ const tableName = process.env.DYNAMODB_TABLE || 'RailRelayTable';
 const topicArn = process.env.SNS_TOPIC_ARN || '';
 const scheduleExpression = process.env.MONITOR_SCHEDULE || 'rate(15 minutes)';
 
-if (!process.env.RAILRADAR_API_KEY && !process.env.RAILRADAR_FALLBACK_API_KEY) {
- throw new Error('RAILRADAR_API_KEY or RAILRADAR_FALLBACK_API_KEY must be set in .env before deploying.');
+if (!process.env.RAILRADAR_API_KEY && !process.env.RAILRADAR_FALLBACK_API_KEY && !process.env.RAILRADAR_FALLBACK_API_KEYS) {
+ throw new Error('RAILRADAR_API_KEY or a fallback RailRadar key must be set in .env before deploying.');
 }
 if (!topicArn) {
  throw new Error('SNS_TOPIC_ARN must be set in .env before deploying.');
@@ -314,8 +314,12 @@ try {
   SNS_SMS_ENABLED: 'true',
   RAILRADAR_API_KEY: process.env.RAILRADAR_API_KEY,
   RAILRADAR_FALLBACK_API_KEY: process.env.RAILRADAR_FALLBACK_API_KEY,
+  RAILRADAR_FALLBACK_API_KEYS: process.env.RAILRADAR_FALLBACK_API_KEYS,
   OPENWEATHER_API_KEY: process.env.OPENWEATHER_API_KEY,
-  GEMINI_API_KEY: process.env.GEMINI_API_KEY
+  GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+  FIREBASE_PROJECT_ID: process.env.FIREBASE_PROJECT_ID,
+  FIREBASE_CLIENT_EMAIL: process.env.FIREBASE_CLIENT_EMAIL,
+  FIREBASE_PRIVATE_KEY: process.env.FIREBASE_PRIVATE_KEY
  };
 
  const monitorArn = await upsertLambda({

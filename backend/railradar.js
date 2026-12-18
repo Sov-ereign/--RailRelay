@@ -144,7 +144,9 @@ export function createRailRadarClient({
     lastError = err;
     const status = Number(err?.status || 0);
     if (status === 429 || status === 401 || status === 403) {
-     cooldownUntil.set(keyToUse, now() + (status === 429 ? 5 * 60000 : 15 * 60000));
+     const isMonthlyExhausted = status === 429 && /monthly/i.test(String(err?.message || ''));
+     const ttl = isMonthlyExhausted ? 6 * 60 * 60000 : status === 429 ? 5 * 60000 : 15 * 60000;
+     cooldownUntil.set(keyToUse, now() + ttl);
     }
     if (!isRetryableStatus(status) || i === keys.length - 1) throw err;
    }

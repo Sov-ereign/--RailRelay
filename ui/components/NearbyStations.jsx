@@ -1,8 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, LocateFixed, MapPin, Navigation, RefreshCw, TrainFront, TriangleAlert } from 'lucide-react';
+import { ChevronDown, ChevronUp, LocateFixed, Navigation, RefreshCw, TrainFront, TriangleAlert } from 'lucide-react';
 import {
   findNearbyStations,
-  formatCoordinates,
   formatDistance,
   getCurrentCoordinates,
   getStationSelectionKey,
@@ -21,6 +20,7 @@ export default function NearbyStations({
   const [coords, setCoords] = useState(null);
   const [locationLabel, setLocationLabel] = useState('');
   const [stations, setStations] = useState([]);
+  const [searchRadiusKm, setSearchRadiusKm] = useState(25);
   const [source, setSource] = useState('');
   const [notice, setNotice] = useState('');
   const mountedRef = useRef(true);
@@ -56,6 +56,7 @@ export default function NearbyStations({
 
       setLocationLabel(result.locationLabel || '');
       setStations(result.stations || []);
+      setSearchRadiusKm(result.radiusKm || 25);
       setSource(result.source || '');
       setNotice(result.notice || '');
     } catch (err) {
@@ -80,15 +81,13 @@ export default function NearbyStations({
     <section className="nearby-panel" aria-label="Nearby railway stations">
       <div className="nearby-head">
         <div className="nearby-title">
-          <span className="label">NEARBY STATIONS · GPS</span>
+          <span className="label">NEAREST RAILWAY STATIONS</span>
           <div className="nearby-sub">
-            <MapPin size={14} aria-hidden="true" />
+            <TrainFront size={14} aria-hidden="true" />
             <span>
               {coords
-                ? locationLabel
-                  ? `${locationLabel} (${formatCoordinates(coords.latitude, coords.longitude)})`
-                  : formatCoordinates(coords.latitude, coords.longitude)
-                : 'Use your current foreground location to detect nearby railway stations.'}
+                ? `Stations near ${locationLabel || 'your current location'} · within ${searchRadiusKm} km`
+                : 'Find real railway stations near your current location, sorted nearest first.'}
             </span>
           </div>
         </div>
@@ -120,8 +119,8 @@ export default function NearbyStations({
               {loading
                 ? 'Locating…'
                 : coords
-                  ? 'Refresh GPS'
-                  : 'Use my location'}
+                  ? 'Refresh stations'
+                  : 'Find stations'}
             </span>
           </button>
         </div>
@@ -130,8 +129,8 @@ export default function NearbyStations({
       {!expanded && (
         <p className="nearby-hint">
           {supported
-            ? 'Foreground only: tapping Use my location sends your coordinates to OpenStreetMap (Photon/Overpass) for area and station lookup.'
-            : 'Location access requires a supported browser over HTTPS or the RailRelay mobile app. When used, coordinates are sent to OpenStreetMap (Photon/Overpass) for station lookup.'}
+            ? 'Searches named passenger railway stations within 25 km and sorts them by distance. Location is requested only when you tap the button.'
+            : 'Location access requires HTTPS or the RailRelay mobile app. Tap the button to search for nearby passenger railway stations.'}
         </p>
       )}
 
@@ -141,8 +140,8 @@ export default function NearbyStations({
             <div className="nearby-coords-bar">
               <span>
                 <Navigation size={12} aria-hidden="true" />
-                {formatCoordinates(coords.latitude, coords.longitude)}
-                {coords.accuracy != null ? ` · ±${coords.accuracy} m` : ''}
+                Within {searchRadiusKm} km of your current location
+                {coords.accuracy != null ? ` · GPS accuracy ±${coords.accuracy} m` : ''}
               </span>
               {source && source !== 'unavailable' && (
                 <small className="nearby-source">
@@ -154,7 +153,7 @@ export default function NearbyStations({
 
           {loading && (
             <div className="nearby-loading">
-              Retrieving foreground GPS coordinates and finding nearby stations…
+              Getting your location and searching for nearby railway stations…
             </div>
           )}
 
@@ -253,7 +252,7 @@ export default function NearbyStations({
           )}
           {!loading && (
             <p className="nearby-privacy">
-              Foreground GPS is checked only when requested. Coordinates are sent to OpenStreetMap (Photon &amp; Overpass) for reverse geocoding and nearby station lookup, and resolved area names are queried via RailRelay station search.
+              Location is checked only when requested. Approximate coordinates are sent to OpenStreetMap for lookup; RailRelay and OpenStreetMap station results are sorted by distance.
             </p>
           )}
         </div>

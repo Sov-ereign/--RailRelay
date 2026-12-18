@@ -1,0 +1,299 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildConnectingItineraries,
+  filterUpcomingTrains,
+  findConnectingRoutes,
+  findInterchangeStopsFromRoutes,
+  findSharedTerminalHubs,
+  getIstNow,
+  isDepartingAtOrAfter,
+  mergeAndRankConnectingItineraries,
+  resolveMinDepartureMinutes,
+  shouldRunHubDiscovery,
+} from '../backend/connectingRoutes.js';
+
+describe('connectingRoutes hub discovery', () => {
+  it('finds shared terminal hubs ranked by combined train frequency', () => {
+    const origin = [
+      { train: { number: '31541', source: { code: 'SDAH', name: 'Sealdah' }, destination: { code: 'STB', name: 'Shantipur' } } },
+      { train: { number: '31612', source: { code: 'RHA', name: 'Ranaghat Jn' }, destination: { code: 'SDAH', name: 'Sealdah' } } },
+      { train: { number: '31614', source: { code: 'RHA', name: 'Ranaghat Jn' }, destination: { code: 'SDAH', name: 'Sealdah' } } },
+    ];
+    const dest = [
+      { train: { number: '33863', source: { code: 'SDAH', name: 'Sealdah' }, destination: { code: 'BNJ', name: 'Bangaon Jn' } } },
+      { train: { number: '33812', source: { code: 'BNJ', name: 'Bangaon Jn' }, destination: { code: 'SDAH', name: 'Sealdah' } } },
+      { train: { number: '33361', source: { code: 'BT', name: 'Barasat' }, destination: { code: 'RHA', name: 'Ranaghat Jn' } } },
+    ];
+
+    const hubs = findSharedTerminalHubs(origin, dest, 'PDX', 'BT');
+    assert.equal(hubs[0].code, 'SDAH');
+    assert.ok(hubs.some(h => h.code === 'RHA'));
+    assert.ok(!hubs.some(h => h.code === 'PDX' || h.code === 'BT'));
+  });
+
+  it('discovers shorter intermediate junctions like DDJ ahead of terminal SDAH', () => {
+    const routePdxToSdah = [
+      { stationCode: 'RHA', stationName: 'Ranaghat Jn', distance: 0 },
+      { stationCode: 'PDX', stationName: 'Payradanga', distance: 7 },
+      { stationCode: 'DDJ', stationName: 'Dum Dum', distance: 68 },
+      { stationCode: 'SDAH', stationName: 'Sealdah', distance: 75 },
+    ];
+    const routeSdahToBt = [
+      { stationCode: 'SDAH', stationName: 'Sealdah', distance: 0 },
+      { stationCode: 'DDJ', stationName: 'Dum Dum', distance: 7 },
+      { stationCode: 'BT', stationName: 'Barasat', distance: 22 },
+      { stationCode: 'BNJ', stationName: 'Bangaon Jn', distance: 77 },
+    ];
+
+    const interchanges = findInterchangeStopsFromRoutes(routePdxToSdah, routeSdahToBt, 'PDX', 'BT');
+    assert.equal(interchanges[0].code, 'DDJ');
+    assert.equal(interchanges[0].estimatedDistanceKm, 76); // (68-7) + (22-7) = 61 + 15 = 76 km
+    assert.equal(interchanges[1].code, 'SDAH');
+    assert.equal(interchanges[1].estimatedDistanceKm, 90); // (75-7) + (22-0) = 68 + 22 = 90 km
+  });
+
+  it('pairs X->Y and Y->Z trains and ranks the fastest total duration first', () => {
+    const leg1 = [
+      { train: { number: '31512', name: 'Shantipur - Sealdah Local', type: 'Suburban' }, from: { code: 'PDX', name: 'Payradanga', departure: '08:00' }, to: { code: 'DDJ', name: 'Dum Dum', arrival: '09:15' }, duration: 75 },
+      { train: { number: '31514', name: 'Shantipur - Sealdah Local', type: 'Suburban' }, from: { code: 'PDX', name: 'Payradanga', departure: '09:00' }, to: { code: 'DDJ', name: 'Dum Dum', arrival: '10:25' }, duration: 85 },
+    ];
+    const leg2 = [
+      { train: { number: '33817', name: 'Sealdah - Bangaon Local', type: 'Suburban' }, from: { code: 'DDJ', name: 'Dum Dum', departure: '09:27' }, to: { code: 'BT', name: 'Barasat', arrival: '09:57' }, duration: 30 },
+      { train: { number: '33819', name: 'Sealdah - Bangaon Local', type: 'Suburban' }, from: { code: 'DDJ', name: 'Dum Dum', departure: '11:00' }, to: { code: 'BT', name: 'Barasat', arrival: '11:32' }, duration: 32 },
+    ];
+
+    const list = buildConnectingItineraries({
+      leg1Trains: leg1,
+      leg2Trains: leg2,
+      hub: { code: 'DDJ', name: 'Dum Dum', estimatedDistanceKm: 76 },
+      fromStation: { code: 'PDX', name: 'Payradanga' },
+      toStation: { code: 'BT', name: 'Barasat' },
+      date: '2026-12-18',
+      minTransferMinutes: 8,
+    });
+
+    assert.equal(list.length, 2);
+    assert.equal(list[0].legs[0].train.number, '31512');
+    assert.equal(list[0].legs[1].train.number, '33817');
+    assert.equal(list[0].transfers[0].waitMinutes, 12);
+    assert.equal(list[0].totalDurationMinutes, 117); // 75 + 12 + 30
+    assert.equal(list[0].hub.code, 'DDJ');
+  });
+
+  it('chooses the fastest hub Y across multiple candidate junctions', async () => {
+    const rail = async path => {
+      if (path === '/stations/PDX/trains') {
+        return { data: { station: { code: 'PDX', name: 'Payradanga' }, trains: [{ train: { number: '31512', source: { code: 'RHA', name: 'Ranaghat Jn' }, destination: { code: 'SDAH', name: 'Sealdah' } } }] } };
+      }
+      if (path === '/stations/BT/trains') {
+        return { data: { station: { code: 'BT', name: 'Barasat' }, trains: [{ train: { number: '33817', source: { code: 'SDAH', name: 'Sealdah' }, destination: { code: 'BNJ', name: 'Bangaon Jn' } } }] } };
+      }
+      if (path === '/trains/31512') {
+        return { data: { route: [{ stationCode: 'PDX', stationName: 'Payradanga', distance: 7 }, { stationCode: 'DDJ', stationName: 'Dum Dum', distance: 68 }, { stationCode: 'SDAH', stationName: 'Sealdah', distance: 75 }] } };
+      }
+      if (path === '/trains/33817') {
+        return { data: { route: [{ stationCode: 'SDAH', stationName: 'Sealdah', distance: 0 }, { stationCode: 'DDJ', stationName: 'Dum Dum', distance: 7 }, { stationCode: 'BT', stationName: 'Barasat', distance: 22 }] } };
+      }
+      if (path === '/trains/between/PDX/DDJ') {
+        return { data: { trains: [{ train: { number: '31512', name: 'Local', type: 'Suburban' }, from: { code: 'PDX', name: 'Payradanga', departure: '08:00' }, to: { code: 'DDJ', name: 'Dum Dum', arrival: '09:15' }, duration: 75 }] } };
+      }
+      if (path === '/trains/between/DDJ/BT') {
+        return { data: { trains: [{ train: { number: '33817', name: 'Local', type: 'Suburban' }, from: { code: 'DDJ', name: 'Dum Dum', departure: '09:27' }, to: { code: 'BT', name: 'Barasat', arrival: '09:57' }, duration: 30 }] } };
+      }
+      if (path === '/trains/between/PDX/SDAH') {
+        return { data: { trains: [{ train: { number: '31512', name: 'Local', type: 'Suburban' }, from: { code: 'PDX', name: 'Payradanga', departure: '08:00' }, to: { code: 'SDAH', name: 'Sealdah', arrival: '09:35' }, duration: 95 }] } };
+      }
+      if (path === '/trains/between/SDAH/BT') {
+        return { data: { trains: [{ train: { number: '33819', name: 'Local', type: 'Suburban' }, from: { code: 'SDAH', name: 'Sealdah', departure: '09:55' }, to: { code: 'BT', name: 'Barasat', arrival: '10:40' }, duration: 45 }] } };
+      }
+      return { data: { trains: [] } };
+    };
+
+    const result = await findConnectingRoutes({ rail, fromCode: 'PDX', toCode: 'BT', date: '2026-12-18', minTransferMinutes: 15 });
+    assert.equal(result.bestHub.code, 'DDJ');
+    assert.equal(result.itineraries[0].totalDurationMinutes, 117);
+    assert.equal(result.itineraries[1].hub.code, 'SDAH');
+    assert.equal(result.itineraries[1].totalDurationMinutes, 160);
+  });
+
+  it('rejects RailRadar cross-station road hops and long overnight waits when fast same-station hubs exist', () => {
+    const railCrossStation = [
+      {
+        kind: 'connection',
+        totalDurationMinutes: 447,
+        legs: [
+          { train: { number: '33761' }, from: { code: 'BT', departure: '18:57' }, to: { code: 'RHA', arrival: '20:41' } },
+          { train: { number: '53172' }, from: { code: 'BDZ', departure: '01:39' }, to: { code: 'PDX', arrival: '02:24' } },
+        ],
+        transfers: [
+          {
+            station: { code: 'RHA', name: 'Ranaghat Jn' },
+            waitMinutes: 298,
+            changeStations: { from: { code: 'RHA' }, to: { code: 'BDZ' }, transitMinutes: 180 },
+          },
+        ],
+      },
+      {
+        kind: 'connection',
+        totalDurationMinutes: 1405,
+        legs: [
+          { train: { number: '33761' }, from: { code: 'BT', departure: '18:57' }, to: { code: 'RHA', arrival: '20:41' } },
+          { train: { number: '53180' }, from: { code: 'BDZ', departure: '17:42' }, to: { code: 'PDX', arrival: '18:22' } },
+        ],
+        transfers: [{ station: { code: 'RHA', name: 'Ranaghat Jn' }, waitMinutes: 1261, longWait: true }],
+      },
+    ];
+
+    assert.equal(shouldRunHubDiscovery(railCrossStation), true);
+
+    const discovered = [
+      {
+        kind: 'connection',
+        hub: { code: 'DDJ', name: 'Dum Dum' },
+        totalDurationMinutes: 112,
+        legs: [
+          { train: { number: '33842' }, from: { code: 'BT', departure: '17:23' }, to: { code: 'DDJ', arrival: '17:50' } },
+          { train: { number: '31531' }, from: { code: 'DDJ', departure: '18:02' }, to: { code: 'PDX', arrival: '19:15' } },
+        ],
+        transfers: [{ station: { code: 'DDJ', name: 'Dum Dum' }, waitMinutes: 12 }],
+      },
+    ];
+
+    const merged = mergeAndRankConnectingItineraries(railCrossStation, discovered);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].hub.code, 'DDJ');
+    assert.equal(merged[0].totalDurationMinutes, 112);
+  });
+
+  it('filters departed trains when onlyUpcoming is enabled for today (IST) and skips filter on future dates', () => {
+    const nowUtc = Date.UTC(2026, 11, 18, 17, 26, 0); // 22:56 IST on 2026-12-18
+    const ist = getIstNow(nowUtc);
+    assert.equal(ist.date, '2026-12-18');
+    assert.equal(ist.clock, '22:56');
+
+    const todayCutoff = resolveMinDepartureMinutes({ date: '2026-12-18', onlyUpcoming: true, nowMs: nowUtc });
+    const futureCutoff = resolveMinDepartureMinutes({ date: '2026-12-19', onlyUpcoming: true, nowMs: nowUtc });
+    assert.equal(todayCutoff, 22 * 60 + 56);
+    assert.equal(futureCutoff, null);
+
+    const trains = [
+      { train: { number: '1' }, from: { departure: '09:08' } },
+      { train: { number: '2' }, from: { departure: '22:45' }, live: { delayMinutes: 20 } }, // effective 23:05 -> catchable
+      { train: { number: '3' }, from: { departure: '23:15' } },
+    ];
+    const upcoming = filterUpcomingTrains(trains, todayCutoff, '2026-12-18');
+    assert.deepEqual(upcoming.map(t => t.train.number), ['2', '3']);
+    assert.equal(isDepartingAtOrAfter({ from: { date: '2026-12-19', departure: '01:00' } }, todayCutoff, '2026-12-18'), true);
+
+    const builtUpcoming = buildConnectingItineraries({
+      leg1Trains: [
+        { train: { number: '101', name: 'Past' }, from: { code: 'BT', departure: '17:23' }, to: { code: 'DDJ', arrival: '17:50' }, duration: 27 },
+        { train: { number: '102', name: 'Night' }, from: { code: 'BT', departure: '23:10' }, to: { code: 'DDJ', arrival: '23:36' }, duration: 26 },
+      ],
+      leg2Trains: [
+        { train: { number: '201', name: 'Past2' }, from: { code: 'DDJ', departure: '18:02' }, to: { code: 'PDX', arrival: '19:15' }, duration: 73 },
+        { train: { number: '202', name: 'Night2' }, from: { code: 'DDJ', departure: '23:55' }, to: { code: 'PDX', arrival: '01:10' }, duration: 75 },
+      ],
+      hub: { code: 'DDJ', name: 'Dum Dum' },
+      fromStation: { code: 'BT', name: 'Barasat' },
+      toStation: { code: 'PDX', name: 'Payradanga' },
+      date: '2026-12-18',
+      minTransferMinutes: 8,
+      minDepartureMinutes: todayCutoff,
+    });
+    assert.equal(builtUpcoming.length, 1);
+    assert.equal(builtUpcoming[0].legs[0].train.number, '102');
+    assert.equal(builtUpcoming[0].legs[1].train.number, '202');
+  });
+
+  it('chooses non-backtracking hub DDJ over terminus SDAH when both carry the same train pair with equal total time', () => {
+    const viaSdah = {
+      kind: 'connection',
+      hub: { code: 'SDAH', name: 'Sealdah', estimatedDistanceKm: 90 },
+      totalDurationMinutes: 308,
+      legs: [
+        { train: { number: '33860' }, from: { code: 'BT', departure: '23:46' }, to: { code: 'SDAH', arrival: '00:30' }, durationMinutes: 44 },
+        { train: { number: '31811' }, from: { code: 'SDAH', departure: '03:20' }, to: { code: 'PDX', arrival: '04:54' }, durationMinutes: 94 },
+      ],
+      transfers: [{ station: { code: 'SDAH', name: 'Sealdah' }, waitMinutes: 170 }],
+    };
+    const viaDdj = {
+      kind: 'connection',
+      hub: { code: 'DDJ', name: 'Dum Dum', estimatedDistanceKm: 76.2 },
+      totalDurationMinutes: 308,
+      legs: [
+        { train: { number: '33860' }, from: { code: 'BT', departure: '23:46' }, to: { code: 'DDJ', arrival: '00:13' }, durationMinutes: 27 },
+        { train: { number: '31811' }, from: { code: 'DDJ', departure: '03:32' }, to: { code: 'PDX', arrival: '04:54' }, durationMinutes: 82 },
+      ],
+      transfers: [{ station: { code: 'DDJ', name: 'Dum Dum' }, waitMinutes: 199 }],
+    };
+
+    const merged = mergeAndRankConnectingItineraries([], [viaSdah, viaDdj]);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].hub.code, 'DDJ');
+    assert.equal(merged[0].transfers[0].waitMinutes, 199);
+    assert.equal(merged[0].totalDurationMinutes, 308);
+  });
+
+  it('prefers backtracking terminus SDAH when its express train reaches Z earliest on the physical clock, and returns multiple delay-aware choices', () => {
+    const viaSdahExpress = {
+      kind: 'connection',
+      hub: { code: 'SDAH', name: 'Sealdah', estimatedDistanceKm: 90 },
+      totalDurationMinutes: 284,
+      arrivalSortMinutes: 23 * 60 + 46 + 284, // arrives 04:30
+      effectiveArrivalClock: '04:30',
+      legs: [
+        { train: { number: '33860' }, from: { code: 'BT', departure: '23:46' }, to: { code: 'SDAH', arrival: '00:30' }, durationMinutes: 44 },
+        { train: { number: '13105' }, from: { code: 'SDAH', departure: '03:10' }, to: { code: 'PDX', arrival: '04:30' }, durationMinutes: 80 },
+      ],
+      transfers: [{ station: { code: 'SDAH', name: 'Sealdah' }, waitMinutes: 160, risk: 'low' }],
+    };
+    const viaDdjLocal = {
+      kind: 'connection',
+      hub: { code: 'DDJ', name: 'Dum Dum', estimatedDistanceKm: 76.2 },
+      totalDurationMinutes: 308,
+      arrivalSortMinutes: 23 * 60 + 46 + 308, // arrives 04:54
+      effectiveArrivalClock: '04:54',
+      legs: [
+        { train: { number: '33860' }, from: { code: 'BT', departure: '23:46' }, to: { code: 'DDJ', arrival: '00:13' }, durationMinutes: 27 },
+        { train: { number: '31811' }, from: { code: 'DDJ', departure: '03:32' }, to: { code: 'PDX', arrival: '04:54' }, durationMinutes: 82 },
+      ],
+      transfers: [{ station: { code: 'DDJ', name: 'Dum Dum' }, waitMinutes: 199, risk: 'low' }],
+    };
+
+    const ranked = mergeAndRankConnectingItineraries([], [viaDdjLocal, viaSdahExpress], 12, { prioritizeEarliestArrival: true });
+    assert.equal(ranked.length, 2);
+    assert.equal(ranked[0].hub.code, 'SDAH');
+    assert.equal(ranked[0].effectiveArrivalClock, '04:30');
+    assert.equal(ranked[1].hub.code, 'DDJ');
+
+    // Delay accounting: leg1 delay misses on-time leg2, while delayed leg2 opens a delay-dependent connection alongside safe choices
+    const built = buildConnectingItineraries({
+      leg1Trains: [
+        { train: { number: '33860', name: 'Late Night' }, from: { code: 'BT', departure: '23:46' }, to: { code: 'DDJ', arrival: '00:13' }, duration: 27, live: { delayMinutes: 0 } },
+      ],
+      leg2Trains: [
+        { train: { number: '63110', name: 'On-time Missed' }, from: { code: 'DDJ', departure: '00:15' }, to: { code: 'PDX', arrival: '01:30' }, duration: 75, live: { delayMinutes: 0 } },
+        { train: { number: '63111', name: 'Delayed Catchable' }, from: { code: 'DDJ', departure: '00:10' }, to: { code: 'PDX', arrival: '01:29' }, duration: 79, live: { delayMinutes: 18 } },
+        { train: { number: '31811', name: 'Safe First Morning' }, from: { code: 'DDJ', departure: '03:32' }, to: { code: 'PDX', arrival: '04:54' }, duration: 82, live: { delayMinutes: 12 } },
+        { train: { number: '53171', name: 'Safe Backup' }, from: { code: 'DDJ', departure: '03:59' }, to: { code: 'PDX', arrival: '05:22' }, duration: 83, live: { delayMinutes: 3 } },
+      ],
+      hub: { code: 'DDJ', name: 'Dum Dum' },
+      fromStation: { code: 'BT', name: 'Barasat' },
+      toStation: { code: 'PDX', name: 'Payradanga' },
+      date: '2026-12-18',
+      minTransferMinutes: 8,
+      prioritizeEarliestArrival: true,
+    });
+
+    assert.equal(built.length, 3);
+    assert.equal(built[0].legs[1].train.number, '31811');
+    assert.equal(built[0].effectiveArrivalClock, '05:06');
+    assert.equal(built[0].transfers[0].waitMinutes, 211);
+    assert.equal(built[1].legs[1].train.number, '53171');
+    assert.equal(built[2].legs[1].train.number, '63111');
+    assert.equal(built[2].transfers[0].delayDependent, true);
+    assert.equal(built[2].effectiveArrivalClock, '01:47');
+  });
+});

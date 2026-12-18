@@ -548,6 +548,65 @@ export function evaluateRiskNotifications({ journey, previousBaseline, prefs = D
   return { nextBaseline, alerts: emitted };
 }
 
+export function mergeServerAlerts(existingAlerts = [], serverAlerts = [], cooldownMinutes = 10) {
+  const existing = Array.isArray(existingAlerts) ? existingAlerts : [];
+  const incoming = Array.isArray(serverAlerts) ? serverAlerts : [];
+  const cooldownMs = Math.max(1, Number(cooldownMinutes || 10)) * 60000;
+
+  const merged = existing.map(a => ({ ...a }));
+  const byId = new Map(merged.filter(a => a?.id).map(a => [a.id, a]));
+
+  for (const raw of incoming) {
+    if (!raw) continue;
+    const id = String(raw.id || '').trim();
+    const dedupeKey = String(raw.dedupeKey || '').trim();
+    const createdAt = raw.createdAt || new Date().toISOString();
+    const createdMs = new Date(createdAt).getTime();
+    const normalized = {
+      id: id || `${createdAt}-${Math.random().toString(36).slice(2, 7)}`,
+      dedupeKey,
+      connKey: raw.connKey || '',
+      station: raw.station || '',
+      train: raw.train || '',
+      kind: raw.kind || 'alert',
+      level: raw.level || raw.status || 'HIGH RISK',
+      title: String(raw.title || 'Connection update').replace(/^RailRelay:\s*/i, ''),
+      body: String(raw.body || raw.message || ''),
+      read: Boolean(raw.read),
+      createdAt,
+    };
+
+    const existingById = id ? byId.get(id) : null;
+    if (existingById) {
+      existingById.read = Boolean(existingById.read || normalized.read);
+      if (!existingById.body && normalized.body) existingById.body = normalized.body;
+      if (!existingById.title && normalized.title) existingById.title = normalized.title;
+      continue;
+    }
+
+    const dupByDedupe = dedupeKey
+      ? merged.find(
+          a =>
+            a.dedupeKey === dedupeKey &&
+            Number.isFinite(createdMs) &&
+            Math.abs(createdMs - new Date(a.createdAt).getTime()) < cooldownMs
+        )
+      : null;
+
+    if (dupByDedupe) {
+      dupByDedupe.read = Boolean(dupByDedupe.read || normalized.read);
+      continue;
+    }
+
+    merged.push(normalized);
+    if (normalized.id) byId.set(normalized.id, normalized);
+  }
+
+  return merged
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .slice(0, 30);
+}
+
 export function summarizeAlerts(alerts = []){
  if(!Array.isArray(alerts)||!alerts.length){
   return { total: 0, unread: 0, critical: 0, moderate: 0, recovered: 0, headline: 'All quiet', text: 'No connection risk changes recorded yet.' };

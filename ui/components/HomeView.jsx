@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { ChevronRight, Search, SlidersHorizontal, TrainFront } from 'lucide-react';
-import winterTrain from '../assets/winter-train-hero.jpg';
 
 export default function HomeView({journey,statusData,monitoringEnabled,onOpenSearch,onOpenJourney,onQuickTrack}){
  const [query,setQuery]=useState('');
@@ -17,7 +16,7 @@ export default function HomeView({journey,statusData,monitoringEnabled,onOpenSea
   else onOpenSearch(value);
  };
  return <div className="home-page">
-  <section className="winter-hero" style={{'--winter-hero-image':`url(${winterTrain})`}}>
+  <section className="winter-hero" style={{'--winter-hero-image':'url(/images/train-desktop.png)'}}>
    <div className="hero-copy"><h2>Where are you<br/>headed?</h2><p>Stay informed. Travel worry-free.</p></div>
    <div className="hero-search-row">
     <form className="home-search" onSubmit={submit}>
@@ -26,12 +25,14 @@ export default function HomeView({journey,statusData,monitoringEnabled,onOpenSea
     </form>
     <button type="button" className="hero-filter" onClick={()=>onOpenSearch('')} aria-label="Open station search"><SlidersHorizontal size={19}/></button>
    </div>
-   <button type="button" className="monitor-card" onClick={onOpenJourney}>
-    <span className={`monitor-dot ${monitoringEnabled?'is-on':'is-off'}`}/>
-    <span className="monitor-copy"><b>{monitoringEnabled?'Live Monitoring':'Monitoring paused'}</b><small>{tracked}</small></span>
-    <ChevronRight size={21}/>
-   </button>
-   {!journey?.legs?.length&&<button type="button" className="home-plan-link" onClick={()=>onOpenSearch('')}><TrainFront size={16}/> Plan a multi-stop journey <ChevronRight size={16}/></button>}
+   <div className="hero-bottom">
+    <button type="button" className="monitor-card" onClick={onOpenJourney}>
+     <span className={`monitor-dot ${monitoringEnabled?'is-on':'is-off'}`}/>
+     <span className="monitor-copy"><b>{monitoringEnabled?'Live Monitoring':'Monitoring paused'}</b><small>{tracked}</small></span>
+     <ChevronRight size={21}/>
+    </button>
+    {!journey?.legs?.length&&<button type="button" className="home-plan-link" onClick={()=>onOpenSearch('')}><TrainFront size={16}/> Plan a multi-stop journey <ChevronRight size={16}/></button>}
+   </div>
   </section>
  </div>
 }

@@ -1,0 +1,113 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildConnectingItineraries,
+  findConnectingRoutes,
+  findInterchangeStopsFromRoutes,
+  findSharedTerminalHubs,
+} from '../backend/connectingRoutes.js';
+
+describe('connectingRoutes hub discovery', () => {
+  it('finds shared terminal hubs ranked by combined train frequency', () => {
+    const origin = [
+      { train: { number: '31541', source: { code: 'SDAH', name: 'Sealdah' }, destination: { code: 'STB', name: 'Shantipur' } } },
+      { train: { number: '31612', source: { code: 'RHA', name: 'Ranaghat Jn' }, destination: { code: 'SDAH', name: 'Sealdah' } } },
+      { train: { number: '31614', source: { code: 'RHA', name: 'Ranaghat Jn' }, destination: { code: 'SDAH', name: 'Sealdah' } } },
+    ];
+    const dest = [
+      { train: { number: '33863', source: { code: 'SDAH', name: 'Sealdah' }, destination: { code: 'BNJ', name: 'Bangaon Jn' } } },
+      { train: { number: '33812', source: { code: 'BNJ', name: 'Bangaon Jn' }, destination: { code: 'SDAH', name: 'Sealdah' } } },
+      { train: { number: '33361', source: { code: 'BT', name: 'Barasat' }, destination: { code: 'RHA', name: 'Ranaghat Jn' } } },
+    ];
+
+    const hubs = findSharedTerminalHubs(origin, dest, 'PDX', 'BT');
+    assert.equal(hubs[0].code, 'SDAH');
+    assert.ok(hubs.some(h => h.code === 'RHA'));
+    assert.ok(!hubs.some(h => h.code === 'PDX' || h.code === 'BT'));
+  });
+
+  it('discovers shorter intermediate junctions like DDJ ahead of terminal SDAH', () => {
+    const routePdxToSdah = [
+      { stationCode: 'RHA', stationName: 'Ranaghat Jn', distance: 0 },
+      { stationCode: 'PDX', stationName: 'Payradanga', distance: 7 },
+      { stationCode: 'DDJ', stationName: 'Dum Dum', distance: 68 },
+      { stationCode: 'SDAH', stationName: 'Sealdah', distance: 75 },
+    ];
+    const routeSdahToBt = [
+      { stationCode: 'SDAH', stationName: 'Sealdah', distance: 0 },
+      { stationCode: 'DDJ', stationName: 'Dum Dum', distance: 7 },
+      { stationCode: 'BT', stationName: 'Barasat', distance: 22 },
+      { stationCode: 'BNJ', stationName: 'Bangaon Jn', distance: 77 },
+    ];
+
+    const interchanges = findInterchangeStopsFromRoutes(routePdxToSdah, routeSdahToBt, 'PDX', 'BT');
+    assert.equal(interchanges[0].code, 'DDJ');
+    assert.equal(interchanges[0].estimatedDistanceKm, 76); // (68-7) + (22-7) = 61 + 15 = 76 km
+    assert.equal(interchanges[1].code, 'SDAH');
+    assert.equal(interchanges[1].estimatedDistanceKm, 90); // (75-7) + (22-0) = 68 + 22 = 90 km
+  });
+
+  it('pairs X->Y and Y->Z trains and ranks the fastest total duration first', () => {
+    const leg1 = [
+      { train: { number: '31512', name: 'Shantipur - Sealdah Local', type: 'Suburban' }, from: { code: 'PDX', name: 'Payradanga', departure: '08:00' }, to: { code: 'DDJ', name: 'Dum Dum', arrival: '09:15' }, duration: 75 },
+      { train: { number: '31514', name: 'Shantipur - Sealdah Local', type: 'Suburban' }, from: { code: 'PDX', name: 'Payradanga', departure: '09:00' }, to: { code: 'DDJ', name: 'Dum Dum', arrival: '10:25' }, duration: 85 },
+    ];
+    const leg2 = [
+      { train: { number: '33817', name: 'Sealdah - Bangaon Local', type: 'Suburban' }, from: { code: 'DDJ', name: 'Dum Dum', departure: '09:27' }, to: { code: 'BT', name: 'Barasat', arrival: '09:57' }, duration: 30 },
+      { train: { number: '33819', name: 'Sealdah - Bangaon Local', type: 'Suburban' }, from: { code: 'DDJ', name: 'Dum Dum', departure: '11:00' }, to: { code: 'BT', name: 'Barasat', arrival: '11:32' }, duration: 32 },
+    ];
+
+    const list = buildConnectingItineraries({
+      leg1Trains: leg1,
+      leg2Trains: leg2,
+      hub: { code: 'DDJ', name: 'Dum Dum', estimatedDistanceKm: 76 },
+      fromStation: { code: 'PDX', name: 'Payradanga' },
+      toStation: { code: 'BT', name: 'Barasat' },
+      date: '2026-12-18',
+      minTransferMinutes: 8,
+    });
+
+    assert.equal(list.length, 2);
+    assert.equal(list[0].legs[0].train.number, '31512');
+    assert.equal(list[0].legs[1].train.number, '33817');
+    assert.equal(list[0].transfers[0].waitMinutes, 12);
+    assert.equal(list[0].totalDurationMinutes, 117); // 75 + 12 + 30
+    assert.equal(list[0].hub.code, 'DDJ');
+  });
+
+  it('chooses the fastest hub Y across multiple candidate junctions', async () => {
+    const rail = async path => {
+      if (path === '/stations/PDX/trains') {
+        return { data: { station: { code: 'PDX', name: 'Payradanga' }, trains: [{ train: { number: '31512', source: { code: 'RHA', name: 'Ranaghat Jn' }, destination: { code: 'SDAH', name: 'Sealdah' } } }] } };
+      }
+      if (path === '/stations/BT/trains') {
+        return { data: { station: { code: 'BT', name: 'Barasat' }, trains: [{ train: { number: '33817', source: { code: 'SDAH', name: 'Sealdah' }, destination: { code: 'BNJ', name: 'Bangaon Jn' } } }] } };
+      }
+      if (path === '/trains/31512') {
+        return { data: { route: [{ stationCode: 'PDX', stationName: 'Payradanga', distance: 7 }, { stationCode: 'DDJ', stationName: 'Dum Dum', distance: 68 }, { stationCode: 'SDAH', stationName: 'Sealdah', distance: 75 }] } };
+      }
+      if (path === '/trains/33817') {
+        return { data: { route: [{ stationCode: 'SDAH', stationName: 'Sealdah', distance: 0 }, { stationCode: 'DDJ', stationName: 'Dum Dum', distance: 7 }, { stationCode: 'BT', stationName: 'Barasat', distance: 22 }] } };
+      }
+      if (path === '/trains/between/PDX/DDJ') {
+        return { data: { trains: [{ train: { number: '31512', name: 'Local', type: 'Suburban' }, from: { code: 'PDX', name: 'Payradanga', departure: '08:00' }, to: { code: 'DDJ', name: 'Dum Dum', arrival: '09:15' }, duration: 75 }] } };
+      }
+      if (path === '/trains/between/DDJ/BT') {
+        return { data: { trains: [{ train: { number: '33817', name: 'Local', type: 'Suburban' }, from: { code: 'DDJ', name: 'Dum Dum', departure: '09:27' }, to: { code: 'BT', name: 'Barasat', arrival: '09:57' }, duration: 30 }] } };
+      }
+      if (path === '/trains/between/PDX/SDAH') {
+        return { data: { trains: [{ train: { number: '31512', name: 'Local', type: 'Suburban' }, from: { code: 'PDX', name: 'Payradanga', departure: '08:00' }, to: { code: 'SDAH', name: 'Sealdah', arrival: '09:35' }, duration: 95 }] } };
+      }
+      if (path === '/trains/between/SDAH/BT') {
+        return { data: { trains: [{ train: { number: '33819', name: 'Local', type: 'Suburban' }, from: { code: 'SDAH', name: 'Sealdah', departure: '09:55' }, to: { code: 'BT', name: 'Barasat', arrival: '10:40' }, duration: 45 }] } };
+      }
+      return { data: { trains: [] } };
+    };
+
+    const result = await findConnectingRoutes({ rail, fromCode: 'PDX', toCode: 'BT', date: '2026-12-18', minTransferMinutes: 15 });
+    assert.equal(result.bestHub.code, 'DDJ');
+    assert.equal(result.itineraries[0].totalDurationMinutes, 117);
+    assert.equal(result.itineraries[1].hub.code, 'SDAH');
+    assert.equal(result.itineraries[1].totalDurationMinutes, 160);
+  });
+});

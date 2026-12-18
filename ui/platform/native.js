@@ -84,7 +84,16 @@ export function resolveNotificationNavigation(extra = {}) {
   const kind = String(safeExtra.kind || '').trim();
   const targetTab = String(safeExtra.targetTab || '').trim();
   const rawTrain = String(safeExtra.train || '').trim();
-  const train = /^[A-Za-z0-9]{1,10}$/.test(rawTrain) ? rawTrain : '';
+  const train = /^[0-9A-Za-z\s_/-]{1,20}$/.test(rawTrain) ? rawTrain : '';
+
+  if (targetTab === 'spot') {
+    return {
+      tab: 'spot',
+      openNotifications: false,
+      train,
+      journeyId: '',
+    };
+  }
 
   if (kind === 'station-alarm' || targetTab === 'explore') {
     return {

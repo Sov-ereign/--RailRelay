@@ -1,9 +1,7 @@
 import { createStore, createNotifier } from '../backend/aws.js';
 import { createFcmClient } from '../backend/fcm.js';
-import { createRailRadarClient } from '../backend/railradar.js';
+import { createRailRadarClient, isValidTrainIdentifier } from '../backend/railradar.js';
 import { DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, getJourneyRiskSummary } from '../ui/domain/journey.js';
-
-const isIndianTrain = t => /^\d{5}$/.test(String(t || '').trim());
 
 function isWithinTravelWindow(dateStr, nowMs) {
   if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr))) return true;
@@ -25,7 +23,7 @@ function resolveAndroidChannel(alert) {
 /**
  * Execute one scheduled monitoring pass across all active journeys:
  * 1. Load active journeys from DynamoDB (or local store).
- * 2. Fetch live RailRadar train status for 5-digit Indian Railways legs.
+ * 2. Fetch live RailRadar train status for supported RailRadar train identifiers.
  * 3. Recalculate delay & connection risk and store status snapshots.
  * 4. Persist risk-change alerts to DynamoDB and dispatch SNS + FCM notifications with deduplication.
  */
@@ -58,14 +56,14 @@ export async function runMonitorCycle({
   for (const journey of activeJourneys) {
     if (!forceAll && !isWithinTravelWindow(journey.date, now)) continue;
     const legs = Array.isArray(journey.legs) ? journey.legs : [];
-    const indianLegs = legs.filter(l => isIndianTrain(l.train));
-    if (indianLegs.length === 0) continue;
+    const trackedLegs = legs.filter(l => isValidTrainIdentifier(l.train));
+    if (trackedLegs.length === 0) continue;
 
     summary.checkedJourneys += 1;
     const legStatuses = [];
     const updates = new Map();
 
-    for (const leg of indianLegs) {
+    for (const leg of trackedLegs) {
       try {
         const status = await getLiveStatus({
           train: leg.train,

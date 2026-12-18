@@ -121,8 +121,22 @@ test('resolveNotificationNavigation handles station alarms, risk alerts, and mis
   assert.deepEqual(resolveNotificationNavigation(null), { tab: 'journey', openNotifications: true, train: '', journeyId: '' });
   assert.deepEqual(resolveNotificationNavigation(undefined), { tab: 'journey', openNotifications: true, train: '', journeyId: '' });
   assert.deepEqual(
+    resolveNotificationNavigation({ kind: 'station-alarm', train: '12919-A', targetTab: 'spot' }),
+    { tab: 'spot', openNotifications: false, train: '12919-A', journeyId: '' }
+  );
+
+  assert.deepEqual(
+    resolveNotificationNavigation({ kind: 'station-alarm', train: '01234/B', targetTab: 'explore' }),
+    { tab: 'explore', openNotifications: false, train: '01234/B', journeyId: '' }
+  );
+
+  assert.deepEqual(
     resolveNotificationNavigation({ kind: 'station-alarm', train: 'bad train!@#', targetTab: 'explore' }),
     { tab: 'explore', openNotifications: false, train: '', journeyId: '' }
+  );
+  assert.deepEqual(
+    resolveNotificationNavigation({ kind: 'station-alarm', train: 'X'.repeat(21), targetTab: 'spot' }),
+    { tab: 'spot', openNotifications: false, train: '', journeyId: '' }
   );
   assert.deepEqual(
     resolveNotificationNavigation({ journeyId: 'x'.repeat(200) }),

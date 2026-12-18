@@ -15,7 +15,9 @@ import {
 } from './auth.js';
 import { createNotifier, createStore, getAwsStatus } from './aws.js';
 import { createFcmClient } from './fcm.js';
-import { createRailRadarClient } from './railradar.js';
+import { createRailRadarClient, isValidTrainIdentifier } from './railradar.js';
+import { createWeatherClient } from './weather.js';
+import { findConnectingRoutes } from './connectingRoutes.js';
 import { runMonitorCycle } from '../aws/monitor.mjs';
 
 const hhmm = v => { const m = String(v || '').match(/(\d{2}:\d{2})/); return m ? m[1] : null; };
@@ -221,10 +223,22 @@ export function createApp({
   appInstance.use(express.json({ limit: '64kb' }));
 
   const { rail, fetchTrainLiveStatus, cacheMs } = railClient;
-  const weatherCache = new Map(), weatherPlaces = new Map(), assistantCache = new Map();
+  const weatherClient = createWeatherClient({ rail });
+  const assistantCache = new Map();
+  const nearbyStationCache = new Map();
+  const stationCoordsCache = new Map();
+  const STATION_COORDS_TTL_MS = 24 * 60 * 60 * 1000;
+  let lastNearbyStationLookupAt = 0;
   const route = (fn, source = 'railradar') => (req, res) =>
     Promise.resolve(fn(req, res)).catch(e =>
-      res.status(e.status || 502).json({ error: e.message, details: e.details || null, source, quota: railClient.getQuota() })
+      res.status(e.status || 502).json({
+        error: e.message || 'The upstream request failed.',
+        code: e.code || null,
+        details: e.details || null,
+        traceId: e.traceId || null,
+        source,
+        quota: source === 'railradar' ? railClient.getQuota() : undefined,
+      })
     );
 
   const requireDeviceAuth = createDeviceAuthMiddleware({ store, pepper: devicePepper, required: true });
@@ -241,9 +255,13 @@ export function createApp({
 
   appInstance.get('/api/health', (_req, res) => {
     const awsStatus = getAwsStatus();
+    const hasRailKey = typeof railClient.hasApiKey === 'function' ? railClient.hasApiKey() : Boolean(process.env.RAILRADAR_API_KEY);
+    const keyCount = typeof railClient.keyCount === 'function' ? railClient.keyCount() : (hasRailKey ? 1 : 0);
     res.json({
       ok: true,
-      provider: process.env.RAILRADAR_API_KEY ? 'railradar' : 'unconfigured',
+      provider: hasRailKey ? 'railradar' : 'unconfigured',
+      railradarKeys: keyCount,
+      weatherProvider: 'open-meteo',
       cacheMs,
       quota: railClient.getQuota(),
       storeMode: store.mode,
@@ -338,16 +356,177 @@ export function createApp({
     }, 'auth')
   );
 
+  const validateTrainParam = (req, res, next) =>
+    isValidTrainIdentifier(req.params.number)
+      ? next()
+      : res.status(400).json({
+          error: 'Enter a valid RailRadar train identifier (1–20 letters, numbers, spaces, hyphens, underscores, or slashes).',
+          code: 'VALIDATION_ERROR',
+          source: 'railradar',
+        });
+
   appInstance.get('/api/status', route(async (req, res) => res.json(await fetchTrainLiveStatus({ train: req.query.train, fromCode: req.query.fromCode, toCode: req.query.toCode, bypassCache: req.query.fresh === '1' }))));
   appInstance.get('/api/stations', route(async (req, res) => res.json(await rail('/lookup/search/stations', { query: { q: String(req.query.q || '').slice(0, 100), limit: 10 } }))));
+  appInstance.get('/api/stations/nearby', route(async (req, res) => {
+    const latitude = Number(req.query.latitude), longitude = Number(req.query.longitude);
+    const radiusKm = Math.min(25, Math.max(1, Number(req.query.radiusKm) || 25));
+    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+      return res.status(400).json({ available: false, error: 'Valid latitude and longitude are required.', code: 'INVALID_COORDINATES' });
+    }
+    const cacheKey = `${latitude.toFixed(3)},${longitude.toFixed(3)},${radiusKm}`;
+    const cached = nearbyStationCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < 5 * 60 * 1000) return res.json({ ...cached.body, cached: true });
+    const latitudeDelta = radiusKm / 110.574;
+    const longitudeDelta = radiusKm / (111.32 * Math.max(0.1, Math.cos(latitude * Math.PI / 180)));
+    const west = Math.max(-180, longitude - longitudeDelta), east = Math.min(180, longitude + longitudeDelta);
+    const north = Math.min(90, latitude + latitudeDelta), south = Math.max(-90, latitude - latitudeDelta);
+    const url = new URL('https://nominatim.openstreetmap.org/search');
+    for (const [key, value] of Object.entries({ format: 'jsonv2', q: 'railway station', viewbox: `${west},${north},${east},${south}`, bounded: '1', limit: '50', addressdetails: '1', extratags: '1', countrycodes: 'in' })) url.searchParams.set(key, value);
+    const delayMs = Math.max(0, 1000 - (Date.now() - lastNearbyStationLookupAt));
+    if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs));
+    lastNearbyStationLookupAt = Date.now();
+    const response = await fetch(url, { headers: { Accept: 'application/json', 'Accept-Language': 'en', 'User-Agent': 'RailRelay/1.0 (nearby Indian railway station search)' }, signal: AbortSignal.timeout(7000) });
+    if (!response.ok) throw Object.assign(new Error(`Nearby railway station lookup failed (${response.status}).`), { status: 503, code: 'NEARBY_STATIONS_UNAVAILABLE' });
+    const osmResults = await response.json();
+    const toRadians = value => value * Math.PI / 180;
+    const distanceKm = (lat, lon) => {
+      const dLat = toRadians(lat - latitude), dLon = toRadians(lon - longitude);
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRadians(latitude)) * Math.cos(toRadians(lat)) * Math.sin(dLon / 2) ** 2;
+      return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    };
+    const stations = (Array.isArray(osmResults) ? osmResults : []).flatMap(station => {
+      const name = String(station?.name || '').trim();
+      const lat = Number(station?.lat), lon = Number(station?.lon);
+      const type = String(station?.type || '').toLowerCase(), mode = String(station?.extratags?.station || '').toLowerCase();
+      if (!name || station?.category !== 'railway' || !['station', 'halt'].includes(type) || ['subway', 'light_rail', 'monorail', 'tram'].includes(mode) || !Number.isFinite(lat) || !Number.isFinite(lon)) return [];
+      const distance = distanceKm(lat, lon);
+      if (distance > radiusKm) return [];
+      const address = station.address || {};
+      const rawCode = String(station.extratags?.['IR:stn_code'] || station.extratags?.['railway:ref'] || '').trim().toUpperCase();
+      const code = /^[A-Z0-9]{2,6}$/.test(rawCode) && /[A-Z]/.test(rawCode) ? rawCode : '';
+      return [{ code, name, city: String(address.city || address.town || address.municipality || ''), lat, lng: lon, distanceKm: Math.round(distance * 10) / 10, source: 'openstreetmap' }];
+    }).sort((a, b) => a.distanceKm - b.distanceKm || a.name.localeCompare(b.name));
+    const firstStation = stations[0];
+    const locationLabel = String(firstStation?.city || '');
+    const result = { available: stations.length > 0, source: 'openstreetmap', locationLabel, radiusKm, stations: stations.slice(0, 40), notice: stations.length ? null : `No railway stations were found within ${radiusKm} km of your location.` };
+    nearbyStationCache.set(cacheKey, { cachedAt: Date.now(), body: result });
+    res.set('Cache-Control', 'public, max-age=300');
+    return res.json(result);
+  }, 'openstreetmap'));
   appInstance.get('/api/trains/between/:from/:to', route(async (req, res) => res.json(await rail(`/trains/between/${encodeURIComponent(req.params.from)}/${encodeURIComponent(req.params.to)}`, { query: { date: req.query.date, live: req.query.live || 'true', byCity: req.query.byCity } }))));
-  appInstance.get('/api/trains/:number/live', route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/live`, { query: { authoritative: req.query.authoritative || 'true' } }))));
-  appInstance.get('/api/trains/:number/schedule', route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}`))));
-  appInstance.get('/api/trains/:number/route', route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/route`))));
-  appInstance.get('/api/trains/:number/coaches', route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/coaches`))));
+  appInstance.get('/api/trains/:number/live', validateTrainParam, route(async (req, res) => {
+    const response = await rail(`/trains/${encodeURIComponent(req.params.number)}/live`, { query: { authoritative: req.query.authoritative || 'true' }, bypassCache: req.query.authoritative === 'true' });
+    const data = response.data || response;
+    const lastUpdatedAt = data.lastUpdatedAt || response.meta?.timestamp || null;
+    const updatedMs = lastUpdatedAt ? Date.parse(lastUpdatedAt) : NaN;
+    return res.json({ ...response, data: { ...data, source: 'railradar', providerSource: response.meta?.source || null, lastUpdatedAt, stale: Boolean(data.isLive && Number.isFinite(updatedMs) && Date.now() - updatedMs > 15 * 60 * 1000), cached: Boolean(response._cached), cachedAt: response._cachedAt ? new Date(response._cachedAt).toISOString() : null } });
+  }));
+  appInstance.get('/api/trains/:number/schedule', validateTrainParam, route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}`))));
+  appInstance.get('/api/trains/:number/route', validateTrainParam, route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/route`))));
+  appInstance.get('/api/trains/:number/coaches', validateTrainParam, route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/coaches`))));
   appInstance.get('/api/stations/:code/live', route(async (req, res) => res.json(await rail(`/stations/${encodeURIComponent(req.params.code)}/live`, { query: { hours: req.query.hours || 4 } }))));
   appInstance.get('/api/stations/:code/trains', route(async (req, res) => res.json(await rail(`/stations/${encodeURIComponent(req.params.code)}/trains`))));
-  appInstance.post('/api/journeys/plan', route(async (req, res) => res.json(await rail('/journeys/plan', { method: 'POST', body: req.body }))));
+  appInstance.post('/api/stations/coordinates', route(async (req, res) => {
+    const rawStations = Array.isArray(req.body?.stations) ? req.body.stations : [];
+    const seen = new Set();
+    const requested = [];
+    for (const item of rawStations) {
+      const code = String(item?.code || item?.stationCode || '').trim().toUpperCase().slice(0, 10);
+      const name = String(item?.name || item?.stationName || '').trim().slice(0, 100);
+      if (!code || !/^[A-Z0-9]{1,10}$/.test(code) || seen.has(code)) continue;
+      seen.add(code);
+      requested.push({ code, name });
+      if (requested.length >= 40) break;
+    }
+    const coords = {};
+    const missing = [];
+    const nowMs = Date.now();
+    for (const st of requested) {
+      const cached = stationCoordsCache.get(st.code);
+      if (cached && nowMs - cached.cachedAt < STATION_COORDS_TTL_MS) {
+        if (cached.coord) coords[st.code] = cached.coord;
+      } else {
+        missing.push(st);
+      }
+    }
+    const hasRailKey = typeof railClient.hasApiKey === 'function' ? railClient.hasApiKey() : Boolean(process.env.RAILRADAR_API_KEY);
+    if (missing.length > 0 && hasRailKey) {
+      let abortBatch = false;
+      const BATCH = 4;
+      for (let i = 0; i < missing.length && !abortBatch; i += BATCH) {
+        const chunk = missing.slice(i, i + BATCH);
+        await Promise.all(chunk.map(async st => {
+          if (abortBatch) return;
+          try {
+            const resp = await rail('/lookup/search/stations', { query: { q: st.code, limit: 5 }, cacheMsOverride: STATION_COORDS_TTL_MS });
+            const list = Array.isArray(resp?.data) ? resp.data : [];
+            const match = list.find(x => String(x?.code || '').toUpperCase() === st.code) || null;
+            const lat = Number(match?.lat ?? match?.latitude);
+            const lng = Number(match?.lng ?? match?.lon ?? match?.longitude);
+            const valid = Number.isFinite(lat) && lat >= -90 && lat <= 90 && Number.isFinite(lng) && lng >= -180 && lng <= 180;
+            const coord = valid ? { lat, lng } : null;
+            stationCoordsCache.set(st.code, { coord, cachedAt: Date.now() });
+            if (coord) coords[st.code] = coord;
+          } catch (err) {
+            if (err?.status === 429 || err?.status === 401 || err?.status === 403 || err?.status === 503) {
+              abortBatch = true;
+            }
+          }
+        }));
+      }
+    }
+    const unresolved = requested.filter(st => !coords[st.code]).map(st => st.code);
+    res.json({ available: Object.keys(coords).length > 0, coords, unresolved, source: hasRailKey ? 'railradar' : 'unconfigured' });
+  }));
+  appInstance.post('/api/journeys/plan', route(async (req, res) => {
+    const body = req.body || {};
+    let response = null, planError = null;
+    try {
+      response = await rail('/journeys/plan', { method: 'POST', body });
+    } catch (err) {
+      if ([401, 403, 429, 503].includes(Number(err?.status))) throw err;
+      planError = err;
+    }
+    const stops = Array.isArray(body.stops) ? body.stops : [];
+    const maxTransfers = Number(body.maxTransfers ?? 1);
+    const segment = response?.data?.segments?.[0];
+    const plan = segment?.plan;
+    const hasDirect = Array.isArray(plan?.direct) && plan.direct.length > 0;
+    const hasItineraries = Array.isArray(plan?.itineraries) && plan.itineraries.length > 0;
+    if (maxTransfers >= 1 && stops.length >= 2 && !hasDirect && !hasItineraries) {
+      try {
+        const fallback = await findConnectingRoutes({
+          rail,
+          fromCode: stops[0],
+          toCode: stops[stops.length - 1],
+          date: body.date || new Date().toISOString().slice(0, 10),
+          minTransferMinutes: Number(body.minTransferMinutes || 10),
+          maxItineraries: Math.min(20, Math.max(4, Number(body.maxItineraries || 12))),
+        });
+        if (fallback.itineraries.length > 0) {
+          const nextPlan = {
+            ...(plan || { from: fallback.from, to: fallback.to, date: body.date, direct: [] }),
+            itineraries: fallback.itineraries,
+            count: fallback.itineraries.length,
+            bestHub: fallback.bestHub,
+            hubsChecked: fallback.hubsChecked,
+            fallbackSource: 'hub-discovery',
+          };
+          const nextSegments = Array.isArray(response?.data?.segments) && response.data.segments.length
+            ? [{ ...segment, plan: nextPlan }, ...response.data.segments.slice(1)]
+            : [{ from: stops[0], to: stops[stops.length - 1], date: body.date, plan: nextPlan }];
+          return res.json({
+            ...(response || { success: true }),
+            data: { ...(response?.data || {}), segments: nextSegments },
+          });
+        }
+      } catch {
+        // Fall through to original response/error.
+      }
+    }
+    if (planError) throw planError;
+    return res.json(response);
+  }));
 
   async function resolveStationCode(raw) {
     const s = String(raw || '').trim();
@@ -361,7 +540,8 @@ export function createApp({
   }
 
   appInstance.get('/api/alternatives', route(async (req, res) => {
-    if (!process.env.RAILRADAR_API_KEY) return res.json({ available: false, source: 'unconfigured', message: 'RailRadar API key is not configured.', alternatives: [] });
+    const hasRailKey = typeof railClient.hasApiKey === 'function' ? railClient.hasApiKey() : Boolean(process.env.RAILRADAR_API_KEY);
+    if (!hasRailKey) return res.json({ available: false, source: 'unconfigured', message: 'RailRadar API key is not configured.', alternatives: [] });
     const rawFrom = String(req.query.from || '').trim(), rawTo = String(req.query.to || '').trim();
     const excludeTrain = String(req.query.excludeTrain || '').trim();
     const hasExplicitCodes = Boolean(req.query.fromCode && req.query.toCode);
@@ -427,42 +607,14 @@ export function createApp({
   }));
 
   appInstance.get('/api/weather', route(async (req, res) => {
-    const station = String(req.query.station || '').trim().slice(0, 120);
-    if (!station) return res.status(400).json({ available: false, error: 'A station name is required.' });
-    if (!process.env.OPENWEATHER_API_KEY) return res.status(503).json({ available: false, source: 'unconfigured', error: 'OpenWeather API key is not configured.' });
-    const cacheKey = station.toLocaleLowerCase(); const old = weatherCache.get(cacheKey);
-    if (old && Date.now() - old.cachedAt < 600000) return res.json({ ...old.data, cached: true });
-    let place = weatherPlaces.get(cacheKey);
-    if (!place) {
-      const q = station.includes(' · ') ? station.split(' · ').slice(1).join(' · ').trim() : station;
-      const geoUrl = new URL('https://api.openweathermap.org/geo/1.0/direct'); geoUrl.searchParams.set('q', `${q},IN`); geoUrl.searchParams.set('limit', '1'); geoUrl.searchParams.set('appid', process.env.OPENWEATHER_API_KEY);
-      const gr = await fetch(geoUrl, { signal: AbortSignal.timeout(10000) }); if (!gr.ok) { const e = new Error(gr.status === 401 ? 'OpenWeather rejected the API key. Check that the key is active.' : `OpenWeather geocoding failed (${gr.status}).`); e.status = gr.status === 401 ? 503 : 502; throw e; }
-      const matches = await gr.json(); place = matches?.[0]; if (!place) return res.status(404).json({ available: false, source: 'openweather', station, error: 'Could not locate this station for weather lookup.' }); weatherPlaces.set(cacheKey, place);
-    }
-    const weatherUrl = new URL('https://api.openweathermap.org/data/2.5/weather'); weatherUrl.searchParams.set('lat', place.lat); weatherUrl.searchParams.set('lon', place.lon); weatherUrl.searchParams.set('units', 'metric'); weatherUrl.searchParams.set('appid', process.env.OPENWEATHER_API_KEY);
-    const wr = await fetch(weatherUrl, { signal: AbortSignal.timeout(10000) }); if (!wr.ok) { const e = new Error(wr.status === 401 ? 'OpenWeather rejected the API key. Check that the key is active.' : `OpenWeather current-weather request failed (${wr.status}).`); e.status = wr.status === 401 ? 503 : 502; throw e; }
-    const raw = await wr.json(), condition = raw.weather?.[0], visibilityKm = raw.visibility == null ? null : Number((raw.visibility / 1000).toFixed(1));
-    const isFog = [701, 711, 721, 731, 741].includes(condition?.id), poorVisibility = visibilityKm !== null && visibilityKm <= 2;
-    const severity = visibilityKm !== null && visibilityKm <= 0.5 ? 'high' : isFog ? 'moderate' : poorVisibility ? 'caution' : ['Thunderstorm', 'Rain', 'Snow'].includes(condition?.main) ? 'caution' : 'clear';
-    let advisory = 'No fog or severe visibility issue reported near this station.';
-    if (isFog) advisory = visibilityKm !== null && visibilityKm <= 0.5 ? 'Very low visibility reported nearby. Allow extra time around the station and check railway announcements.' : 'Fog, mist, or haze reported nearby. Allow extra time for outdoor transfers.';
-    else if (severity === 'caution') advisory = `${condition.main} reported nearby. Allow extra time for outdoor transfers and check railway announcements.`;
-    const data = { available: true, source: 'openweather', station, location: place.name, country: place.country, latitude: place.lat, longitude: place.lon, summary: condition?.description || condition?.main || 'Current conditions', condition: condition?.main || 'Unknown', conditionId: condition?.id ?? null, icon: condition?.icon || null, isFog, poorVisibility, visibility: visibilityKm, temperatureC: raw.main?.temp ?? null, feelsLikeC: raw.main?.feels_like ?? null, humidity: raw.main?.humidity ?? null, windSpeedMs: raw.wind?.speed ?? null, severity, advisory, observedAt: raw.dt ? new Date(raw.dt * 1000).toISOString() : null, updatedAt: new Date().toISOString() };
-    weatherCache.set(cacheKey, { cachedAt: Date.now(), data }); res.json(data);
-  }, 'openweather'));
+    const data = await weatherClient.getCurrentWeather({ station: req.query.station, stationCode: req.query.stationCode });
+    res.json(data);
+  }, 'open-meteo'));
 
   appInstance.get('/api/weather/forecast', route(async (req, res) => {
-    const station = String(req.query.station || '').trim().slice(0, 120), date = String(req.query.date || '').trim();
-    if (!station) return res.status(400).json({ available: false, error: 'A station name is required.' });
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ available: false, error: 'A journey date is required.' });
-    if (!process.env.OPENWEATHER_API_KEY) return res.status(503).json({ available: false, source: 'unconfigured', error: 'OpenWeather API key is not configured.' });
-    const key = station.toLocaleLowerCase(); let place = weatherPlaces.get(key);
-    if (!place) { const q = station.includes(' · ') ? station.split(' · ').slice(1).join(' · ').trim() : station; const geo = new URL('https://api.openweathermap.org/geo/1.0/direct'); geo.searchParams.set('q', `${q},IN`); geo.searchParams.set('limit', '1'); geo.searchParams.set('appid', process.env.OPENWEATHER_API_KEY); const gr = await fetch(geo, { signal: AbortSignal.timeout(10000) }); if (!gr.ok) throw Object.assign(new Error(`OpenWeather geocoding failed (${gr.status}).`), { status: 502 }); place = (await gr.json())?.[0]; if (!place) return res.status(404).json({ available: false, source: 'openweather', error: 'Could not locate this station for forecast lookup.' }); weatherPlaces.set(key, place); }
-    const url = new URL('https://api.openweathermap.org/data/2.5/forecast'); url.searchParams.set('lat', place.lat); url.searchParams.set('lon', place.lon); url.searchParams.set('units', 'metric'); url.searchParams.set('appid', process.env.OPENWEATHER_API_KEY); const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
-    if (!response.ok) { const msg = response.status === 401 ? 'OpenWeather rejected the API key.' : response.status === 429 ? 'OpenWeather forecast quota is unavailable.' : 'OpenWeather forecast is unavailable for this account or request.'; return res.status(200).json({ available: false, source: 'openweather', message: msg }); }
-    const raw = await response.json(), items = (raw.list || []).filter(x => new Date(x.dt * 1000).toISOString().slice(0, 10) === date).map(x => ({ time: new Date(x.dt * 1000).toISOString(), temperatureC: x.main?.temp ?? null, condition: x.weather?.[0]?.description || 'Unknown', icon: x.weather?.[0]?.icon || null, conditionId: x.weather?.[0]?.id ?? null, visibility: x.visibility == null ? null : Number((x.visibility / 1000).toFixed(1)), windSpeedMs: x.wind?.speed ?? null }));
-    res.json({ available: items.length > 0, source: 'openweather', station, date, items, message: items.length ? null : 'Forecast is outside the available forecast window.' });
-  }, 'openweather'));
+    const data = await weatherClient.getForecast({ station: req.query.station, stationCode: req.query.stationCode, date: req.query.date });
+    res.json(data);
+  }, 'open-meteo'));
 
   appInstance.get('/api/journeys', requireDeviceAuth, route(async (req, res) => {
     const journeys = await store.listDeviceJourneys(req.deviceAuth.deviceId);
@@ -663,8 +815,11 @@ if (isEntrypoint && !process.env.AWS_LAMBDA_FUNCTION_NAME && process.env.NODE_EN
   const port = Number(process.env.PORT || 4000);
   const storeMode = process.env.DYNAMODB_TABLE ? 'dynamodb' : 'memory';
   const snsReady = Boolean(process.env.SNS_TOPIC_ARN || process.env.SNS_SMS_ENABLED === 'true');
+  const defaultRail = createRailRadarClient();
+  const railReady = typeof defaultRail.hasApiKey === 'function' ? defaultRail.hasApiKey() : Boolean(process.env.RAILRADAR_API_KEY);
+  const railKeys = typeof defaultRail.keyCount === 'function' ? defaultRail.keyCount() : (railReady ? 1 : 0);
   const fcmReady = createFcmClient().configured;
   app.listen(port, () =>
-    console.log(`RailRelay API listening on ${port} (RailRadar: ${process.env.RAILRADAR_API_KEY ? 'ready' : 'unconfigured'}, Store: ${storeMode}, SNS: ${snsReady ? 'ready' : 'unconfigured'}, FCM: ${fcmReady ? 'ready' : 'unconfigured'})`)
+    console.log(`RailRelay API listening on ${port} (RailRadar: ${railReady ? `ready (${railKeys} key${railKeys === 1 ? '' : 's'})` : 'unconfigured'}, Store: ${storeMode}, SNS: ${snsReady ? 'ready' : 'unconfigured'}, FCM: ${fcmReady ? 'ready' : 'unconfigured'})`)
   );
 }

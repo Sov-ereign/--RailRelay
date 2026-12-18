@@ -454,3 +454,40 @@ test('monitor cycle dispatches FCM pushes, deduplicates repeats, cleans UNREGIST
   assert.equal(snsCalls.length, 1);
   assert.equal(sentTokens.length, 3);
 });
+
+test('monitor cycle validates RailRadar train identifier formats consistently with backend', async () => {
+  const store = createStore({ tableName: '' });
+  const notifier = { configured: false, async sendNotification() { return { sent: false, channels: [], messageIds: [] }; } };
+  const fcm = createFcmClient({ credentials: null });
+  const fetchedTrains = [];
+  const fetchStatus = async ({ train }) => {
+    fetchedTrains.push(train);
+    return { available: true, source: 'railradar', isLive: true, delayMinutes: 0, platform: '1' };
+  };
+
+  const today = new Date().toISOString().slice(0, 10);
+  await store.saveJourney({
+    id: 'trip-id-formats',
+    ownerDeviceId: 'dev-1',
+    source: 'Alpha',
+    destination: 'Beta',
+    date: today,
+    buffer: 10,
+    monitoringEnabled: true,
+    legs: [
+      { id: 'v1', from: 'A', to: 'B', train: '12919', departure: '08:00', arrival: '10:00', delay: 0 },
+      { id: 'v2', from: 'B', to: 'C', train: '12919-A', departure: '10:30', arrival: '12:00', delay: 0 },
+      { id: 'v3', from: 'C', to: 'D', train: '01234/B', departure: '12:30', arrival: '14:00', delay: 0 },
+      { id: 'v4', from: 'D', to: 'E', train: 'RAJ_1', departure: '14:30', arrival: '16:00', delay: 0 },
+      { id: 'v5', from: 'E', to: 'F', train: 'EXP 42', departure: '16:30', arrival: '18:00', delay: 0 },
+      { id: 'i1', from: 'F', to: 'G', train: '', departure: '18:30', arrival: '19:00', delay: 0 },
+      { id: 'i2', from: 'G', to: 'H', train: '   ', departure: '19:30', arrival: '20:00', delay: 0 },
+      { id: 'i3', from: 'H', to: 'I', train: '12919@bad', departure: '20:30', arrival: '21:00', delay: 0 },
+      { id: 'i4', from: 'I', to: 'J', train: 'X'.repeat(21), departure: '21:30', arrival: '22:00', delay: 0 },
+    ],
+  });
+
+  const summary = await runMonitorCycle({ store, notifier, fcm, fetchStatus, now: Date.now() });
+  assert.equal(summary.checkedJourneys, 1);
+  assert.deepEqual(fetchedTrains, ['12919', '12919-A', '01234/B', 'RAJ_1', 'EXP 42']);
+});

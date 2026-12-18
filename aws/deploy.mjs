@@ -315,12 +315,21 @@ try {
   RAILRADAR_API_KEY: process.env.RAILRADAR_API_KEY,
   RAILRADAR_FALLBACK_API_KEY: process.env.RAILRADAR_FALLBACK_API_KEY,
   RAILRADAR_FALLBACK_API_KEYS: process.env.RAILRADAR_FALLBACK_API_KEYS,
-  OPENWEATHER_API_KEY: process.env.OPENWEATHER_API_KEY,
   GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+  FIREBASE_SERVICE_ACCOUNT_JSON: process.env.FIREBASE_SERVICE_ACCOUNT_JSON,
   FIREBASE_PROJECT_ID: process.env.FIREBASE_PROJECT_ID,
   FIREBASE_CLIENT_EMAIL: process.env.FIREBASE_CLIENT_EMAIL,
-  FIREBASE_PRIVATE_KEY: process.env.FIREBASE_PRIVATE_KEY
+  FIREBASE_PRIVATE_KEY: process.env.FIREBASE_PRIVATE_KEY,
+  DEVICE_SECRET_PEPPER: process.env.DEVICE_SECRET_PEPPER,
+  MONITOR_TRIGGER_SECRET: process.env.MONITOR_TRIGGER_SECRET
  };
+
+ if (!commonEnv.DEVICE_SECRET_PEPPER) {
+  console.warn('Warning: DEVICE_SECRET_PEPPER is not set; device secret hashing will lack a server pepper.');
+ }
+ if (!commonEnv.MONITOR_TRIGGER_SECRET) {
+  console.warn('Warning: MONITOR_TRIGGER_SECRET is not set; POST /api/monitor/run will reject requests.');
+ }
 
  const monitorArn = await upsertLambda({
   name: 'RailRelayMonitor',
@@ -341,7 +350,7 @@ try {
   roleArn,
   envVars: {
    ...commonEnv,
-   CORS_ORIGINS: process.env.CORS_ORIGINS || 'https://rail-relay.vercel.app,http://localhost:5173,capacitor://localhost,http://localhost,https://localhost'
+   CORS_ORIGINS: process.env.CORS_ORIGINS || 'https://rail-relay.vercel.app,http://localhost:5173,http://localhost:8100,capacitor://localhost,http://localhost,https://localhost'
   }
  });
  console.log('API Lambda ready:', apiArn);

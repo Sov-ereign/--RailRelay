@@ -31,5 +31,17 @@ services:
         sync: false
       - key: SNS_SMS_ENABLED
         value: "false"
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_CLIENT_EMAIL
+        sync: false
+      - key: FIREBASE_PRIVATE_KEY
+        sync: false
+      - key: DEVICE_SECRET_PEPPER
+        sync: false
+      - key: MONITOR_TRIGGER_SECRET
+        sync: false
       - key: CORS_ORIGINS
         value: https://rail-relay.vercel.app,http://localhost:5173,http://localhost:8100,capacitor://localhost,http://localhost,https://localhost

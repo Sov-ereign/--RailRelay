@@ -27,6 +27,21 @@ Parameters:
     Type: String
     Default: 'http://localhost:5173,capacitor://localhost,http://localhost,https://localhost'
     Description: Allowed CORS origins for the API Gateway endpoint.
+  FirebaseServiceAccountJson:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Optional Firebase service-account JSON (raw or base64) for server-side FCM push delivery.
+  DeviceSecretPepper:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Optional high-entropy server pepper mixed into device secret hashes.
+  MonitorTriggerSecret:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Secret required to authorize HTTP POST /api/monitor/run requests.
 
 Conditions:
   HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
@@ -44,6 +59,9 @@ Globals:
         RAILRADAR_API_KEY: !Ref RailRadarApiKey
         GEMINI_API_KEY: !Ref GeminiApiKey
         CORS_ORIGINS: !Ref CorsOrigins
+        FIREBASE_SERVICE_ACCOUNT_JSON: !Ref FirebaseServiceAccountJson
+        DEVICE_SECRET_PEPPER: !Ref DeviceSecretPepper
+        MONITOR_TRIGGER_SECRET: !Ref MonitorTriggerSecret
 
 Resources:
   RailRelayTable:

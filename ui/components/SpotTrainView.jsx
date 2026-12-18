@@ -203,6 +203,7 @@ export default function SpotTrainView({
         stopIndex,
         journeyDate: live?.startDate || today,
         minutesBefore: alarmMinutes,
+        targetTab: 'spot',
       });
       onNotify(
         `Alarm set for ${getStopName(stop)} · rings at ${formatClockLabel(scheduled.triggerAtMs)} (${alarmMinutes}m before).`

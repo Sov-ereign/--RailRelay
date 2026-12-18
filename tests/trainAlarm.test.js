@@ -128,4 +128,104 @@ describe('trainAlarm service', () => {
     await cancelTrainAlarm({ train: '12301', stopCode: 'CNB' });
     assert.equal(getArmedAlarm('12301', 'CNB'), null);
   });
+
+  it('handles 1-based stop.day without off-by-one shift when origin stop omits day', async () => {
+    const { resolveAlarmEtaDate } = await import('../ui/services/trainAlarm.js');
+    const route = [
+      { stationCode: 'NDLS', scheduledDeparture: '08:00' },
+      { stationCode: 'AGC', day: 1, scheduledArrival: '10:30' },
+      { stationCode: 'BPL', day: 2, scheduledArrival: '01:15' },
+    ];
+
+    const day1 = resolveAlarmEtaDate({ eta: '10:30', stop: route[1], route, stopIndex: 1, journeyDate: '2026-12-18' });
+    assert.equal(day1.getFullYear(), 2026);
+    assert.equal(day1.getMonth(), 11);
+    assert.equal(day1.getDate(), 18);
+
+    const day2 = resolveAlarmEtaDate({ eta: '01:15', stop: route[2], route, stopIndex: 2, journeyDate: '2026-12-18' });
+    assert.equal(day2.getFullYear(), 2026);
+    assert.equal(day2.getMonth(), 11);
+    assert.equal(day2.getDate(), 19);
+  });
+
+  it('attaches targetTab metadata for SpotTrainView and LiveHub alarms and cleans up on cancel', async () => {
+    const { armTrainAlarm, cancelTrainAlarm } = await import('../ui/services/trainAlarm.js');
+    const originalNotification = globalThis.Notification;
+    const originalSetTimeout = globalThis.setTimeout;
+    const captured = [];
+
+    function FakeNotification(title, options) {
+      captured.push({ title, options });
+    }
+    FakeNotification.permission = 'granted';
+    FakeNotification.requestPermission = async () => 'granted';
+    globalThis.Notification = FakeNotification;
+    globalThis.setTimeout = fn => {
+      fn();
+      return 1;
+    };
+
+    try {
+      const nowMs = Date.now();
+      const stop = {
+        stationCode: 'NDLS',
+        stationName: 'New Delhi',
+        expectedArrival: new Date(nowMs + 30 * 60_000).toISOString(),
+      };
+
+      await armTrainAlarm({
+        train: '12919-A',
+        stop,
+        route: [{ stationCode: 'GWL', scheduledDeparture: '08:00' }, stop],
+        stopIndex: 1,
+        journeyDate: new Date(nowMs).toISOString().slice(0, 10),
+        minutesBefore: 15,
+        targetTab: 'spot',
+        nowMs,
+      });
+      await armTrainAlarm({
+        train: '12919-A',
+        stop,
+        route: [{ stationCode: 'GWL', scheduledDeparture: '08:00' }, stop],
+        stopIndex: 1,
+        journeyDate: new Date(nowMs).toISOString().slice(0, 10),
+        minutesBefore: 15,
+        targetTab: 'explore',
+        nowMs,
+      });
+      await cancelTrainAlarm({ train: '12919-A', stopCode: 'NDLS' });
+    } finally {
+      globalThis.Notification = originalNotification;
+      globalThis.setTimeout = originalSetTimeout;
+    }
+
+    assert.equal(captured[0].options.data.kind, 'station-alarm');
+    assert.equal(captured[0].options.data.targetTab, 'spot');
+    assert.equal(captured[0].options.data.train, '12919-A');
+    assert.equal(captured[1].options.data.targetTab, 'explore');
+  });
+
+  it('prevents listener leaks when initializeTrainAlarms disposes before native listener resolves', async () => {
+    const { initializeTrainAlarms } = await import('../ui/services/trainAlarm.js');
+    let resolveListener;
+    let unsubCalled = 0;
+
+    const cleanup = initializeTrainAlarms({
+      isNativePlatform: () => true,
+      listenForLocalNotificationsImpl: () =>
+        new Promise(resolve => {
+          resolveListener = resolve;
+        }),
+    });
+
+    // Dispose before the async listener registration settles.
+    cleanup();
+    resolveListener(() => {
+      unsubCalled += 1;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    assert.equal(unsubCalled, 1);
+  });
 });

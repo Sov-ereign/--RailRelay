@@ -48,34 +48,280 @@ const ANDROID_NOTIFICATION_CHANNELS = [
 
 const MAX_TIMEOUT_MS = 2147483647;
 const browserNotificationTimers = new Map();
+let activePushHandles = [];
+let pushSetupSeq = 0;
+let activeLocalHandles = [];
+let localSetupSeq = 0;
+
+function cleanupHandles(handles) {
+  for (const h of handles) {
+    try {
+      h.remove();
+    } catch {}
+  }
+}
+
+function cleanupPushListeners() {
+  cleanupHandles(activePushHandles);
+  activePushHandles = [];
+}
+
+function cleanupLocalListeners() {
+  cleanupHandles(activeLocalHandles);
+  activeLocalHandles = [];
+}
 
 export const isNative = () => Capacitor.isNativePlatform();
+export const getNativePlatform = () => Capacitor.getPlatform();
+
+export function resolveRiskNotificationChannel(level, kind = '') {
+  if (level === 'MISSED' || level === 'HIGH RISK' || kind === 'delay-surge') {
+    return NOTIFICATION_CHANNELS.RISK_CRITICAL;
+  }
+  return NOTIFICATION_CHANNELS.RISK_UPDATES;
+}
+
+export function resolveNotificationNavigation(extra = {}) {
+  const safeExtra = extra && typeof extra === 'object' ? extra : {};
+  const kind = String(safeExtra.kind || '').trim();
+  const targetTab = String(safeExtra.targetTab || '').trim();
+  const rawTrain = String(safeExtra.train || '').trim();
+  const train = /^[0-9A-Za-z\s_/-]{1,20}$/.test(rawTrain) ? rawTrain : '';
+
+  if (targetTab === 'spot') {
+    return {
+      tab: 'spot',
+      openNotifications: false,
+      train,
+      journeyId: '',
+    };
+  }
+
+  if (kind === 'station-alarm' || targetTab === 'explore') {
+    return {
+      tab: 'explore',
+      openNotifications: false,
+      train,
+      journeyId: '',
+    };
+  }
+
+  const rawJourneyId = String(safeExtra.journeyId || '').trim();
+  return {
+    tab: 'journey',
+    openNotifications: true,
+    train: '',
+    journeyId: rawJourneyId.length <= 128 ? rawJourneyId : '',
+  };
+}
 
 /**
  * Create Android notification channels idempotently so push and local alerts route properly.
  */
-export async function ensureNotificationChannels() {
-  if (!isNative() || Capacitor.getPlatform() !== 'android') return;
+export async function ensureNotificationChannels(deps = {}) {
+  const nativePlatform = typeof deps.isNativePlatform === 'function' ? deps.isNativePlatform() : isNative();
+  const platform = typeof deps.getPlatform === 'function' ? deps.getPlatform() : Capacitor.getPlatform();
+  const pushNotifications = deps.pushNotifications || PushNotifications;
+  const localNotifications = deps.localNotifications || LocalNotifications;
+  if (!nativePlatform || platform !== 'android') return;
   try {
-    await LocalNotifications.deleteChannel({ id: 'railrelay_station_alarms' });
+    await localNotifications.deleteChannel({ id: 'railrelay_station_alarms' });
   } catch {}
   for (const channel of ANDROID_NOTIFICATION_CHANNELS) {
     try {
-      await PushNotifications.createChannel(channel);
+      await pushNotifications.createChannel(channel);
     } catch {}
     if (channel.id === NOTIFICATION_CHANNELS.STATION_ALARMS) {
       try {
-        await LocalNotifications.createChannel(channel);
+        await localNotifications.createChannel(channel);
       } catch {}
     }
   }
 }
 
-export async function initializeNativeShell() { if (!isNative()) return; try { await StatusBar.setStyle({ style: Style.Dark }); await StatusBar.setBackgroundColor({ color: '#1b286b' }); await Keyboard.setResizeMode({ mode: KeyboardResize.Native }); await ensureNotificationChannels(); } catch {} }
-export async function listenForNativeResume(callback) { if (!isNative()) return () => {}; try { const subscription = await App.addListener('appStateChange', ({ isActive }) => { if (isActive) callback(); }); return () => subscription.remove(); } catch { return () => {}; } }
-export async function shareContent({ title, text, url }) { if (isNative()) return Share.share({ title, text, url }); if (navigator.share) return navigator.share({ title, text, url }); if (navigator.clipboard) { await navigator.clipboard.writeText(url || text); return; } throw new Error('Sharing is unavailable on this device.'); }
-export async function getNotificationPermission() { if (isNative()) { try { const p = await LocalNotifications.checkPermissions(); return p.display; } catch { return 'prompt'; } } if (!('Notification' in window)) return 'unsupported'; return Notification.permission; }
-export async function requestNotificationAccess() { if (isNative()) { let p = await LocalNotifications.checkPermissions(); if (p.display !== 'granted') p = await LocalNotifications.requestPermissions(); return p.display === 'granted'; } if (!('Notification' in window)) return false; let p = Notification.permission; if (p === 'default') p = await Notification.requestPermission(); return p === 'granted'; }
+export async function initializeNativeShell() {
+  if (!isNative()) return;
+  try {
+    await StatusBar.setStyle({ style: Style.Dark });
+    await StatusBar.setBackgroundColor({ color: '#101412' });
+    await Keyboard.setResizeMode({ mode: KeyboardResize.Native });
+    await ensureNotificationChannels();
+  } catch {}
+}
+
+export async function listenForNativeResume(callback) {
+  if (!isNative()) return () => {};
+  try {
+    const subscription = await App.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) callback();
+    });
+    return () => subscription.remove();
+  } catch {
+    return () => {};
+  }
+}
+
+export async function shareContent({ title, text, url }) {
+  if (isNative()) return Share.share({ title, text, url });
+  if (navigator.share) return navigator.share({ title, text, url });
+  if (navigator.clipboard) {
+    await navigator.clipboard.writeText(url || text);
+    return;
+  }
+  throw new Error('Sharing is unavailable on this device.');
+}
+
+export async function getNotificationPermission(deps = {}) {
+  const nativePlatform = typeof deps.isNativePlatform === 'function' ? deps.isNativePlatform() : isNative();
+  const localNotifications = deps.localNotifications || LocalNotifications;
+  if (nativePlatform) {
+    try {
+      const p = await localNotifications.checkPermissions();
+      return p.display;
+    } catch {
+      return 'prompt';
+    }
+  }
+  const win = deps.win ?? globalThis;
+  if (!win || !('Notification' in win)) return 'unsupported';
+  return win.Notification.permission;
+}
+
+export async function requestNotificationAccess(deps = {}) {
+  const nativePlatform = typeof deps.isNativePlatform === 'function' ? deps.isNativePlatform() : isNative();
+  const localNotifications = deps.localNotifications || LocalNotifications;
+  if (nativePlatform) {
+    let p = await localNotifications.checkPermissions();
+    if (p.display !== 'granted') p = await localNotifications.requestPermissions();
+    return p.display === 'granted';
+  }
+  const win = deps.win ?? globalThis;
+  if (!win || !('Notification' in win)) return false;
+  let p = win.Notification.permission;
+  if (p === 'default') p = await win.Notification.requestPermission();
+  return p === 'granted';
+}
+
+/**
+ * Request push permissions (when promptable), attach FCM listeners, and register with Capacitor PushNotifications.
+ * Safe no-op on non-native web browsers.
+ */
+export async function registerNativePush({
+  requestPermission = false,
+  onToken,
+  onError,
+  onPushReceived,
+  onPushAction,
+} = {}) {
+  if (!isNative()) {
+    return { supported: false, granted: false, cleanup: () => {} };
+  }
+
+  const seq = ++pushSetupSeq;
+  cleanupPushListeners();
+
+  try {
+    let perm = await PushNotifications.checkPermissions();
+    if (perm.receive !== 'granted' && requestPermission) {
+      perm = await PushNotifications.requestPermissions();
+    }
+    if (seq !== pushSetupSeq || perm.receive !== 'granted') {
+      return { supported: true, granted: false, cleanup: () => {} };
+    }
+
+    const handles = [];
+    if (onToken) {
+      handles.push(await PushNotifications.addListener('registration', token => onToken(token?.value || '')));
+    }
+    if (onError) {
+      handles.push(await PushNotifications.addListener('registrationError', err => onError(err)));
+    }
+    if (onPushReceived) {
+      handles.push(await PushNotifications.addListener('pushNotificationReceived', notif => onPushReceived(notif)));
+    }
+    if (onPushAction) {
+      handles.push(await PushNotifications.addListener('pushNotificationActionPerformed', action => onPushAction(action)));
+    }
+
+    if (seq !== pushSetupSeq) {
+      cleanupHandles(handles);
+      return { supported: true, granted: false, cleanup: () => {} };
+    }
+
+    activePushHandles = handles;
+    await PushNotifications.register();
+
+    return {
+      supported: true,
+      granted: true,
+      cleanup: () => {
+        if (seq === pushSetupSeq) {
+          cleanupPushListeners();
+        } else {
+          cleanupHandles(handles);
+        }
+      },
+    };
+  } catch (err) {
+    onError?.(err);
+    return { supported: true, granted: false, cleanup: () => {} };
+  }
+}
+
+/**
+ * Attach a duplicate-safe listener for Capacitor LocalNotifications taps.
+ */
+export async function registerLocalNotificationActionHandler({ onAction } = {}, deps = {}) {
+  const nativePlatform = typeof deps.isNativePlatform === 'function' ? deps.isNativePlatform() : isNative();
+  const localNotifications = deps.localNotifications || LocalNotifications;
+  if (!nativePlatform || typeof onAction !== 'function') {
+    return { supported: false, cleanup: () => {} };
+  }
+
+  const seq = ++localSetupSeq;
+  cleanupLocalListeners();
+
+  try {
+    const handle = await localNotifications.addListener('localNotificationActionPerformed', event => {
+      onAction({
+        actionId: event?.actionId || 'tap',
+        notification: event?.notification || null,
+        extra: event?.notification?.extra || {},
+      });
+    });
+
+    if (seq !== localSetupSeq) {
+      cleanupHandles([handle]);
+      return { supported: true, cleanup: () => {} };
+    }
+
+    activeLocalHandles = [handle];
+    return {
+      supported: true,
+      cleanup: () => {
+        if (seq === localSetupSeq) {
+          cleanupLocalListeners();
+        } else {
+          cleanupHandles([handle]);
+        }
+      },
+    };
+  } catch {
+    return { supported: true, cleanup: () => {} };
+  }
+}
+
+export async function refreshNativePushToken() {
+  if (!isNative()) return false;
+  try {
+    const perm = await PushNotifications.checkPermissions();
+    if (perm.receive !== 'granted') return false;
+    await PushNotifications.register();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function clearBrowserNotificationTimer(numericId) {
   const cancel = browserNotificationTimers.get(numericId);
@@ -110,77 +356,94 @@ function scheduleLongTimeout(callback, delayMs) {
   };
 }
 
-export async function scheduleDeviceNotification({
-  id,
-  title,
-  body,
-  at,
-  channelId,
-  sound,
-  allowWhileIdle = false,
-  requireSystemPermission = true,
-  onTrigger,
-  extra,
-}) {
+export async function scheduleDeviceNotification(
+  {
+    id,
+    title,
+    body,
+    at,
+    channelId = NOTIFICATION_CHANNELS.RISK_UPDATES,
+    sound = undefined,
+    allowWhileIdle = true,
+    requireSystemPermission = true,
+    onTrigger = undefined,
+    extra = undefined,
+  },
+  deps = {}
+) {
+  const nativePlatform = typeof deps.isNativePlatform === 'function' ? deps.isNativePlatform() : isNative();
+  const localNotifications = deps.localNotifications || LocalNotifications;
+  const nowFn = typeof deps.now === 'function' ? deps.now : () => Date.now();
   const numericId = id !== undefined && id !== null && id !== '' && Number.isFinite(Number(id))
     ? Number(id)
-    : (Date.now() % 2147483647) + 1;
+    : (nowFn() % 2147483647) + 1;
 
-  if (isNative()) {
-    await ensureNotificationChannels();
-    const allowed = await requestNotificationAccess();
+  const targetMs = at === undefined || at === null ? nowFn() : new Date(at).getTime();
+  if (!Number.isFinite(targetMs)) {
+    throw new Error('A valid notification timestamp is required.');
+  }
+  const delay = targetMs - nowFn();
+
+  if (nativePlatform) {
+    await ensureNotificationChannels(deps);
+    const allowed = typeof deps.requestAccess === 'function'
+      ? await deps.requestAccess()
+      : await requestNotificationAccess({ isNativePlatform: () => true, localNotifications });
     if (!allowed) throw new Error('Notification permission was not granted.');
-    return LocalNotifications.schedule({
-      notifications: [
-        {
-          id: numericId,
-          title,
-          body,
-          ...(channelId ? { channelId } : {}),
-          ...(sound ? { sound } : {}),
-          ...(extra ? { extra } : {}),
-          schedule: {
-            at: new Date(at),
-            ...(allowWhileIdle ? { allowWhileIdle: true } : {}),
-          },
-        },
-      ],
-    });
+
+    const payload = {
+      id: numericId,
+      title,
+      body,
+      channelId: channelId || NOTIFICATION_CHANNELS.RISK_UPDATES,
+      autoCancel: true,
+      ...(sound ? { sound } : {}),
+      ...(extra !== undefined ? { extra } : {}),
+    };
+
+    // Only attach a scheduled trigger when target time is in the future; past/immediate timestamps post immediately.
+    if (delay > 0) {
+      payload.schedule = {
+        at: new Date(targetMs),
+        isExactNotification: false,
+        ...(allowWhileIdle ? { allowWhileIdle: true } : {}),
+      };
+    }
+
+    return localNotifications.schedule({ notifications: [payload] });
   }
 
+  const win = deps.win ?? globalThis;
+  const NotificationCtor = deps.notificationCtor ?? win?.Notification;
   let hasSystemPermission = false;
-  if (typeof Notification !== 'undefined') {
-    let p = Notification.permission;
+  if (NotificationCtor) {
+    let p = NotificationCtor.permission;
     if (p === 'default') {
       try {
-        p = await Notification.requestPermission();
+        p = await NotificationCtor.requestPermission();
       } catch {}
     }
     hasSystemPermission = p === 'granted';
   }
 
   if (requireSystemPermission) {
-    if (typeof Notification === 'undefined') {
-      throw new Error('Notifications are not supported in this browser.');
-    }
-    if (!hasSystemPermission) {
-      throw new Error('Notification permission was not granted.');
-    }
+    if (!NotificationCtor) throw new Error('Notifications are not supported in this browser.');
+    if (!hasSystemPermission) throw new Error('Notification permission was not granted.');
   }
 
   clearBrowserNotificationTimer(numericId);
 
+  const notifOptions = extra !== undefined ? { body, data: extra } : { body };
   const fire = () => {
     clearBrowserNotificationTimer(numericId);
-    if (hasSystemPermission && typeof Notification !== 'undefined') {
+    if (hasSystemPermission && NotificationCtor) {
       try {
-        new Notification(title, { body });
+        new NotificationCtor(title, notifOptions);
       } catch {}
     }
     onTrigger?.();
   };
 
-  const delay = new Date(at).getTime() - Date.now();
   if (delay <= 0) {
     fire();
     return { inAppOnly: !hasSystemPermission };
@@ -191,23 +454,27 @@ export async function scheduleDeviceNotification({
   return { inAppOnly: !hasSystemPermission };
 }
 
-export async function cancelDeviceNotification(id) {
+export async function cancelDeviceNotification(id, deps = {}) {
   if (id === undefined || id === null || id === '' || !Number.isFinite(Number(id))) {
     throw new Error('A valid notification ID is required to cancel.');
   }
   const numericId = Number(id);
+  const nativePlatform = typeof deps.isNativePlatform === 'function' ? deps.isNativePlatform() : isNative();
+  const localNotifications = deps.localNotifications || LocalNotifications;
   clearBrowserNotificationTimer(numericId);
 
-  if (isNative()) {
-    return LocalNotifications.cancel({ notifications: [{ id: numericId }] });
+  if (nativePlatform) {
+    return localNotifications.cancel({ notifications: [{ id: numericId }] });
   }
 }
 
-export async function listenForLocalNotifications(onReceived) {
-  if (!isNative()) return () => {};
+export async function listenForLocalNotifications(onReceived, deps = {}) {
+  const nativePlatform = typeof deps.isNativePlatform === 'function' ? deps.isNativePlatform() : isNative();
+  const localNotifications = deps.localNotifications || LocalNotifications;
+  if (!nativePlatform || typeof onReceived !== 'function') return () => {};
   try {
-    const handle = await LocalNotifications.addListener('localNotificationReceived', notification => {
-      onReceived?.(notification);
+    const handle = await localNotifications.addListener('localNotificationReceived', notification => {
+      onReceived(notification);
     });
     return () => {
       try { handle.remove(); } catch {}
@@ -215,49 +482,4 @@ export async function listenForLocalNotifications(onReceived) {
   } catch {
     return () => {};
   }
-}
-
-/**
- * Register the native device with FCM/APNs and listen for device tokens and foreground pushes.
- * Returns a cleanup function to detach listeners.
- */
-export async function registerPushNotifications({ onToken, onNotification, onError } = {}) {
-  if (!isNative()) return () => {};
-  const handles = [];
-  try {
-    let perms = await PushNotifications.checkPermissions();
-    if (perms.receive === 'prompt') {
-      perms = await PushNotifications.requestPermissions();
-    }
-    if (perms.receive !== 'granted') {
-      return () => {};
-    }
-    handles.push(
-      await PushNotifications.addListener('registration', token => {
-        if (token?.value) onToken?.(token.value, Capacitor.getPlatform());
-      })
-    );
-    handles.push(
-      await PushNotifications.addListener('registrationError', err => {
-        onError?.(err?.error || 'Push registration failed.');
-      })
-    );
-    handles.push(
-      await PushNotifications.addListener('pushNotificationReceived', notification => {
-        onNotification?.({
-          title: notification?.title || 'RailRelay Alert',
-          body: notification?.body || '',
-          data: notification?.data || {},
-        });
-      })
-    );
-    await PushNotifications.register();
-  } catch (err) {
-    onError?.(err?.message || 'Push registration unavailable.');
-  }
-  return () => {
-    for (const h of handles) {
-      try { h.remove(); } catch {}
-    }
-  };
 }

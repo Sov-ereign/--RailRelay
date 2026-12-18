@@ -202,93 +202,91 @@ describe('station candidate normalization and nearby detection', () => {
     assert.ok(stations[0].distanceKm < stations[1].distanceKm);
   });
 
-  it('uses existing /api/stations endpoint first when RailRadar returns nearby matches', async () => {
-    const fetchImpl = async () => ({
-      ok: true,
-      json: async () => ({
-        features: [
-          {
-            properties: {
-              name: 'Connaught Place',
-              city: 'New Delhi',
-              state: 'Delhi',
-            },
-          },
-        ],
-      }),
-    });
-
+  it('queries /api/stations/nearby first and enriches uncoded stations via /api/stations', async () => {
     const apiCalls = [];
-    const apiFetchImpl = async url => {
-      apiCalls.push(url);
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          data: [
-            { code: 'DLI', name: 'Old Delhi', city: 'Delhi', lat: 28.6619, lng: 77.2279 },
-            { code: 'NDLS', name: 'New Delhi', city: 'New Delhi', lat: 28.64177, lng: 77.22027 },
-          ],
-        }),
-      };
+    const apiFetchImpl = async (url, options) => {
+      apiCalls.push({ url, hasSignal: Boolean(options?.signal) });
+      if (url.startsWith('/api/stations/nearby?')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            available: true,
+            source: 'openstreetmap',
+            locationLabel: 'New Delhi',
+            radiusKm: 25,
+            stations: [
+              { code: '', name: 'Old Delhi', city: 'Delhi', lat: 28.6619, lng: 77.2279, distanceKm: 3.3, source: 'openstreetmap' },
+              { code: '', name: 'New Delhi', city: 'New Delhi', lat: 28.64177, lng: 77.22027, distanceKm: 1.0, source: 'openstreetmap' },
+            ],
+            notice: null,
+          }),
+        };
+      }
+      if (url.startsWith('/api/stations?q=')) {
+        const q = decodeURIComponent(new URL(`http://localhost${url}`).searchParams.get('q') || '');
+        if (q === 'New Delhi') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              data: [{ code: 'NDLS', name: 'New Delhi', city: 'New Delhi', lat: 28.64177, lng: 77.22027 }],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: [{ code: 'DLI', name: 'Old Delhi', city: 'Delhi', lat: 28.6619, lng: 77.2279 }],
+          }),
+        };
+      }
+      throw new Error(`Unexpected API URL: ${url}`);
     };
 
     const result = await findNearbyStations({
       latitude: 28.6328,
       longitude: 77.2197,
-      fetchImpl,
+      radiusKm: 50, // should be clamped to 25 km
       apiFetchImpl,
     });
 
     assert.equal(result.source, 'railradar');
-    assert.equal(result.locationLabel, 'Connaught Place, New Delhi, Delhi');
+    assert.equal(result.locationLabel, 'New Delhi');
+    assert.equal(result.radiusKm, 25);
     assert.equal(result.stations.length, 2);
     assert.equal(result.stations[0].code, 'NDLS');
-    assert.ok(apiCalls.some(u => u.startsWith('/api/stations?q=')));
+    assert.equal(result.stations[1].code, 'DLI');
+    assert.ok(apiCalls[0].url.startsWith('/api/stations/nearby?'));
+    assert.ok(apiCalls[0].url.includes('radiusKm=25'));
+    assert.equal(apiCalls[0].hasSignal, true);
+    assert.ok(apiCalls.some(c => c.url.startsWith('/api/stations?q=')));
   });
 
-  it('combines backend city matches with closer spatial OSM stations, deduplicates, and sorts nearest-first', async () => {
-    // User is in South Delhi near Okhla / Hazrat Nizamuddin, ~8 km from NDLS
+  it('deduplicates backend /api/stations/nearby stations with enriched RailRadar matches and sorts nearest-first', async () => {
     const userLat = 28.562;
     const userLon = 77.275;
 
-    const fetchImpl = async url => {
-      if (String(url).includes('photon.komoot.io/reverse')) {
-        return {
-          ok: true,
-          json: async () => ({
-            features: [{ properties: { locality: 'Okhla', city: 'New Delhi', state: 'Delhi' } }],
-          }),
-        };
-      }
-      if (String(url).includes('overpass-api.de')) {
-        return {
-          ok: true,
-          json: async () => ({
-            elements: [
-              {
-                lat: 28.5612,
-                lon: 77.2768,
-                tags: { name: 'Okhla Railway Station', railway: 'station' },
-              },
-              {
-                lat: 28.5887,
-                lon: 77.2512,
-                tags: { name: 'Hazrat Nizamuddin', ref: 'NZM', railway: 'station' },
-              },
-              {
-                lat: 28.6417,
-                lon: 77.2202,
-                tags: { name: 'New Delhi Railway Station', railway: 'station' },
-              },
-            ],
-          }),
-        };
-      }
-      throw new Error(`Unexpected URL: ${url}`);
-    };
-
     const apiFetchImpl = async url => {
+      if (url.startsWith('/api/stations/nearby?')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            available: true,
+            source: 'openstreetmap',
+            locationLabel: 'New Delhi',
+            radiusKm: 25,
+            stations: [
+              { code: '', name: 'Okhla Railway Station', lat: 28.5612, lng: 77.2768, source: 'openstreetmap' },
+              { code: 'NZM', name: 'Hazrat Nizamuddin', lat: 28.5887, lng: 77.2512, source: 'openstreetmap' },
+              { code: '', name: 'New Delhi Railway Station', lat: 28.6417, lng: 77.2202, source: 'openstreetmap' },
+            ],
+            notice: null,
+          }),
+        };
+      }
       if (url.includes('New%20Delhi')) {
         return {
           ok: true,
@@ -313,7 +311,6 @@ describe('station candidate normalization and nearby detection', () => {
     const result = await findNearbyStations({
       latitude: userLat,
       longitude: userLon,
-      fetchImpl,
       apiFetchImpl,
     });
 
@@ -342,149 +339,130 @@ describe('station candidate normalization and nearby detection', () => {
     assert.ok(merged[0].distanceKm >= 0 && merged[0].distanceKm < 1);
   });
 
-  it('falls back to OpenStreetMap Overpass when backend /api/stations is unconfigured (503)', async () => {
-    const fetchImpl = async url => {
-      if (String(url).includes('photon.komoot.io/reverse')) {
+  it('keeps /api/stations/nearby OpenStreetMap stations when /api/stations enrichment is unconfigured (503)', async () => {
+    const apiFetchImpl = async url => {
+      if (url.startsWith('/api/stations/nearby?')) {
         return {
           ok: true,
+          status: 200,
           json: async () => ({
-            features: [{ properties: { city: 'Indore', state: 'Madhya Pradesh' } }],
-          }),
-        };
-      }
-      if (String(url).includes('overpass-api.de')) {
-        return {
-          ok: true,
-          json: async () => ({
-            elements: [
-              {
-                lat: 22.7173,
-                lon: 75.8679,
-                tags: { name: 'Indore Junction', ref: 'INDB', railway: 'station' },
-              },
-              {
-                lat: 22.7521,
-                lon: 75.8937,
-                tags: { name: 'Laxmibai Nagar', ref: 'LMNR', railway: 'station' },
-              },
+            available: true,
+            source: 'openstreetmap',
+            locationLabel: 'Indore',
+            radiusKm: 25,
+            stations: [
+              { code: 'LMNR', name: 'Laxmibai Nagar', lat: 22.7521, lng: 75.8937, source: 'openstreetmap' },
+              { code: 'INDB', name: 'Indore Junction', lat: 22.7173, lng: 75.8679, source: 'openstreetmap' },
             ],
+            notice: null,
           }),
         };
       }
-      throw new Error(`Unexpected URL: ${url}`);
+      return { ok: false, status: 503, json: async () => ({}) };
     };
-
-    const apiFetchImpl = async () => ({ ok: false, status: 503, json: async () => ({}) });
 
     const result = await findNearbyStations({
       latitude: 22.72,
       longitude: 75.87,
-      fetchImpl,
       apiFetchImpl,
     });
 
     assert.equal(result.source, 'openstreetmap');
+    assert.equal(result.locationLabel, 'Indore');
     assert.equal(result.stations.length, 2);
     assert.equal(result.stations[0].code, 'INDB');
     assert.equal(result.stations[0].name, 'Indore Junction');
     assert.ok(result.stations[0].distanceKm < result.stations[1].distanceKm);
   });
 
-  it('falls back to Photon railway search if Overpass is unavailable and returns empty cleanly if all fail', async () => {
-    const photonFetch = async url => {
-      if (String(url).includes('photon.komoot.io/reverse')) {
-        return { ok: false };
-      }
-      if (String(url).includes('overpass-api.de')) {
-        return { ok: false, status: 502 };
-      }
-      if (String(url).includes('photon.komoot.io/api/')) {
-        return {
-          ok: true,
-          json: async () => ({
-            features: [
-              {
-                properties: { name: 'Gwalior Junction', city: 'Gwalior' },
-                geometry: { coordinates: [78.1828, 26.2183] },
-              },
-              {
-                properties: { name: 'City Metro Station', city: 'Gwalior' },
-                geometry: { coordinates: [78.18, 26.22] },
-              },
-            ],
-          }),
-        };
-      }
-      throw new Error(`Unexpected URL: ${url}`);
-    };
-
-    const apiFetchImpl = async () => ({ ok: false, status: 503, json: async () => ({}) });
-
-    const result = await findNearbyStations({
-      latitude: 26.2183,
-      longitude: 78.1828,
-      fetchImpl: photonFetch,
-      apiFetchImpl,
-    });
-
-    assert.equal(result.source, 'openstreetmap');
-    assert.equal(result.stations.length, 1);
-    assert.equal(result.stations[0].name, 'Gwalior Junction');
-
+  it('returns empty results with notice cleanly when /api/stations/nearby finds none and throws LOOKUP_FAILED on errors', async () => {
     const emptyResult = await findNearbyStations({
       latitude: 26.2183,
       longitude: 78.1828,
-      fetchImpl: async () => ({ ok: false, status: 502 }),
-      apiFetchImpl,
-    });
-    assert.equal(emptyResult.source, 'unavailable');
-    assert.deepEqual(emptyResult.stations, []);
-    assert.ok(emptyResult.notice);
-  });
-
-  it('handles Overpass relations, excludes disused/numeric refs, and sorts >25 stations by proximity', async () => {
-    const distantNodes = Array.from({ length: 30 }, (_, idx) => ({
-      type: 'node',
-      lat: 28.75 + idx * 0.002,
-      lon: 77.22,
-      tags: { name: `Far Station ${idx + 1}`, ref: String(idx + 1), railway: 'station' },
-    }));
-    const nearestRelation = {
-      type: 'relation',
-      center: { lat: 28.6418, lon: 77.2203 },
-      tags: { name: 'New Delhi', ref: 'NDLS', railway: 'station' },
-    };
-    const disusedStation = {
-      type: 'node',
-      lat: 28.6415,
-      lon: 77.2201,
-      tags: { name: 'Old Disused Halt', railway: 'halt', disused: 'yes' },
-    };
-
-    const fetchImpl = async url => {
-      if (String(url).includes('photon.komoot.io/reverse')) {
-        return { ok: false };
-      }
-      if (String(url).includes('overpass-api.de')) {
+      apiFetchImpl: async url => {
+        assert.ok(url.startsWith('/api/stations/nearby?'));
         return {
           ok: true,
-          json: async () => ({ elements: [...distantNodes, disusedStation, nearestRelation] }),
+          status: 200,
+          json: async () => ({
+            available: false,
+            source: 'openstreetmap',
+            locationLabel: '',
+            radiusKm: 25,
+            stations: [],
+            notice: 'No railway stations were found within 25 km of your location.',
+          }),
         };
-      }
-      throw new Error(`Unexpected URL: ${url}`);
+      },
+    });
+    assert.equal(emptyResult.source, 'openstreetmap');
+    assert.deepEqual(emptyResult.stations, []);
+    assert.match(emptyResult.notice, /No railway stations/);
+
+    await assert.rejects(
+      () =>
+        findNearbyStations({
+          latitude: 26.2183,
+          longitude: 78.1828,
+          apiFetchImpl: async () => ({
+            ok: false,
+            status: 503,
+            json: async () => ({ error: 'Nearby railway station lookup failed (503).' }),
+          }),
+        }),
+      err => err instanceof LocationServiceError && err.code === 'LOOKUP_FAILED' && /503/.test(err.message)
+    );
+  });
+
+  it('excludes numeric refs and out-of-range stations, enforces limit, and sorts >25 stations by proximity', async () => {
+    const distantStations = Array.from({ length: 30 }, (_, idx) => ({
+      code: String(idx + 1),
+      name: `Far Station ${idx + 1}`,
+      lat: 28.75 + idx * 0.002,
+      lng: 77.22,
+      source: 'openstreetmap',
+    }));
+    const nearestStation = {
+      code: 'NDLS',
+      name: 'New Delhi',
+      lat: 28.6418,
+      lng: 77.2203,
+      source: 'openstreetmap',
+    };
+    const outOfRangeStation = {
+      code: 'FAR',
+      name: 'Way Too Far',
+      lat: 29.2,
+      lng: 77.22,
+      source: 'openstreetmap',
     };
 
     const result = await findNearbyStations({
       latitude: 28.6417,
       longitude: 77.2202,
+      radiusKm: 25,
       limit: 5,
-      fetchImpl,
-      apiFetchImpl: async () => ({ ok: false, status: 503, json: async () => ({}) }),
+      apiFetchImpl: async url => {
+        if (url.startsWith('/api/stations/nearby?')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              available: true,
+              source: 'openstreetmap',
+              locationLabel: 'New Delhi',
+              stations: [...distantStations, outOfRangeStation, nearestStation],
+            }),
+          };
+        }
+        return { ok: false, status: 503, json: async () => ({}) };
+      },
     });
 
+    assert.equal(result.stations.length, 5);
     assert.equal(result.stations[0].code, 'NDLS');
     assert.equal(result.stations[0].name, 'New Delhi');
-    assert.ok(!result.stations.some(s => s.name === 'Old Disused Halt'));
+    assert.ok(!result.stations.some(s => s.code === 'FAR'));
     assert.ok(result.stations.every(s => !/^\d+$/.test(s.code)));
   });
 
@@ -559,38 +537,36 @@ describe('station candidate normalization and nearby detection', () => {
 
   it('stops backend enrichment on 429/502 and passes timeout signals to /api/stations', async () => {
     const apiCalls = [];
-    const fetchImpl = async url => {
-      if (String(url).includes('photon.komoot.io/reverse')) {
-        return { ok: false };
-      }
-      if (String(url).includes('overpass-api.de')) {
+    const apiFetchImpl = async (url, options) => {
+      apiCalls.push({ url, hasSignal: Boolean(options?.signal) });
+      if (url.startsWith('/api/stations/nearby?')) {
         return {
           ok: true,
+          status: 200,
           json: async () => ({
-            elements: [
-              { type: 'node', lat: 28.641, lon: 77.221, tags: { name: 'Station One', railway: 'station' } },
-              { type: 'node', lat: 28.645, lon: 77.225, tags: { name: 'Station Two', railway: 'station' } },
-              { type: 'node', lat: 28.649, lon: 77.229, tags: { name: 'Station Three', railway: 'station' } },
+            available: true,
+            source: 'openstreetmap',
+            locationLabel: 'New Delhi',
+            stations: [
+              { code: '', name: 'Station One', lat: 28.641, lng: 77.221, source: 'openstreetmap' },
+              { code: '', name: 'Station Two', lat: 28.645, lng: 77.225, source: 'openstreetmap' },
+              { code: '', name: 'Station Three', lat: 28.649, lng: 77.229, source: 'openstreetmap' },
             ],
           }),
         };
       }
-      throw new Error(`Unexpected URL: ${url}`);
-    };
-
-    const apiFetchImpl = async (url, options) => {
-      apiCalls.push({ url, hasSignal: Boolean(options?.signal) });
       return { ok: false, status: 429, json: async () => ({ error: 'Rate limited' }) };
     };
 
     const result = await findNearbyStations({
       latitude: 28.64,
       longitude: 77.22,
-      fetchImpl,
       apiFetchImpl,
     });
 
-    assert.equal(apiCalls.length, 1);
+    const enrichmentCalls = apiCalls.filter(c => c.url.startsWith('/api/stations?q='));
+    assert.equal(enrichmentCalls.length, 1);
+    assert.equal(enrichmentCalls[0].hasSignal, true);
     assert.equal(apiCalls[0].hasSignal, true);
     assert.equal(result.stations.length, 3);
     assert.equal(result.source, 'openstreetmap');
@@ -647,7 +623,7 @@ describe('station candidate normalization and nearby detection', () => {
         findNearbyStations({
           latitude: 95,
           longitude: 77.2,
-          fetchImpl: async () => {
+          apiFetchImpl: async () => {
             networkCalled = true;
             return { ok: true, json: async () => ({}) };
           },
@@ -658,19 +634,12 @@ describe('station candidate normalization and nearby detection', () => {
   });
 
   it('enriches multiple uncoded stations concurrently within budget and preserves nearest-first order', async () => {
-    const elements = [
-      { type: 'node', lat: 28.641, lon: 77.221, tags: { name: 'Alpha Station', railway: 'station' } },
-      { type: 'node', lat: 28.645, lon: 77.225, tags: { name: 'Beta Station', railway: 'station' } },
-      { type: 'node', lat: 28.649, lon: 77.229, tags: { name: 'Gamma Station', railway: 'station' } },
-      { type: 'node', lat: 28.653, lon: 77.233, tags: { name: 'Delta Station', railway: 'station' } },
+    const stations = [
+      { code: '', name: 'Alpha Station', lat: 28.641, lng: 77.221, source: 'openstreetmap' },
+      { code: '', name: 'Beta Station', lat: 28.645, lng: 77.225, source: 'openstreetmap' },
+      { code: '', name: 'Gamma Station', lat: 28.649, lng: 77.229, source: 'openstreetmap' },
+      { code: '', name: 'Delta Station', lat: 28.653, lng: 77.233, source: 'openstreetmap' },
     ];
-    const fetchImpl = async url => {
-      if (String(url).includes('photon.komoot.io/reverse')) return { ok: false };
-      if (String(url).includes('overpass-api.de')) {
-        return { ok: true, json: async () => ({ elements }) };
-      }
-      throw new Error(`Unexpected URL: ${url}`);
-    };
 
     const codeByQuery = {
       'Alpha Station': { code: 'ALP', name: 'Alpha Station', lat: 28.641, lng: 77.221 },
@@ -679,6 +648,18 @@ describe('station candidate normalization and nearby detection', () => {
       'Delta Station': { code: 'DEL', name: 'Delta Station', lat: 28.653, lng: 77.233 },
     };
     const apiFetchImpl = async url => {
+      if (url.startsWith('/api/stations/nearby?')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            available: true,
+            source: 'openstreetmap',
+            locationLabel: 'New Delhi',
+            stations,
+          }),
+        };
+      }
       const q = decodeURIComponent(new URL(`http://localhost${url}`).searchParams.get('q') || '');
       const hit = codeByQuery[q];
       return { ok: true, status: 200, json: async () => ({ data: hit ? [hit] : [] }) };
@@ -687,7 +668,6 @@ describe('station candidate normalization and nearby detection', () => {
     const result = await findNearbyStations({
       latitude: 28.64,
       longitude: 77.22,
-      fetchImpl,
       apiFetchImpl,
     });
     assert.deepEqual(result.stations.map(s => s.code), ['ALP', 'BET', 'GAM', 'DEL']);

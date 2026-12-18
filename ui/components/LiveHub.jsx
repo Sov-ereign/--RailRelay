@@ -69,10 +69,10 @@ function getSharedTrainFromSearch(search) {
   const raw = new URLSearchParams(search).get('train');
   if (!raw) return '';
   const trimmed = raw.trim();
-  return /^[A-Za-z0-9]{1,10}$/.test(trimmed) ? trimmed : '';
+  return /^[0-9A-Za-z\s_/-]{1,20}$/.test(trimmed) ? trimmed : '';
 }
 
-export default function LiveHub({onSave,onOpenSpotTrain,initialSearch='',onInitialSearchUsed}){
+export default function LiveHub({onSave,onOpenSpotTrain,initialSearch='',onInitialSearchUsed,initialTrain='',onInitialTrainUsed}){
  const [mode,setMode]=useState('find'),[resultsMode,setResultsMode]=useState('find'),[from,setFrom]=useState(''),[to,setTo]=useState(''),[date,setDate]=useState(()=>getIstToday()),[onlyUpcoming,setOnlyUpcoming]=useState(true),[emptyUpcoming,setEmptyUpcoming]=useState(false),[trainNo,setTrainNo]=useState(''),[station,setStation]=useState(''),[options,setOptions]=useState([]),[results,setResults]=useState([]),[connections,setConnections]=useState([]),[bestHub,setBestHub]=useState(null),[searchNote,setSearchNote]=useState(''),[live,setLive]=useState(null),[schedule,setSchedule]=useState(null),[error,setErrorMessage]=useState(''),[feedbackVersion,setFeedbackVersion]=useState(0),[busy,setBusy]=useState(false),[selected,setSelected]=useState(''),[alarmStop,setAlarmStop]=useState(''),[alarmMinutes,setAlarmMinutes]=useState(DEFAULT_ALARM_LEAD),[alarmState,setAlarmState]=useState(()=>getTrainAlarmSnapshot()),[selectedNearbyKey,setSelectedNearbyKey]=useState(''),[plannerPicks,setPlannerPicks]=useState({from:null,to:null}),[plannerStations,setPlannerStations]=useState({from:'',to:''}),[unencodedStationInput,setUnencodedStationInput]=useState('');
  const hasSearchedRef=useRef(false);
  const setError=message=>{setErrorMessage(message);if(message)setFeedbackVersion(version=>version+1)};
@@ -81,6 +81,8 @@ export default function LiveHub({onSave,onOpenSpotTrain,initialSearch='',onIniti
  const liveDetailRef=useRef(null);
  const onInitialSearchUsedRef=useRef(onInitialSearchUsed);
  onInitialSearchUsedRef.current=onInitialSearchUsed;
+ const onInitialTrainUsedRef=useRef(onInitialTrainUsed);
+ onInitialTrainUsedRef.current=onInitialTrainUsed;
  useEffect(()=>{
   if(!error||!window.matchMedia('(min-width: 761px)').matches)return;
   window.scrollTo({top:0,behavior:'smooth'});
@@ -274,9 +276,10 @@ export default function LiveHub({onSave,onOpenSpotTrain,initialSearch='',onIniti
  const armedAlarm=getArmedAlarm(selected,alarmStop);
  const alarmArmed=Boolean(armedAlarm&&Number(armedAlarm.minutesBefore)===Number(alarmMinutes));
  const cancelAlarm=async()=>{if(!selected||!alarmStop){setError('No active station alarm to cancel.');return;}const stop=route.find(s=>stopCode(s)===alarmStop);try{await cancelTrainAlarm({train:selected,stopCode:alarmStop});setError(stop?`Alarm cancelled for ${stopName(stop)}.`:'Station alarm cancelled.');}catch(e){setError(e.message||'Could not cancel station alarm.');}};
- const alarm=async()=>{if(!alarmStop)return setError('Choose a destination or intermediate stop for the alarm.');const stopIndex=route.findIndex(s=>stopCode(s)===alarmStop);const stop=stopIndex>=0?route[stopIndex]:null;try{const scheduled=await armTrainAlarm({train:selected,trainName:live?.trainName||detail?.train?.name||'',stop,route,stopIndex,journeyDate:live?.startDate||date,minutesBefore:alarmMinutes});setError(`Alarm set for ${stopName(stop)} · rings at ${formatClockLabel(scheduled.triggerAtMs)} (${alarmMinutes}m before).`);}catch(e){setError(e.message)}};
+ const alarm=async()=>{if(!alarmStop)return setError('Choose a destination or intermediate stop for the alarm.');const stopIndex=route.findIndex(s=>stopCode(s)===alarmStop);const stop=stopIndex>=0?route[stopIndex]:null;try{const scheduled=await armTrainAlarm({train:selected,trainName:live?.trainName||detail?.train?.name||'',stop,route,stopIndex,journeyDate:live?.startDate||date,minutesBefore:alarmMinutes,targetTab:'explore'});setError(`Alarm set for ${stopName(stop)} · rings at ${formatClockLabel(scheduled.triggerAtMs)} (${alarmMinutes}m before).`);}catch(e){setError(e.message)}};
  const handleTestSound=async()=>{if(alarmState.previewPlaying){stopAlarmSound();return;}const res=await playAlarmSound({preview:true});if(!res?.started)setError('Audio playback was blocked by browser — tap once on the page and check device volume.');};
  useEffect(()=>subscribeTrainAlarms(setAlarmState),[]);
+ useEffect(()=>{const t=String(initialTrain||'').trim();if(!t)return;onInitialTrainUsedRef.current?.();track(t);},[initialTrain]);
  useEffect(()=>{const sharedTrain=getSharedTrainFromSearch(globalThis.location?.search||'');if(!sharedTrain||autoTrackedTrainRef.current===sharedTrain)return;autoTrackedTrainRef.current=sharedTrain;track(sharedTrain);},[]);
  useEffect(()=>{if(!selected||mode!=='track')return;const id=setInterval(async()=>{if(document.visibilityState!=='visible')return;try{const r=await apiFetch(`/api/trains/${encodeURIComponent(selected)}/live?authoritative=true`),j=await r.json();if(r.ok)setLive(j.data??j)}catch{}},LIVE_POLL_MS);return()=>clearInterval(id)},[selected,mode]);
  useEffect(()=>{if(!route.length)return;if(!alarmStop||!route.some(s=>stopCode(s)===alarmStop)){setAlarmStop(pickDefaultAlarmStop(route,{train:selected}));}},[route,alarmStop,selected]);

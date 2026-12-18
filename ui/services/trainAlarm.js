@@ -114,7 +114,7 @@ export function resolveAlarmEtaDate({ eta, stop, route = [], stopIndex = -1, jou
   const startDay = Number(route[0]?.day);
   const stopDay = Number(stop?.day);
   if (stop?.day != null && Number.isFinite(stopDay)) {
-    dayOffset = Number.isFinite(startDay) ? Math.max(0, stopDay - startDay) : Math.max(0, stopDay);
+    dayOffset = Number.isFinite(startDay) ? Math.max(0, stopDay - startDay) : Math.max(0, stopDay - 1);
   } else if (Array.isArray(route) && route.length > 0) {
     const targetIdx = stopIndex >= 0 ? stopIndex : route.length - 1;
     let prevMins = null;
@@ -447,6 +447,7 @@ export async function armTrainAlarm({
   stopIndex = -1,
   journeyDate = '',
   minutesBefore = DEFAULT_ALARM_LEAD,
+  targetTab = 'spot',
   nowMs = Date.now(),
 }) {
   const trainNo = String(train || '').trim();
@@ -496,6 +497,7 @@ export async function armTrainAlarm({
     requireSystemPermission: false,
     extra: {
       kind: 'station-alarm',
+      targetTab: targetTab === 'explore' ? 'explore' : 'spot',
       train: trainNo,
       stopCode,
       stopName,
@@ -525,15 +527,18 @@ export async function cancelTrainAlarm({ train, stopCode }) {
   return id;
 }
 
-export function initializeTrainAlarms() {
+export function initializeTrainAlarms(deps = {}) {
   if (initialized) return () => {};
   initialized = true;
+  let disposed = false;
 
+  const nativePlatform = typeof deps.isNativePlatform === 'function' ? deps.isNativePlatform() : isNative();
+  const listenLocal = deps.listenForLocalNotificationsImpl || listenForLocalNotifications;
   const nowMs = Date.now();
   const stored = readStoredAlarms(nowMs);
   persistAlarms(stored);
 
-  if (!isNative()) {
+  if (!nativePlatform) {
     for (const record of stored) {
       if (record.triggerAtMs > nowMs - 2 * 60_000) {
         scheduleDeviceNotification({
@@ -547,7 +552,7 @@ export function initializeTrainAlarms() {
       }
     }
   } else {
-    listenForLocalNotifications(notification => {
+    listenLocal(notification => {
       if (
         notification?.channelId === ALARM_CHANNEL_ID ||
         notification?.extra?.kind === 'station-alarm'
@@ -565,11 +570,16 @@ export function initializeTrainAlarms() {
         });
       }
     }).then(unsub => {
-      removeNativeListener = unsub;
-    });
+      if (disposed) {
+        try { unsub?.(); } catch {}
+      } else {
+        removeNativeListener = unsub;
+      }
+    }).catch(() => {});
   }
 
   return () => {
+    disposed = true;
     initialized = false;
     removeNativeListener?.();
     removeNativeListener = null;

@@ -5,4 +5,6 @@ dist/
 !.env.example
 !.env.mobile.example
 **/.env
+*firebase-adminsdk*.json
+firebase-service-account*.json
 npm-debug.log*

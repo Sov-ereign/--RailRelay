@@ -16,6 +16,8 @@ const weatherClient=createWeatherClient({rail});
 const store=createStore(), notifier=createNotifier();
 const assistantCache=new Map();
 const nearbyStationCache=new Map();
+const stationCoordsCache=new Map();
+const STATION_COORDS_TTL_MS=24*60*60*1000;
 let lastNearbyStationLookupAt=0;
 const route=(fn,source='railradar')=>(req,res)=>Promise.resolve(fn(req,res)).catch(e=>res.status(e.status||502).json({error:e.message||'The upstream request failed.',code:e.code||null,details:e.details||null,traceId:e.traceId||null,source,quota:source==='railradar'?railClient.getQuota():undefined}));
 app.get('/api/health',(_req,res)=>res.json({ok:true,provider:railClient.hasApiKey()?'railradar':'unconfigured',railradarKeys:railClient.keyCount(),weatherProvider:'open-meteo',cacheMs,quota:railClient.getQuota(),storeMode:store.mode,aws:getAwsStatus()}));
@@ -81,6 +83,57 @@ app.get('/api/trains/:number/route',validateTrainParam,route(async(req,res)=>res
 app.get('/api/trains/:number/coaches',validateTrainParam,route(async(req,res)=>res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/coaches`))));
 app.get('/api/stations/:code/live',route(async(req,res)=>res.json(await rail(`/stations/${encodeURIComponent(req.params.code)}/live`,{query:{hours:req.query.hours||4}}))));
 app.get('/api/stations/:code/trains',route(async(req,res)=>res.json(await rail(`/stations/${encodeURIComponent(req.params.code)}/trains`))));
+app.post('/api/stations/coordinates',route(async(req,res)=>{
+ const rawStations=Array.isArray(req.body?.stations)?req.body.stations:[];
+ const seen=new Set();
+ const requested=[];
+ for(const item of rawStations){
+  const code=String(item?.code||item?.stationCode||'').trim().toUpperCase().slice(0,10);
+  const name=String(item?.name||item?.stationName||'').trim().slice(0,100);
+  if(!code||!/^[A-Z0-9]{1,10}$/.test(code)||seen.has(code))continue;
+  seen.add(code);
+  requested.push({code,name});
+  if(requested.length>=40)break;
+ }
+ const coords={};
+ const missing=[];
+ const nowMs=Date.now();
+ for(const st of requested){
+  const cached=stationCoordsCache.get(st.code);
+  if(cached&&nowMs-cached.cachedAt<STATION_COORDS_TTL_MS){
+   if(cached.coord)coords[st.code]=cached.coord;
+  }else{
+   missing.push(st);
+  }
+ }
+ if(missing.length>0&&railClient.hasApiKey()){
+  let abortBatch=false;
+  const BATCH=4;
+  for(let i=0;i<missing.length&&!abortBatch;i+=BATCH){
+   const chunk=missing.slice(i,i+BATCH);
+   await Promise.all(chunk.map(async st=>{
+    if(abortBatch)return;
+    try{
+     const resp=await rail('/lookup/search/stations',{query:{q:st.code,limit:5},cacheMsOverride:STATION_COORDS_TTL_MS});
+     const list=Array.isArray(resp?.data)?resp.data:[];
+     const match=list.find(x=>String(x?.code||'').toUpperCase()===st.code)||null;
+     const lat=Number(match?.lat??match?.latitude);
+     const lng=Number(match?.lng??match?.lon??match?.longitude);
+     const valid=Number.isFinite(lat)&&lat>=-90&&lat<=90&&Number.isFinite(lng)&&lng>=-180&&lng<=180;
+     const coord=valid?{lat,lng}:null;
+     stationCoordsCache.set(st.code,{coord,cachedAt:Date.now()});
+     if(coord)coords[st.code]=coord;
+    }catch(err){
+     if(err?.status===429||err?.status===401||err?.status===403||err?.status===503){
+      abortBatch=true;
+     }
+    }
+   }));
+  }
+ }
+ const unresolved=requested.filter(st=>!coords[st.code]).map(st=>st.code);
+ res.json({available:Object.keys(coords).length>0,coords,unresolved,source:railClient.hasApiKey()?'railradar':'unconfigured'});
+}));
 app.post('/api/journeys/plan',route(async(req,res)=>res.json(await rail('/journeys/plan',{method:'POST',body:req.body}))));
 const hhmm=v=>{const m=String(v||'').match(/(\d{2}:\d{2})/);return m?m[1]:null};
 const toMins=v=>{const m=hhmm(v);if(!m)return null;const [h,min]=m.split(':').map(Number);return h*60+min};

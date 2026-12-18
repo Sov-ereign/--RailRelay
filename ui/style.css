@@ -539,8 +539,8 @@ a{color:inherit}
 .assistant>button:last-child{display:flex;align-items:center;gap:6px;padding:0;border:0;background:transparent;color:var(--indigo);font-size:10px;font-weight:700}
 
 @media(max-width:760px){
- .topbar{min-height:68px;padding:10px 14px}
- .topbar-home{position:absolute;min-height:68px;background:transparent;box-shadow:none}
+ .topbar{min-height:calc(68px + env(safe-area-inset-top, 0px));padding:calc(10px + env(safe-area-inset-top, 0px)) 14px 10px}
+ .topbar-home{position:absolute;min-height:calc(68px + env(safe-area-inset-top, 0px));background:transparent;box-shadow:none}
  .brand{font-size:17px}
  .brand-mark svg{width:25px;height:25px}
  .screen-title{justify-content:center}

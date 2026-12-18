@@ -1,4 +1,19 @@
 import React from 'react';
-import { ArrowRight, CalendarDays, History } from 'lucide-react';
-const levelClass = x => x.toLowerCase().replace(' ','-');
-export default function HistoryView({journeys=[]}){const rows=journeys;return <div className="content"><div className="welcome"><div><div className="eyebrow">YOUR TRAVEL RECORD</div><h1>Journey <em>history.</em></h1><p>Saved plans and the risk status at the time.</p></div></div>{rows.length?<div className="history-list">{rows.map((j,i)=><div className="history-row" key={i}><div className="history-date"><CalendarDays size={15}/>{new Date(j.recorded).toLocaleDateString()}</div><b>{j.source} <ArrowRight size={13}/> {j.destination}</b><span className={`history-risk ${levelClass(j.risk)}`}>{j.risk}</span></div>)}</div>:<div className="empty-history"><History size={28}/><h3>No saved journeys yet</h3><p>Save a journey from your dashboard to keep its details here.</p></div>}</div>}
+import { ArrowRight, CalendarDays, Check, History, TrainFront } from 'lucide-react';
+
+const levelClass=value=>String(value||'unknown').toLowerCase().replaceAll(' ','-');
+
+export default function HistoryView({journeys=[]}){
+ return <div className="content history-page">
+  <section className="history-intro">
+   <span className="history-check"><Check size={25}/></span>
+   <h2>Your travel history</h2>
+   <p>All your past journeys in one place.</p>
+  </section>
+  {journeys.length?<div className="history-list">{journeys.map((journey,index)=><article className="history-row" key={journey.id||journey.recorded||index}>
+   <span className="history-train-icon"><TrainFront size={19}/></span>
+   <div className="history-route"><b>{journey.source} <ArrowRight size={14}/> {journey.destination}</b><small><CalendarDays size={13}/>{journey.recorded?new Date(journey.recorded).toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'}):'Date unavailable'}</small></div>
+   <span className={`history-risk ${levelClass(journey.risk)}`}>{journey.risk||'Saved'}</span>
+  </article>)}</div>:<div className="empty-history"><History size={26}/><h3>No saved journeys yet</h3><p>Save a journey from My Journey and it will appear here.</p></div>}
+ </div>
+}

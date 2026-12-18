@@ -4,7 +4,7 @@ import JourneyPlanner from './JourneyPlanner.jsx';
 import NearbyStations from './NearbyStations.jsx';
 import { apiFetch } from '../services/api.js';
 import { extractStationCode, getStationSelectionKey } from '../services/location.js';
-import { cancelDeviceNotification, scheduleDeviceNotification, shareContent } from '../platform/native.js';
+import { cancelDeviceNotification, NOTIFICATION_CHANNELS, scheduleDeviceNotification, shareContent } from '../platform/native.js';
 
 const LIVE_POLL_MS = 5 * 60 * 1000;
 
@@ -166,12 +166,14 @@ function getAlarmNotificationId(train, stopCode) {
   return (hash >>> 0) % 2147483647 + 1;
 }
 
-export default function LiveHub({onSave,initialSearch='',onInitialSearchUsed}){
+export default function LiveHub({onSave,initialSearch='',onInitialSearchUsed,initialTrain='',onInitialTrainUsed}){
  const [mode,setMode]=useState('find'),[from,setFrom]=useState(''),[to,setTo]=useState(''),[date,setDate]=useState(new Date().toISOString().slice(0,10)),[trainNo,setTrainNo]=useState(''),[station,setStation]=useState(''),[options,setOptions]=useState([]),[results,setResults]=useState([]),[live,setLive]=useState(null),[schedule,setSchedule]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[selected,setSelected]=useState(''),[alarmStop,setAlarmStop]=useState(''),[alarmMinutes,setAlarmMinutes]=useState(15),[alarmArmed,setAlarmArmed]=useState(false),[selectedNearbyKey,setSelectedNearbyKey]=useState(''),[plannerPicks,setPlannerPicks]=useState({from:null,to:null}),[plannerStations,setPlannerStations]=useState({from:'',to:''}),[unencodedStationInput,setUnencodedStationInput]=useState('');
  const autoTrackedTrainRef=useRef('');
  const pickSeqRef=useRef(0);
  const onInitialSearchUsedRef=useRef(onInitialSearchUsed);
  onInitialSearchUsedRef.current=onInitialSearchUsed;
+ const onInitialTrainUsedRef=useRef(onInitialTrainUsed);
+ onInitialTrainUsedRef.current=onInitialTrainUsed;
  const searchStations=async q=>{if(q.length<2)return;try{const r=await apiFetch('/api/stations?q='+encodeURIComponent(q));const j=await r.json();setOptions(j.data||[])}catch{}};
  useEffect(()=>{
   const query=String(initialSearch||'').trim();
@@ -228,7 +230,8 @@ export default function LiveHub({onSave,initialSearch='',onInitialSearchUsed}){
  const share=async()=>{const url=new URL(location.href);url.searchParams.set('train',selected);try{await shareContent({title:'Train status on RailRelay',text:`Track train ${selected} on RailRelay`,url:url.toString()});setError('Train status shared.')}catch(e){setError(e.message)}};
  const route=live?.route||schedule?.route||[];const current=live?.currentLocation||{};
  const cancelAlarm=async()=>{if(!selected||!alarmStop){setError('No active destination reminder to cancel.');return;}const stop=route.find(s=>s.stationCode===alarmStop);try{await cancelDeviceNotification(getAlarmNotificationId(selected,alarmStop));setAlarmArmed(false);setError(stop?`Reminder cancelled for ${stop.stationName}.`:'Destination reminder cancelled.');}catch(e){setError(e.message||'Could not cancel destination reminder.');}};
- const alarm=async()=>{if(!alarmStop)return setError('Choose a stop for the reminder.');const stopIndex=route.findIndex(s=>s.stationCode===alarmStop);const stop=stopIndex>=0?route[stopIndex]:null,eta=stop?.expectedArrival||stop?.scheduledArrival;if(!stop||!eta)return setError('No arrival estimate is available for this stop yet.');const etaDate=resolveAlarmEtaDate({eta,stop,route,stopIndex,journeyDate:live?.startDate||date});if(!etaDate)return setError('No valid arrival estimate is available for this stop yet.');const at=new Date(etaDate.getTime()-alarmMinutes*60000);try{await scheduleDeviceNotification({id:getAlarmNotificationId(selected,alarmStop),title:'Your train is approaching',body:`${stop.stationName} is about ${alarmMinutes} minutes away.`,at});setAlarmArmed(true);setError(`Reminder scheduled for ${stop.stationName}.`)}catch(e){setError(e.message)}};
+ const alarm=async()=>{if(!alarmStop)return setError('Choose a stop for the reminder.');const stopIndex=route.findIndex(s=>s.stationCode===alarmStop);const stop=stopIndex>=0?route[stopIndex]:null,eta=stop?.expectedArrival||stop?.scheduledArrival;if(!stop||!eta)return setError('No arrival estimate is available for this stop yet.');const etaDate=resolveAlarmEtaDate({eta,stop,route,stopIndex,journeyDate:live?.startDate||date});if(!etaDate)return setError('No valid arrival estimate is available for this stop yet.');const at=new Date(etaDate.getTime()-alarmMinutes*60000);try{await scheduleDeviceNotification({id:getAlarmNotificationId(selected,alarmStop),title:'Your train is approaching',body:`${stop.stationName} is about ${alarmMinutes} minutes away.`,at,channelId:NOTIFICATION_CHANNELS.STATION_ALARMS,extra:{kind:'station-alarm',targetTab:'explore',mode:'track',train:selected,stopCode:alarmStop,stopName:stop.stationName}});setAlarmArmed(true);setError(`Reminder scheduled for ${stop.stationName}.`)}catch(e){setError(e.message)}};
+ useEffect(()=>{const t=String(initialTrain||'').trim();if(!t)return;onInitialTrainUsedRef.current?.();track(t);},[initialTrain]);
  useEffect(()=>{const sharedTrain=getSharedTrainFromSearch(globalThis.location?.search||'');if(!sharedTrain||autoTrackedTrainRef.current===sharedTrain)return;autoTrackedTrainRef.current=sharedTrain;track(sharedTrain);},[]);
  useEffect(()=>{if(!selected||mode!=='track')return;const id=setInterval(async()=>{if(document.visibilityState!=='visible')return;try{const r=await apiFetch(`/api/trains/${encodeURIComponent(selected)}/live?authoritative=true`),j=await r.json();if(r.ok)setLive(j.data??j)}catch{}},LIVE_POLL_MS);return()=>clearInterval(id)},[selected,mode]);
  useEffect(()=>{if(!alarmStop&&route.length)setAlarmStop(route.at(-1)?.stationCode||'')},[route,alarmStop]);

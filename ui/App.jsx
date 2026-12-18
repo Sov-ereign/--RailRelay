@@ -11,8 +11,8 @@ import NotificationCenter from './components/NotificationCenter.jsx';
 import TravelAssistant from './components/TravelAssistant.jsx';
 import { apiFetch, authenticatedApiFetch, syncDevicePushToken } from './services/api.js';
 import { usePersistentState } from './hooks/usePersistentState.js';
-import { getNotificationPermission, isNative, listenForNativeResume, refreshNativePushToken, registerNativePush, requestNotificationAccess, scheduleDeviceNotification } from './platform/native.js';
-import { DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, formatMinutes as fmt, getHighestRiskConnection, getJourneyRiskSummary, minutesOfDay as mins } from './domain/journey.js';
+import { getNotificationPermission, isNative, listenForNativeResume, refreshNativePushToken, registerLocalNotificationActionHandler, registerNativePush, requestNotificationAccess, resolveNotificationNavigation, resolveRiskNotificationChannel, scheduleDeviceNotification } from './platform/native.js';
+import { DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, formatMinutes as fmt, getHighestRiskConnection, getJourneyRiskSummary, mergeServerAlerts, minutesOfDay as mins } from './domain/journey.js';
 
 const LIVE_POLL_MS = 5 * 60 * 1000;
 const isIndianTrain = t => /^\d{5}$/.test(String(t || '').trim());
@@ -26,7 +26,7 @@ export default function App(){
  const [monitoringEnabled,setMonitoringEnabled]=usePersistentState('railrelay-monitoring-enabled',true);
  const [passengerPhone,setPassengerPhone]=usePersistentState('railrelay-passenger-phone','');
  const [baseline,setBaseline]=usePersistentState('railrelay-risk-baseline',null);
- const [tab,setTab]=useState('home'),[editing,setEditing]=useState(false),[alert,setAlert]=useState(''),[weather,setWeather]=useState(null),[statusData,setStatusData]=useState(null),[alternatives,setAlternatives]=useState(null),[quota,setQuota]=useState(null),[awsInfo,setAwsInfo]=useState(null),[refreshing,setRefreshing]=useState(false),[quickTracking,setQuickTracking]=useState(false),[lastUpdate,setLastUpdate]=useState(new Date()),[assistant,setAssistant]=useState(false),[assistantMode,setAssistantMode]=useState('briefing'),[notificationsOpen,setNotificationsOpen]=useState(false),[profileOpen,setProfileOpen]=useState(false),[searchSeed,setSearchSeed]=useState(''),[permission,setPermission]=useState('default'),[pushStatus,setPushStatus]=useState({supported:isNative(),registered:false,error:''});
+ const [tab,setTab]=useState('home'),[editing,setEditing]=useState(false),[alert,setAlert]=useState(''),[weather,setWeather]=useState(null),[statusData,setStatusData]=useState(null),[alternatives,setAlternatives]=useState(null),[quota,setQuota]=useState(null),[awsInfo,setAwsInfo]=useState(null),[refreshing,setRefreshing]=useState(false),[quickTracking,setQuickTracking]=useState(false),[lastUpdate,setLastUpdate]=useState(new Date()),[assistant,setAssistant]=useState(false),[assistantMode,setAssistantMode]=useState('briefing'),[notificationsOpen,setNotificationsOpen]=useState(false),[profileOpen,setProfileOpen]=useState(false),[searchSeed,setSearchSeed]=useState(''),[trackSeed,setTrackSeed]=useState(''),[permission,setPermission]=useState('default'),[pushStatus,setPushStatus]=useState({supported:isNative(),registered:false,error:''});
  const activeJourney=journey?.id==='demo'?null:journey;
  const risk=useMemo(()=>getHighestRiskConnection(activeJourney),[activeJourney]);
  const riskSummary=useMemo(()=>getJourneyRiskSummary(activeJourney),[activeJourney]);
@@ -43,6 +43,9 @@ export default function App(){
  const lastFetchRef=useRef(0);
  const lastAutoAltKeyRef=useRef('');
  const pushCleanupRef=useRef(()=>{});
+ const localTapCleanupRef=useRef(()=>{});
+ const pushStatusRef=useRef(pushStatus);
+ pushStatusRef.current=pushStatus;
  const activeJourneyIdRef=useRef(activeJourney?.id||'');
  activeJourneyIdRef.current=activeJourney?.id||'';
  const trackedKey=activeJourney?`${activeJourney.date}:${activeJourney.destination}|`+activeJourney.legs.map(l=>`${l.train}:${l.from}:${l.to}:${l.stationFromCode||l.fromCode||''}:${l.stationToCode||l.toCode||''}`).join('|'):'';
@@ -98,21 +101,50 @@ export default function App(){
    setRefreshing(false);
   }
  },[trackedKey]);
- useEffect(()=>{
-  if(!monitoringEnabled)return;
-  refreshStatus(false);
-  const id=setInterval(()=>{if(document.visibilityState==='visible')refreshStatus(false);},LIVE_POLL_MS);
-  const refreshIfStale=()=>{if(Date.now()-lastFetchRef.current>=LIVE_POLL_MS)refreshStatus(false);if(isNative()&&permissionRef.current==='granted')refreshNativePushToken().catch(()=>{});};
-  const onVisible=()=>{if(document.visibilityState==='visible')refreshIfStale();};
-  document.addEventListener('visibilitychange',onVisible);
-  let disposed=false,removeResumeListener=()=>{};
-  listenForNativeResume(refreshIfStale).then(remove=>{if(disposed)remove();else removeResumeListener=remove;});
-  return()=>{disposed=true;removeResumeListener();clearInterval(id);document.removeEventListener('visibilitychange',onVisible);};
- },[refreshStatus,monitoringEnabled]);
- useEffect(()=>{
-  if(journey?.id==='demo')setJourney(null);
- },[journey?.id]);
- const setupPushRegistration=useCallback(async({requestPermission=false}={})=>{
+  const syncJourneyAndAlerts=useCallback(async(journeyIdOverride='')=>{
+   const targetId=String(journeyIdOverride||activeJourneyIdRef.current||'').trim();
+   if(!targetId)return;
+   try{
+    const [jr,ar]=await Promise.all([
+     authenticatedApiFetch(`/api/journeys/${encodeURIComponent(targetId)}`).catch(()=>null),
+     authenticatedApiFetch(`/api/alerts/${encodeURIComponent(targetId)}`).catch(()=>null)
+    ]);
+    if(jr?.ok){
+     const jBody=await jr.json().catch(()=>null);
+     if(jBody?.id&&Array.isArray(jBody?.legs)&&jBody.legs.length>0){
+      const currentId=activeJourneyIdRef.current;
+      if(!currentId||currentId===jBody.id){
+       setJourney(prev=>{
+        if(!prev||prev.id!==jBody.id)return jBody;
+        const legsChanged=prev.legs.length!==jBody.legs.length||prev.legs.some((l,idx)=>l.delay!==jBody.legs[idx]?.delay||l.platform!==jBody.legs[idx]?.platform);
+        return legsChanged?{...prev,...jBody}:prev;
+       });
+      }
+     }
+    }
+    if(ar?.ok){
+     const aBody=await ar.json().catch(()=>null);
+     if(Array.isArray(aBody?.alerts)&&aBody.alerts.length>0){
+      setAlerts(prev=>mergeServerAlerts(prev,aBody.alerts,prefsRef.current?.cooldownMinutes));
+     }
+    }
+   }catch{}
+  },[]);
+  const handleNotificationNavigation=useCallback(extra=>{
+   const nav=resolveNotificationNavigation(extra);
+   setProfileOpen(false);
+   setAssistant(false);
+   if(nav.tab==='explore'){
+    setNotificationsOpen(false);
+    if(nav.train)setTrackSeed(nav.train);
+    setTab('explore');
+    return;
+   }
+   setTab('journey');
+   setNotificationsOpen(Boolean(nav.openNotifications));
+   syncJourneyAndAlerts(nav.journeyId);
+  },[syncJourneyAndAlerts]);
+  const setupPushRegistration=useCallback(async({requestPermission=false}={})=>{
   if(!isNative())return;
   pushCleanupRef.current?.();
   const reg=await registerNativePush({
@@ -132,11 +164,12 @@ export default function App(){
       }).catch(()=>{});
      }
     }catch(e){
-     setPushStatus({supported:true,registered:false,error:e?.message||'Could not sync push token.'});
+     setPushStatus({supported:true,registered:false,error:e?.message?String(e.message).slice(0,160):'Could not sync push notifications with server.'});
     }
    },
    onError:err=>{
-    setPushStatus(prev=>({...prev,supported:true,registered:false,error:err?.error||err?.message||'Push registration unavailable.'}));
+    const msg=String(err?.error||err?.message||'Push notifications are unavailable on this device.').slice(0,160);
+    setPushStatus(prev=>({...prev,supported:true,registered:false,error:msg}));
    },
    onPushReceived:notif=>{
     const data=notif?.data||{};
@@ -151,20 +184,60 @@ export default function App(){
     setAlerts(prev=>[item,...prev].slice(0,30));
     setAlert(`${item.title} — ${item.body}`);
    },
-   onPushAction:()=>{
-    setProfileOpen(false);
-    setTab('journey');
-    setNotificationsOpen(true);
+   onPushAction:action=>{
+    handleNotificationNavigation({...(action?.notification?.data||{}),targetTab:'journey'});
    }
   });
   pushCleanupRef.current=reg.cleanup||(()=>{});
- },[]);
+ },[handleNotificationNavigation]);
+ const syncNativeNotificationPermission=useCallback(async()=>{
+  try{
+   const p=await getNotificationPermission();
+   setPermission(p);
+   if(!isNative())return p;
+   if(p==='granted'){
+    if(!pushStatusRef.current.registered){
+     await setupPushRegistration({requestPermission:false});
+    }
+   }else{
+    pushCleanupRef.current?.();
+    pushCleanupRef.current=()=>{};
+    setPushStatus(prev=>prev.registered?{...prev,registered:false}:prev);
+   }
+   return p;
+  }catch{
+   return permissionRef.current;
+  }
+ },[setupPushRegistration]);
+ useEffect(()=>{
+  if(!monitoringEnabled)return;
+  refreshStatus(false);
+  const id=setInterval(()=>{if(document.visibilityState==='visible')refreshStatus(false);},LIVE_POLL_MS);
+  const refreshIfStale=()=>{if(Date.now()-lastFetchRef.current>=LIVE_POLL_MS)refreshStatus(false);};
+  const onNativeResume=()=>{
+   refreshIfStale();
+   syncNativeNotificationPermission().then(p=>{if(p==='granted')refreshNativePushToken().catch(()=>{});});
+   if(activeJourneyIdRef.current)syncJourneyAndAlerts();
+  };
+  const onVisible=()=>{if(document.visibilityState==='visible')refreshIfStale();};
+  document.addEventListener('visibilitychange',onVisible);
+  let disposed=false,removeResumeListener=()=>{};
+  listenForNativeResume(onNativeResume).then(remove=>{if(disposed)remove();else removeResumeListener=remove;});
+  return()=>{disposed=true;removeResumeListener();clearInterval(id);document.removeEventListener('visibilitychange',onVisible);};
+ },[refreshStatus,monitoringEnabled,syncNativeNotificationPermission,syncJourneyAndAlerts]);
+ useEffect(()=>{
+  if(journey?.id==='demo')setJourney(null);
+ },[journey?.id]);
  useEffect(()=>{
   let disposed=false;
-  getNotificationPermission().then(p=>{
-   if(disposed)return;
-   setPermission(p);
-   if(p==='granted'&&isNative())setupPushRegistration({requestPermission:false});
+  syncNativeNotificationPermission();
+  registerLocalNotificationActionHandler({
+   onAction:({extra})=>{
+    if(!disposed)handleNotificationNavigation(extra);
+   }
+  }).then(reg=>{
+   if(disposed)reg.cleanup?.();
+   else localTapCleanupRef.current=reg.cleanup||(()=>{});
   }).catch(()=>{});
   apiFetch('/api/health').then(r=>r.json()).then(h=>{if(!disposed&&(h?.aws||h?.fcmConfigured!==undefined))setAwsInfo({...(h.aws||{}),fcmConfigured:Boolean(h.fcmConfigured),storeMode:h.storeMode});}).catch(()=>{});
   if(!activeJourney){
@@ -174,8 +247,8 @@ export default function App(){
     if(saved)setJourney(saved);
    }).catch(()=>{});
   }
-  return()=>{disposed=true;pushCleanupRef.current?.();};
- },[setupPushRegistration]);
+  return()=>{disposed=true;pushCleanupRef.current?.();localTapCleanupRef.current?.();};
+ },[syncNativeNotificationPermission,handleNotificationNavigation]);
  const syncJourneyCloud=useCallback(async(phoneOverride=passengerPhone)=>{
   if(!activeJourney||!activeJourney.legs?.length)return false;
   try{
@@ -197,7 +270,7 @@ export default function App(){
     setAlert(`${lead.title} — ${lead.body}`);
     if(permissionRef.current==='granted'){
      result.alerts.forEach((a,idx)=>{
-      scheduleDeviceNotification({id:(Date.now()+idx)%2147483647,title:`RailRelay: ${a.title}`,body:a.body,at:new Date()}).catch(()=>{});
+      scheduleDeviceNotification({id:(Date.now()+idx)%2147483647,title:`RailRelay: ${a.title}`,body:a.body,at:new Date(),channelId:resolveRiskNotificationChannel(a.level,a.kind),extra:{kind:a.kind||'risk-alert',level:a.level,alertId:a.id,dedupeKey:a.dedupeKey||'',journeyId:activeJourney.id||'',targetTab:'journey'}}).catch(()=>{});
      });
     }
     result.alerts.forEach(a=>{
@@ -263,7 +336,7 @@ export default function App(){
   const sampleAlert={id:`test-${Date.now()}`,dedupeKey:`test-${Date.now()}`,kind:riskSummary.worst.level==='MISSED'?'missed':riskSummary.worst.level==='HIGH RISK'?'high-risk':riskSummary.worst.level==='MODERATE'?'moderate':'recovered',level:riskSummary.worst.level,title:`Test alert · ${riskSummary.worst.level}`,body:riskSummary.worst.text,read:false,createdAt:new Date().toISOString()};
   setAlerts(prev=>[sampleAlert,...prev].slice(0,30));
   setAlert(`${sampleAlert.title} — ${sampleAlert.body}`);
-  if(p==='granted'){scheduleDeviceNotification({id:Date.now()%2147483647,title:`RailRelay: ${sampleAlert.title}`,body:sampleAlert.body,at:new Date()}).catch(()=>{});}
+  if(p==='granted'){scheduleDeviceNotification({id:Date.now()%2147483647,title:`RailRelay: ${sampleAlert.title}`,body:sampleAlert.body,at:new Date(),channelId:resolveRiskNotificationChannel(sampleAlert.level,sampleAlert.kind),extra:{kind:'test',level:sampleAlert.level,alertId:sampleAlert.id,journeyId:activeJourney?.id||'',targetTab:'journey'}}).catch(()=>{});}
  };
  const fetchAlternatives=useCallback(async({nextDay=false,fresh=false}={})=>{
   const legs=legsRef.current;
@@ -362,7 +435,7 @@ export default function App(){
  const unreadAlerts=alerts.filter(a=>!a.read);
  const hasCriticalAlert=unreadAlerts.some(a=>a.level==='HIGH RISK'||a.level==='MISSED'||a.kind==='delay-surge');
  return <AppShell activeTab={tab} onNavigate={id=>{setProfileOpen(false);setTab(id)}} hasRisk={Boolean(activeJourney&&riskSummary.worst.level!=='LOW')} unreadCount={unreadAlerts.length} hasCriticalAlert={hasCriticalAlert} notificationsOpen={notificationsOpen} assistantOpen={assistant} profileOpen={profileOpen} setProfileOpen={setProfileOpen} onNotifications={toggleNotifications} onToggleMonitoring={()=>setMonitoringEnabled(v=>!v)} monitoringEnabled={monitoringEnabled} onHelp={()=>{setNotificationsOpen(false);setProfileOpen(false);setAssistant(v=>!v);}}>
- {tab==='home'?<HomeView journey={activeJourney} statusData={statusData} monitoringEnabled={monitoringEnabled} onOpenSearch={openSearch} onOpenJourney={openJourney} onQuickTrack={trackFromHome}/>:tab==='history'?<HistoryView journeys={history}/>:tab==='explore'?<LiveHub initialSearch={searchSeed} onInitialSearchUsed={()=>setSearchSeed('')} onSave={plan=>{const id=(typeof crypto!=='undefined'&&crypto.randomUUID)?crypto.randomUUID():`trip-${Date.now()}`;setJourney({id,source:plan.source,destination:plan.destination,date:plan.date,legs:plan.legs,buffer:activeJourney?.buffer||8});setTab('journey')}} onTrack={train=>{setTab('journey');setJourney(j=>j?({...j,legs:j.legs.map((l,i)=>i===0?{...l,train}:l)}):j)}}/>:<JourneyDashboard journey={activeJourney} setJourney={setJourney} risk={risk} lastUpdate={lastUpdate} statusData={statusData} alternatives={alternatives} onFindAlternatives={fetchAlternatives} onSelectAlternative={applyAlternative} refreshing={refreshing} refreshStatus={refreshStatus} quota={quota} awsInfo={awsInfo} weather={weather} saveHistory={saveHistory} updateLeg={updateLeg} setEditing={setEditing} onOpenPlanner={()=>openSearch('')} onQuickTrack={quickTrackTrain} quickTracking={quickTracking} onClearJourney={clearJourney} monitoringEnabled={monitoringEnabled}/>}
+ {tab==='home'?<HomeView journey={activeJourney} statusData={statusData} monitoringEnabled={monitoringEnabled} onOpenSearch={openSearch} onOpenJourney={openJourney} onQuickTrack={trackFromHome}/>:tab==='history'?<HistoryView journeys={history}/>:tab==='explore'?<LiveHub initialSearch={searchSeed} onInitialSearchUsed={()=>setSearchSeed('')} initialTrain={trackSeed} onInitialTrainUsed={()=>setTrackSeed('')} onSave={plan=>{const id=(typeof crypto!=='undefined'&&crypto.randomUUID)?crypto.randomUUID():`trip-${Date.now()}`;setJourney({id,source:plan.source,destination:plan.destination,date:plan.date,legs:plan.legs,buffer:activeJourney?.buffer||8});setTab('journey')}} onTrack={train=>{setTab('journey');setJourney(j=>j?({...j,legs:j.legs.map((l,i)=>i===0?{...l,train}:l)}):j)}}/>:<JourneyDashboard journey={activeJourney} setJourney={setJourney} risk={risk} lastUpdate={lastUpdate} statusData={statusData} alternatives={alternatives} onFindAlternatives={fetchAlternatives} onSelectAlternative={applyAlternative} refreshing={refreshing} refreshStatus={refreshStatus} quota={quota} awsInfo={awsInfo} weather={weather} saveHistory={saveHistory} updateLeg={updateLeg} setEditing={setEditing} onOpenPlanner={()=>openSearch('')} onQuickTrack={quickTrackTrain} quickTracking={quickTracking} onClearJourney={clearJourney} monitoringEnabled={monitoringEnabled}/>}
  {editing&&<JourneyEditor journey={activeJourney} onSave={draft=>setJourney(draft)} onClose={()=>setEditing(false)}/>}{alert&&<div className="toast"><Check size={15}/>{alert}<button onClick={()=>setAlert('')}><X size={14}/></button></div>}<NotificationCenter open={notificationsOpen} onClose={()=>setNotificationsOpen(false)} alerts={alerts} onMarkAllRead={()=>setAlerts(prev=>prev.map(a=>a.read?a:{...a,read:true}))} onClear={()=>setAlerts([])} prefs={notifyPrefs} onUpdatePrefs={setNotifyPrefs} permission={permission} pushStatus={pushStatus} onEnablePermission={enableNotifications} onSendTest={sendTestNotification} onOpenSummary={openAlertSummary} awsInfo={awsInfo} passengerPhone={passengerPhone} onSavePhone={saveCloudPhone} onTestSms={sendTestSms}/><TravelAssistant open={assistant} mode={assistantMode} onChangeMode={setAssistantMode} onClose={()=>setAssistant(false)} journey={activeJourney} riskSummary={riskSummary} statusData={statusData} weather={weather} alternatives={alternatives} alerts={alerts} onAction={handleAssistantAction}/></AppShell>
 }
 

@@ -48,18 +48,61 @@ const ANDROID_NOTIFICATION_CHANNELS = [
 const browserNotificationTimers = new Map();
 let activePushHandles = [];
 let pushSetupSeq = 0;
+let activeLocalHandles = [];
+let localSetupSeq = 0;
 
-function cleanupPushListeners() {
-  for (const h of activePushHandles) {
+function cleanupHandles(handles) {
+  for (const h of handles) {
     try {
       h.remove();
     } catch {}
   }
+}
+
+function cleanupPushListeners() {
+  cleanupHandles(activePushHandles);
   activePushHandles = [];
+}
+
+function cleanupLocalListeners() {
+  cleanupHandles(activeLocalHandles);
+  activeLocalHandles = [];
 }
 
 export const isNative = () => Capacitor.isNativePlatform();
 export const getNativePlatform = () => Capacitor.getPlatform();
+
+export function resolveRiskNotificationChannel(level, kind = '') {
+  if (level === 'MISSED' || level === 'HIGH RISK' || kind === 'delay-surge') {
+    return NOTIFICATION_CHANNELS.RISK_CRITICAL;
+  }
+  return NOTIFICATION_CHANNELS.RISK_UPDATES;
+}
+
+export function resolveNotificationNavigation(extra = {}) {
+  const safeExtra = extra && typeof extra === 'object' ? extra : {};
+  const kind = String(safeExtra.kind || '').trim();
+  const targetTab = String(safeExtra.targetTab || '').trim();
+  const rawTrain = String(safeExtra.train || '').trim();
+  const train = /^[A-Za-z0-9]{1,10}$/.test(rawTrain) ? rawTrain : '';
+
+  if (kind === 'station-alarm' || targetTab === 'explore') {
+    return {
+      tab: 'explore',
+      openNotifications: false,
+      train,
+      journeyId: '',
+    };
+  }
+
+  const rawJourneyId = String(safeExtra.journeyId || '').trim();
+  return {
+    tab: 'journey',
+    openNotifications: true,
+    train: '',
+    journeyId: rawJourneyId.length <= 128 ? rawJourneyId : '',
+  };
+}
 
 /**
  * Create Android notification channels idempotently so push and local alerts route properly.
@@ -105,28 +148,34 @@ export async function shareContent({ title, text, url }) {
   throw new Error('Sharing is unavailable on this device.');
 }
 
-export async function getNotificationPermission() {
-  if (isNative()) {
+export async function getNotificationPermission(deps = {}) {
+  const nativePlatform = typeof deps.isNativePlatform === 'function' ? deps.isNativePlatform() : isNative();
+  const localNotifications = deps.localNotifications || LocalNotifications;
+  if (nativePlatform) {
     try {
-      const p = await LocalNotifications.checkPermissions();
+      const p = await localNotifications.checkPermissions();
       return p.display;
     } catch {
       return 'prompt';
     }
   }
-  if (!('Notification' in window)) return 'unsupported';
-  return Notification.permission;
+  const win = deps.win ?? globalThis;
+  if (!win || !('Notification' in win)) return 'unsupported';
+  return win.Notification.permission;
 }
 
-export async function requestNotificationAccess() {
-  if (isNative()) {
-    let p = await LocalNotifications.checkPermissions();
-    if (p.display !== 'granted') p = await LocalNotifications.requestPermissions();
+export async function requestNotificationAccess(deps = {}) {
+  const nativePlatform = typeof deps.isNativePlatform === 'function' ? deps.isNativePlatform() : isNative();
+  const localNotifications = deps.localNotifications || LocalNotifications;
+  if (nativePlatform) {
+    let p = await localNotifications.checkPermissions();
+    if (p.display !== 'granted') p = await localNotifications.requestPermissions();
     return p.display === 'granted';
   }
-  if (!('Notification' in window)) return false;
-  let p = Notification.permission;
-  if (p === 'default') p = await Notification.requestPermission();
+  const win = deps.win ?? globalThis;
+  if (!win || !('Notification' in win)) return false;
+  let p = win.Notification.permission;
+  if (p === 'default') p = await win.Notification.requestPermission();
   return p === 'granted';
 }
 
@@ -172,9 +221,7 @@ export async function registerNativePush({
     }
 
     if (seq !== pushSetupSeq) {
-      for (const h of handles) {
-        try { h.remove(); } catch {}
-      }
+      cleanupHandles(handles);
       return { supported: true, granted: false, cleanup: () => {} };
     }
 
@@ -188,15 +235,56 @@ export async function registerNativePush({
         if (seq === pushSetupSeq) {
           cleanupPushListeners();
         } else {
-          for (const h of handles) {
-            try { h.remove(); } catch {}
-          }
+          cleanupHandles(handles);
         }
       },
     };
   } catch (err) {
     onError?.(err);
     return { supported: true, granted: false, cleanup: () => {} };
+  }
+}
+
+/**
+ * Attach a duplicate-safe listener for Capacitor LocalNotifications taps.
+ */
+export async function registerLocalNotificationActionHandler({ onAction } = {}, deps = {}) {
+  const nativePlatform = typeof deps.isNativePlatform === 'function' ? deps.isNativePlatform() : isNative();
+  const localNotifications = deps.localNotifications || LocalNotifications;
+  if (!nativePlatform || typeof onAction !== 'function') {
+    return { supported: false, cleanup: () => {} };
+  }
+
+  const seq = ++localSetupSeq;
+  cleanupLocalListeners();
+
+  try {
+    const handle = await localNotifications.addListener('localNotificationActionPerformed', event => {
+      onAction({
+        actionId: event?.actionId || 'tap',
+        notification: event?.notification || null,
+        extra: event?.notification?.extra || {},
+      });
+    });
+
+    if (seq !== localSetupSeq) {
+      cleanupHandles([handle]);
+      return { supported: true, cleanup: () => {} };
+    }
+
+    activeLocalHandles = [handle];
+    return {
+      supported: true,
+      cleanup: () => {
+        if (seq === localSetupSeq) {
+          cleanupLocalListeners();
+        } else {
+          cleanupHandles([handle]);
+        }
+      },
+    };
+  } catch {
+    return { supported: true, cleanup: () => {} };
   }
 }
 
@@ -212,20 +300,62 @@ export async function refreshNativePushToken() {
   }
 }
 
-export async function scheduleDeviceNotification({ id, title, body, at }) {
+export async function scheduleDeviceNotification(
+  {
+    id,
+    title,
+    body,
+    at,
+    channelId = NOTIFICATION_CHANNELS.RISK_UPDATES,
+    extra = undefined,
+  },
+  deps = {}
+) {
+  const nativePlatform = typeof deps.isNativePlatform === 'function' ? deps.isNativePlatform() : isNative();
+  const localNotifications = deps.localNotifications || LocalNotifications;
+  const nowFn = typeof deps.now === 'function' ? deps.now : () => Date.now();
   const numericId = id !== undefined && id !== null && id !== '' && Number.isFinite(Number(id))
     ? Number(id)
-    : Date.now() % 2147483647;
+    : nowFn() % 2147483647;
 
-  if (isNative()) {
-    const allowed = await requestNotificationAccess();
+  const targetMs = at === undefined || at === null ? nowFn() : new Date(at).getTime();
+  if (!Number.isFinite(targetMs)) {
+    throw new Error('A valid notification timestamp is required.');
+  }
+  const delay = targetMs - nowFn();
+
+  if (nativePlatform) {
+    const allowed = typeof deps.requestAccess === 'function'
+      ? await deps.requestAccess()
+      : await requestNotificationAccess({ isNativePlatform: () => true, localNotifications });
     if (!allowed) throw new Error('Notification permission was not granted.');
-    return LocalNotifications.schedule({ notifications: [{ id: numericId, title, body, schedule: { at: new Date(at) } }] });
+
+    const payload = {
+      id: numericId,
+      title,
+      body,
+      channelId: channelId || NOTIFICATION_CHANNELS.RISK_UPDATES,
+      autoCancel: true,
+      ...(extra !== undefined ? { extra } : {}),
+    };
+
+    // Only attach a scheduled trigger when target time is in the future; past/immediate timestamps post immediately.
+    if (delay > 0) {
+      payload.schedule = {
+        at: new Date(targetMs),
+        isExactNotification: false,
+        allowWhileIdle: true,
+      };
+    }
+
+    return localNotifications.schedule({ notifications: [payload] });
   }
 
-  if (!('Notification' in window)) throw new Error('Notifications are not supported in this browser.');
-  let p = Notification.permission;
-  if (p === 'default') p = await Notification.requestPermission();
+  const win = deps.win ?? globalThis;
+  const NotificationCtor = deps.notificationCtor ?? win?.Notification;
+  if (!NotificationCtor) throw new Error('Notifications are not supported in this browser.');
+  let p = NotificationCtor.permission;
+  if (p === 'default') p = await NotificationCtor.requestPermission();
   if (p !== 'granted') throw new Error('Notification permission was not granted.');
 
   const existingTimer = browserNotificationTimers.get(numericId);
@@ -234,29 +364,31 @@ export async function scheduleDeviceNotification({ id, title, body, at }) {
     browserNotificationTimers.delete(numericId);
   }
 
-  const delay = new Date(at).getTime() - Date.now();
+  const notifOptions = extra !== undefined ? { body, data: extra } : { body };
   if (delay <= 0) {
-    new Notification(title, { body });
+    new NotificationCtor(title, notifOptions);
     return;
   }
 
   const timerId = setTimeout(() => {
     if (browserNotificationTimers.get(numericId) === timerId) {
       browserNotificationTimers.delete(numericId);
-      new Notification(title, { body });
+      new NotificationCtor(title, notifOptions);
     }
   }, delay);
   browserNotificationTimers.set(numericId, timerId);
 }
 
-export async function cancelDeviceNotification(id) {
+export async function cancelDeviceNotification(id, deps = {}) {
   if (id === undefined || id === null || id === '' || !Number.isFinite(Number(id))) {
     throw new Error('A valid notification ID is required to cancel.');
   }
   const numericId = Number(id);
+  const nativePlatform = typeof deps.isNativePlatform === 'function' ? deps.isNativePlatform() : isNative();
+  const localNotifications = deps.localNotifications || LocalNotifications;
 
-  if (isNative()) {
-    return LocalNotifications.cancel({ notifications: [{ id: numericId }] });
+  if (nativePlatform) {
+    return localNotifications.cancel({ notifications: [{ id: numericId }] });
   }
 
   const timerId = browserNotificationTimers.get(numericId);

@@ -225,6 +225,7 @@ export default function LiveHub({onSave,initialSearch='',onInitialSearchUsed}){
   setError('');
  },[]);
  const clearError=useCallback(()=>setError(''),[]);
+
  const share=async()=>{const url=new URL(location.href);url.searchParams.set('train',selected);try{await shareContent({title:'Train status on RailRelay',text:`Track train ${selected} on RailRelay`,url:url.toString()});setError('Train status shared.')}catch(e){setError(e.message)}};
  const route=live?.route||schedule?.route||[];const current=live?.currentLocation||{};
  const cancelAlarm=async()=>{if(!selected||!alarmStop){setError('No active destination reminder to cancel.');return;}const stop=route.find(s=>s.stationCode===alarmStop);try{await cancelDeviceNotification(getAlarmNotificationId(selected,alarmStop));setAlarmArmed(false);setError(stop?`Reminder cancelled for ${stop.stationName}.`:'Destination reminder cancelled.');}catch(e){setError(e.message||'Could not cancel destination reminder.');}};

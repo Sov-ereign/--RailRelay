@@ -13,7 +13,7 @@ function isWithinTravelWindow(dateStr, nowMs) {
 /**
  * Execute one scheduled monitoring pass across all active journeys:
  * 1. Load active journeys from DynamoDB (or local store).
- * 2. Fetch live RailRadar train status for 5-digit Indian Railways legs.
+ * 2. Fetch live RailRadar train status for supported train identifiers.
  * 3. Recalculate delay & connection risk and store status snapshots.
  * 4. Persist risk-change alerts to DynamoDB and publish SMS/notifications via SNS.
  */

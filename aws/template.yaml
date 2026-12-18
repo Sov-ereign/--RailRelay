@@ -10,11 +10,6 @@ Parameters:
     Type: String
     NoEcho: true
     Description: RailRadar API key for live Indian Railways status.
-  OpenWeatherApiKey:
-    Type: String
-    NoEcho: true
-    Default: ''
-    Description: Optional OpenWeather API key for station fog advisories.
   GeminiApiKey:
     Type: String
     NoEcho: true
@@ -47,7 +42,6 @@ Globals:
         SNS_TOPIC_ARN: !Ref RailRelayAlertsTopic
         SNS_SMS_ENABLED: 'true'
         RAILRADAR_API_KEY: !Ref RailRadarApiKey
-        OPENWEATHER_API_KEY: !Ref OpenWeatherApiKey
         GEMINI_API_KEY: !Ref GeminiApiKey
         CORS_ORIGINS: !Ref CorsOrigins
 

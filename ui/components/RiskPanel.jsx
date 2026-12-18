@@ -1,10 +1,12 @@
-import React from 'react';
-import { ArrowRight, Check, RefreshCw, Search, TrainFront, TriangleAlert } from 'lucide-react';
+import React, { useState } from 'react';
+import { Activity, ArrowRight, Check, MapPin, RefreshCw, Search, TrainFront, TriangleAlert, X } from 'lucide-react';
 import { levelClass } from '../domain/journey.js';
+import { apiFetch } from '../services/api.js';
 
 const fmtDur = min => (min ? `${Math.floor(min / 60)}h ${min % 60}m` : '');
 
 export default function RiskPanel({ risk, journey, alternatives, onFindAlternatives, onSelectAlternative }) {
+  const [statusPreview, setStatusPreview] = useState(null);
   const legs = journey?.legs || [];
   const connIndex = Number.isInteger(risk?.index) ? risk.index : 0;
   const next = legs[connIndex + 1] || legs[1];
@@ -29,6 +31,29 @@ export default function RiskPanel({ risk, journey, alternatives, onFindAlternati
       : `Buffer margin ${margin >= 0 ? `+${margin}` : margin} min`;
   const alts = alternatives?.alternatives || [];
   const loading = Boolean(alternatives?.loading);
+
+  const loadAlternativeStatus = async (alt, refresh = false) => {
+    const id = `${alt.trainNumber}-${alt.departure}`;
+    if (!refresh && statusPreview?.id === id && !statusPreview.loading) {
+      setStatusPreview(null);
+      return;
+    }
+    setStatusPreview({ id, loading: true, data: null, error: '' });
+    try {
+      const params = new URLSearchParams({
+        train: alt.trainNumber,
+        fromCode: alt.fromCode || '',
+        toCode: alt.toCode || '',
+        fresh: refresh ? '1' : '0',
+      });
+      const response = await apiFetch(`/api/status?${params}`);
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error || `Status unavailable (${response.status})`);
+      setStatusPreview({ id, loading: false, data: body, error: '' });
+    } catch (error) {
+      setStatusPreview({ id, loading: false, data: null, error: error.message || 'Could not load train status.' });
+    }
+  };
 
   return (
     <div className="risk-grid">
@@ -142,34 +167,69 @@ export default function RiskPanel({ risk, journey, alternatives, onFindAlternati
 
         {!loading && alternatives?.available && alts.length > 0 && (
           <div className="alt-list">
-            {alts.map(alt => (
-              <div className="alt-row" key={`${alt.trainNumber}-${alt.departure}`}>
-                <div className="alt-times">
-                  <b>{alt.expectedDeparture !== alt.departure ? alt.expectedDeparture : alt.departure}</b>
-                  <small>{alt.expectedDeparture !== alt.departure ? `sched ${alt.departure}` : `arr ${alt.arrival}`}</small>
-                </div>
-                <div className="alt-info">
-                  <b>
-                    {alt.trainNumber} · {alt.trainName}
-                  </b>
-                  <small>
-                    {alt.departure} → {alt.arrival}
-                    {alt.durationMinutes ? ` · ${fmtDur(alt.durationMinutes)}` : ''}
-                    {alt.delayMinutes > 0 ? ` · +${alt.delayMinutes}m` : ' · On time'}
-                    {alt.platform ? ` · Plf ${alt.platform}` : ''}
-                  </small>
-                  {alt.waitMinutes !== null && (
-                    <span className={`alt-wait ${alt.meetsBuffer ? 'ok' : 'tight'}`}>
-                      {alt.waitMinutes} min after {legs.length > 1 ? 'arrival' : 'booked departure'}
-                      {alt.meetsBuffer ? ' · Fits buffer' : ' · Tight'}
-                    </span>
+            {alts.map(alt => {
+              const id = `${alt.trainNumber}-${alt.departure}`;
+              const preview = statusPreview?.id === id ? statusPreview : null;
+              const live = preview?.data;
+              const current = live?.currentLocation;
+              const nextHalt = live?.nextHalt;
+              return (
+                <article className="alt-item" key={id}>
+                  <div className="alt-row">
+                    <div className="alt-times">
+                      <b>{alt.expectedDeparture !== alt.departure ? alt.expectedDeparture : alt.departure}</b>
+                      <small>{alt.expectedDeparture !== alt.departure ? `sched ${alt.departure}` : `arr ${alt.arrival}`}</small>
+                    </div>
+                    <div className="alt-info">
+                      <b>{alt.trainNumber} · {alt.trainName}</b>
+                      <small>
+                        {alt.departure} → {alt.arrival}
+                        {alt.durationMinutes ? ` · ${fmtDur(alt.durationMinutes)}` : ''}
+                        {alt.delayMinutes > 0 ? ` · +${alt.delayMinutes}m` : ' · On time'}
+                        {alt.platform ? ` · Plf ${alt.platform}` : ''}
+                      </small>
+                      {alt.waitMinutes !== null && (
+                        <span className={`alt-wait ${alt.meetsBuffer ? 'ok' : 'tight'}`}>
+                          {alt.waitMinutes} min after {legs.length > 1 ? 'arrival' : 'booked departure'}
+                          {alt.meetsBuffer ? ' · Fits buffer' : ' · Tight'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="alt-actions">
+                      <button type="button" className={`alt-status-btn ${preview ? 'active' : ''}`} onClick={() => loadAlternativeStatus(alt)} aria-expanded={Boolean(preview)}>
+                        <Activity size={13} /> Live status
+                      </button>
+                      <button type="button" className="alt-use-btn" onClick={() => onSelectAlternative?.(alt)}>
+                        <TrainFront size={12} /> Use
+                      </button>
+                    </div>
+                  </div>
+                  {preview && (
+                    <div className="alt-status-preview" aria-live="polite">
+                      <div className="alt-status-head">
+                        <span className="live"><i /> {preview.loading ? 'CHECKING LIVE STATUS' : live?.isLive ? 'LIVE RUNNING STATUS' : 'LATEST TRAIN REPORT'}</span>
+                        <button type="button" className="alt-status-close" onClick={() => setStatusPreview(null)} aria-label="Close train status"><X size={15} /></button>
+                      </div>
+                      {preview.loading ? <p>Checking {alt.trainNumber} with RailRadar…</p> : preview.error ? <p className="alt-status-error">{preview.error}</p> : live?.available ? (
+                        <>
+                          <div className="alt-status-facts">
+                            <div><small>RUNNING</small><b>{live.isLive ? live.status || 'In progress' : live.status || 'No live report'}</b></div>
+                            <div><small>DELAY</small><b>{live.isLive ? `${Number(live.delayMinutes || 0)} min` : 'Not reported'}</b></div>
+                            <div><small>CURRENT LOCATION</small><b><MapPin size={12} /> {current?.stationName || 'No location report'}</b></div>
+                            <div><small>NEXT HALT</small><b>{nextHalt?.stationName || 'Not reported'}</b></div>
+                          </div>
+                          <div className="alt-status-footer">
+                            <small>{live.lastUpdatedAt ? `Updated ${new Date(live.lastUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : live.cached ? 'Showing a recent cached report' : 'RailRadar train report'}</small>
+                            <button type="button" className="alt-status-refresh" onClick={() => loadAlternativeStatus(alt, true)}><RefreshCw size={12} /> Refresh</button>
+                            <button type="button" className="alt-use-btn" onClick={() => onSelectAlternative?.(alt)}><TrainFront size={12} /> Use this train</button>
+                          </div>
+                        </>
+                      ) : <p>{live?.message || 'Live running status is not available for this train yet.'}</p>}
+                    </div>
                   )}
-                </div>
-                <button type="button" className="alt-use-btn" onClick={() => onSelectAlternative?.(alt)}>
-                  <TrainFront size={11} /> Use
-                </button>
-              </div>
-            ))}
+                </article>
+              );
+            })}
             <div className="alt-foot">
               <span>
                 {alternatives.nextDay ? `Next-day trains (${alternatives.date})` : `Same-day trains (${alternatives.date})`}

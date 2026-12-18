@@ -25,12 +25,14 @@ export default function HomeView({journey,statusData,monitoringEnabled,onOpenSea
     </form>
     <button type="button" className="hero-filter" onClick={()=>onOpenSearch('')} aria-label="Open station search"><SlidersHorizontal size={19}/></button>
    </div>
-   <button type="button" className="monitor-card" onClick={onOpenJourney}>
-    <span className={`monitor-dot ${monitoringEnabled?'is-on':'is-off'}`}/>
-    <span className="monitor-copy"><b>{monitoringEnabled?'Live Monitoring':'Monitoring paused'}</b><small>{tracked}</small></span>
-    <ChevronRight size={21}/>
-   </button>
-   {!journey?.legs?.length&&<button type="button" className="home-plan-link" onClick={()=>onOpenSearch('')}><TrainFront size={16}/> Plan a multi-stop journey <ChevronRight size={16}/></button>}
+   <div className="hero-bottom">
+    <button type="button" className="monitor-card" onClick={onOpenJourney}>
+     <span className={`monitor-dot ${monitoringEnabled?'is-on':'is-off'}`}/>
+     <span className="monitor-copy"><b>{monitoringEnabled?'Live Monitoring':'Monitoring paused'}</b><small>{tracked}</small></span>
+     <ChevronRight size={21}/>
+    </button>
+    {!journey?.legs?.length&&<button type="button" className="home-plan-link" onClick={()=>onOpenSearch('')}><TrainFront size={16}/> Plan a multi-stop journey <ChevronRight size={16}/></button>}
+   </div>
   </section>
  </div>
 }

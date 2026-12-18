@@ -1,11 +1,14 @@
 import React from 'react';
+import { Capacitor } from '@capacitor/core';
 import { Activity, ArrowLeft, Bell, ChevronRight, History, Home, Search, Sparkles, TrainFront, X } from 'lucide-react';
 
 const navItems=[['home',Home,'Home'],['explore',Search,'Search'],['journey',TrainFront,'My Journey'],['history',History,'History']];
 const titles={explore:'Find & Track',journey:'My Journey',history:'Journey History'};
 
 export default function AppShell({activeTab,onNavigate,mobile,setMobile,hasRisk,unreadCount=0,hasCriticalAlert=false,notificationsOpen=false,assistantOpen=false,profileOpen=false,setProfileOpen=()=>{},monitoringEnabled=true,onToggleMonitoring,onNotifications,onHelp,children}){
- return <div className="layout">
+ const nativeClass=Capacitor.isNativePlatform()?` native-shell native-${Capacitor.getPlatform()}`:'';
+ const homeClass=activeTab==='home'?' layout-home':'';
+ return <div className={`layout${homeClass}${nativeClass}`}>
   <main className="main">
    <header className={`topbar ${activeTab==='home'?'topbar-home':''}`}>
     {activeTab==='home'?<a className="brand" href="#home" onClick={e=>{e.preventDefault();onNavigate('home')}}><span className="brand-mark"><TrainFront size={28}/></span><span>RailRelay</span><Sparkles className="brand-sparkle" size={14}/></a>:<div className="screen-title"><button type="button" className="header-back" onClick={()=>onNavigate('home')} aria-label="Back to home"><ArrowLeft size={18}/></button><h1>{titles[activeTab]||'RailRelay'}</h1></div>}

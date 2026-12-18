@@ -1,4 +1,5 @@
 import { createStore, createNotifier } from '../backend/aws.js';
+import { createFcmSender } from '../backend/fcm.js';
 import { createRailRadarClient } from '../backend/railradar.js';
 import { DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, getJourneyRiskSummary } from '../ui/domain/journey.js';
 
@@ -20,6 +21,7 @@ function isWithinTravelWindow(dateStr, nowMs) {
 export async function runMonitorCycle({
  store = createStore(),
  notifier = createNotifier(),
+ fcm = createFcmSender(),
  fetchStatus = null,
  now = Date.now(),
  forceAll = false
@@ -108,12 +110,31 @@ export async function runMonitorCycle({
     message: `${alert.title} — ${alert.body}`,
     phoneNumber: updatedJourney.passengerPhone || ''
    });
-   if (notifyResult.sent) summary.notificationsSent += 1;
+   let fcmResult = { sent: false, sentCount: 0, invalidTokens: [] };
+   if (fcm?.configured && typeof store.listPushTokens === 'function') {
+    const tokenRecords = await store.listPushTokens({ journeyId: journey.id });
+    const channelId = ['MISSED', 'HIGH RISK'].includes(alert.level) || alert.kind === 'delay-surge'
+     ? 'railrelay_risk_critical'
+     : 'railrelay_risk_updates';
+    fcmResult = await fcm.sendToTokens({
+     tokens: tokenRecords.map(t => t.token),
+     title: `RailRelay: ${alert.title}`,
+     body: alert.body || alert.title,
+     channelId,
+     data: { journeyId: String(journey.id), level: String(alert.level || ''), kind: String(alert.kind || '') }
+    });
+    for (const bad of fcmResult.invalidTokens || []) {
+     await store.deletePushToken?.(bad).catch(() => {});
+    }
+   }
+   if (notifyResult.sent || fcmResult.sent) summary.notificationsSent += 1;
    await store.saveAlert(journey.id, {
     ...alert,
     snsSent: notifyResult.sent,
     snsChannels: notifyResult.channels,
-    snsMessageIds: notifyResult.messageIds
+    snsMessageIds: notifyResult.messageIds,
+    fcmSent: fcmResult.sent,
+    fcmSentCount: fcmResult.sentCount
    });
   }
 

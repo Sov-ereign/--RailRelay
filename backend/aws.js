@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { PublishCommand, SNSClient } from '@aws-sdk/client-sns';
 
 const E164_RE = /^\+[1-9]\d{6,14}$/;
@@ -16,13 +16,19 @@ export function getAwsStatus({
  smsEnabled = process.env.SNS_SMS_ENABLED === 'true',
  region = process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || 'ap-south-1'
 } = {}) {
+ const fcmConfigured = Boolean(
+  process.env.FIREBASE_PROJECT_ID &&
+  process.env.FIREBASE_CLIENT_EMAIL &&
+  process.env.FIREBASE_PRIVATE_KEY
+ );
  return {
   region,
   dynamoConfigured: Boolean(tableName),
   tableName: tableName || null,
   snsConfigured: Boolean(topicArn || smsEnabled),
   snsTopicConfigured: Boolean(topicArn),
-  smsEnabled: Boolean(smsEnabled || topicArn)
+  smsEnabled: Boolean(smsEnabled || topicArn),
+  fcmConfigured
  };
 }
 
@@ -49,6 +55,8 @@ export function createStore({
  const memJourneys = new Map();
  const memStatuses = new Map();
  const memAlerts = new Map();
+ const memPushTokens = new Map();
+ const tokenHash = token => createHash('sha256').update(String(token || '')).digest('hex').slice(0, 32);
 
  async function saveJourney(journey) {
   const id = journey.id || randomUUID();
@@ -186,6 +194,65 @@ export function createStore({
   return (memAlerts.get(journeyId) || []).slice(0, limit);
  }
 
+ async function savePushToken({ token, platform = 'android', journeyId = '' } = {}) {
+  const cleanToken = String(token || '').trim();
+  if (!cleanToken) return null;
+  const now = new Date().toISOString();
+  const id = tokenHash(cleanToken);
+  const item = {
+   token: cleanToken,
+   platform: String(platform || 'android').slice(0, 20),
+   journeyId: String(journeyId || '').slice(0, 120),
+   updatedAt: now
+  };
+  if (db) {
+   await db.send(new PutCommand({
+    TableName: tableName,
+    Item: {
+     ...item,
+     PK: 'PUSH_TOKENS',
+     SK: `TOKEN#${id}`,
+     entityType: 'push_token',
+     ttl: Math.floor(Date.now() / 1000) + 90 * 86400
+    }
+   }));
+   return item;
+  }
+  memPushTokens.set(id, item);
+  return item;
+ }
+
+ async function listPushTokens({ journeyId = '', limit = 50 } = {}) {
+  let items = [];
+  if (db) {
+   const res = await db.send(new QueryCommand({
+    TableName: tableName,
+    KeyConditionExpression: 'PK = :pk AND begins_with(SK, :prefix)',
+    ExpressionAttributeValues: { ':pk': 'PUSH_TOKENS', ':prefix': 'TOKEN#' },
+    Limit: limit
+   }));
+   items = (res.Items || []).map(stripKeys);
+  } else {
+   items = [...memPushTokens.values()].slice(0, limit);
+  }
+  if (!journeyId) return items;
+  return items.filter(t => !t.journeyId || t.journeyId === journeyId);
+ }
+
+ async function deletePushToken(token) {
+  const cleanToken = String(token || '').trim();
+  if (!cleanToken) return;
+  const id = tokenHash(cleanToken);
+  if (db) {
+   await db.send(new DeleteCommand({
+    TableName: tableName,
+    Key: { PK: 'PUSH_TOKENS', SK: `TOKEN#${id}` }
+   }));
+   return;
+  }
+  memPushTokens.delete(id);
+ }
+
  return {
   mode: useDynamo ? 'dynamodb' : 'memory',
   saveJourney,
@@ -194,7 +261,10 @@ export function createStore({
   saveTrainStatus,
   getTrainStatus,
   saveAlert,
-  listAlerts
+  listAlerts,
+  savePushToken,
+  listPushTokens,
+  deletePushToken
  };
 }
 

@@ -1,6 +1,7 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { createNotifier, createStore, getAwsStatus } from './aws.js';
+import { createFcmSender } from './fcm.js';
 import { createRailRadarClient, isValidTrainIdentifier } from './railradar.js';
 import { createWeatherClient } from './weather.js';
 import { findConnectingRoutes } from './connectingRoutes.js';
@@ -14,7 +15,7 @@ const port=Number(process.env.PORT||4000);
 const railClient=createRailRadarClient();
 const { rail, fetchTrainLiveStatus, cacheMs } = railClient;
 const weatherClient=createWeatherClient({rail});
-const store=createStore(), notifier=createNotifier();
+const store=createStore(), notifier=createNotifier(), fcm=createFcmSender();
 const assistantCache=new Map();
 const nearbyStationCache=new Map();
 const stationCoordsCache=new Map();
@@ -268,7 +269,25 @@ app.post('/api/journeys',route(async(req,res)=>{const j=req.body;if(!j?.source||
 app.get('/api/journeys/:id',route(async(req,res)=>{const j=await store.getJourney(req.params.id);j?res.json(j):res.status(404).json({error:'Journey not found'})},'store'));
 app.get('/api/journeys/:id/status',route(async(req,res)=>{const s=await store.getTrainStatus(req.params.id);s?res.json(s):res.status(404).json({error:'No stored status snapshot yet'})},'store'));
 app.put('/api/journeys/:id',route(async(req,res)=>{const j=req.body;if(!j?.source||!j?.destination||!Array.isArray(j.legs)||!j.legs.length)return res.status(400).json({error:'source, destination, and at least one leg are required'});const saved=await store.saveJourney({...j,id:req.params.id});res.json(saved)},'store'));
-app.post('/api/alerts',route(async(req,res)=>{const {journeyId,status,message,title,kind,notify,phoneNumber}=req.body||{};if(!journeyId||!status)return res.status(400).json({error:'journeyId and status are required'});const text=String(message||'').slice(0,500);const saved=await store.saveAlert(journeyId,{id:randomUUID(),journeyId,status,level:status,kind:kind||'alert',title:String(title||status).slice(0,120),body:text,message:text});let sns=null;if(notify){const j=await store.getJourney(journeyId);sns=await notifier.sendNotification({subject:`RailRelay: ${saved.title}`,message:saved.body||saved.title,phoneNumber:phoneNumber||j?.passengerPhone||''})}res.status(201).json({...saved,sns})},'store'));
+app.post('/api/push/register',route(async(req,res)=>{
+ const token=String(req.body?.token||'').trim();
+ const platform=String(req.body?.platform||'android').trim().slice(0,20);
+ const journeyId=String(req.body?.journeyId||'').trim().slice(0,120);
+ if(!token||token.length<20||token.length>4096)return res.status(400).json({error:'A valid device push token is required.'});
+ const saved=await store.savePushToken({token,platform,journeyId});
+ res.status(201).json({registered:true,platform:saved.platform,journeyId:saved.journeyId,fcmConfigured:fcm.configured});
+},'fcm'));
+app.post('/api/push/test',route(async(req,res)=>{
+ const directToken=String(req.body?.token||'').trim();
+ const journeyId=String(req.body?.journeyId||'').trim();
+ const tokens=directToken?[directToken]:(await store.listPushTokens({journeyId})).map(t=>t.token);
+ const title=String(req.body?.title||'RailRelay Push Test').slice(0,120);
+ const body=String(req.body?.body||'Firebase Cloud Messaging is live for RailRelay.').slice(0,400);
+ const result=await fcm.sendToTokens({tokens,title,body,channelId:'railrelay_risk_updates',data:{kind:'test',journeyId}});
+ for(const bad of result.invalidTokens||[])await store.deletePushToken(bad).catch(()=>{});
+ res.json({fcmConfigured:fcm.configured,tokenCount:tokens.length,...result});
+},'fcm'));
+app.post('/api/alerts',route(async(req,res)=>{const {journeyId,status,message,title,kind,notify,phoneNumber}=req.body||{};if(!journeyId||!status)return res.status(400).json({error:'journeyId and status are required'});const text=String(message||'').slice(0,500);const saved=await store.saveAlert(journeyId,{id:randomUUID(),journeyId,status,level:status,kind:kind||'alert',title:String(title||status).slice(0,120),body:text,message:text});let sns=null,push=null;if(notify){const j=await store.getJourney(journeyId);sns=await notifier.sendNotification({subject:`RailRelay: ${saved.title}`,message:saved.body||saved.title,phoneNumber:phoneNumber||j?.passengerPhone||''});if(fcm.configured){const tokenRecords=await store.listPushTokens({journeyId});const channelId=['MISSED','HIGH RISK'].includes(status)||kind==='delay-surge'?'railrelay_risk_critical':'railrelay_risk_updates';push=await fcm.sendToTokens({tokens:tokenRecords.map(t=>t.token),title:`RailRelay: ${saved.title}`,body:saved.body||saved.title,channelId,data:{journeyId:String(journeyId),status:String(status),kind:String(kind||'alert')}});for(const bad of push.invalidTokens||[])await store.deletePushToken(bad).catch(()=>{});}}res.status(201).json({...saved,sns,fcm:push})},'store'));
 app.get('/api/alerts/:id',route(async(req,res)=>res.json({alerts:await store.listAlerts(req.params.id),storeMode:store.mode}),'store'));
 app.post('/api/monitor/run',route(async(req,res)=>res.json(await runMonitorCycle({store,notifier,fetchStatus:params=>fetchTrainLiveStatus(params),forceAll:Boolean(req.body?.forceAll)})),'monitor'));
 

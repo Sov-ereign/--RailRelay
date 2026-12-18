@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createNotifier, createStore, getAwsStatus } from './aws.js';
 import { createRailRadarClient, isValidTrainIdentifier } from './railradar.js';
 import { createWeatherClient } from './weather.js';
+import { findConnectingRoutes } from './connectingRoutes.js';
 import { runMonitorCycle } from '../aws/monitor.mjs';
 
 export const app=express();
@@ -134,7 +135,48 @@ app.post('/api/stations/coordinates',route(async(req,res)=>{
  const unresolved=requested.filter(st=>!coords[st.code]).map(st=>st.code);
  res.json({available:Object.keys(coords).length>0,coords,unresolved,source:railClient.hasApiKey()?'railradar':'unconfigured'});
 }));
-app.post('/api/journeys/plan',route(async(req,res)=>res.json(await rail('/journeys/plan',{method:'POST',body:req.body}))));
+app.post('/api/journeys/plan',route(async(req,res)=>{
+ const body=req.body||{};
+ const response=await rail('/journeys/plan',{method:'POST',body});
+ const stops=Array.isArray(body.stops)?body.stops:[];
+ const maxTransfers=Number(body.maxTransfers??1);
+ const segment=response?.data?.segments?.[0];
+ const plan=segment?.plan;
+ const hasDirect=Array.isArray(plan?.direct)&&plan.direct.length>0;
+ const hasItineraries=Array.isArray(plan?.itineraries)&&plan.itineraries.length>0;
+ if(maxTransfers>=1&&stops.length>=2&&!hasDirect&&!hasItineraries){
+  try{
+   const fallback=await findConnectingRoutes({
+    rail,
+    fromCode:stops[0],
+    toCode:stops[stops.length-1],
+    date:body.date||new Date().toISOString().slice(0,10),
+    minTransferMinutes:Number(body.minTransferMinutes||10),
+    maxItineraries:Math.min(20,Math.max(4,Number(body.maxItineraries||12))),
+   });
+   if(fallback.itineraries.length>0){
+    const nextPlan={
+     ...(plan||{from:fallback.from,to:fallback.to,date:body.date,direct:[]}),
+     itineraries:fallback.itineraries,
+     count:fallback.itineraries.length,
+     bestHub:fallback.bestHub,
+     hubsChecked:fallback.hubsChecked,
+     fallbackSource:'hub-discovery',
+    };
+    const nextSegments=Array.isArray(response?.data?.segments)&&response.data.segments.length
+     ?[{...segment,plan:nextPlan},...response.data.segments.slice(1)]
+     :[{from:stops[0],to:stops[stops.length-1],date:body.date,plan:nextPlan}];
+    return res.json({
+     ...response,
+     data:{...(response.data||{}),segments:nextSegments},
+    });
+   }
+  }catch{
+   // Return original RailRadar response if hub discovery fails (e.g. quota limit).
+  }
+ }
+ return res.json(response);
+}));
 const hhmm=v=>{const m=String(v||'').match(/(\d{2}:\d{2})/);return m?m[1]:null};
 const toMins=v=>{const m=hhmm(v);if(!m)return null;const [h,min]=m.split(':').map(Number);return h*60+min};
 const addMins=(v,d)=>{const t=toMins(v);if(t===null)return null;const m=((t+Number(d||0))%1440+1440)%1440;return `${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`};

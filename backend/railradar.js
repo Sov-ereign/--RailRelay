@@ -122,7 +122,9 @@ export function createRailRadarClient({
   for (const [key, value] of Object.entries(options.query || {})) {
    if (value !== undefined && value !== '') url.searchParams.set(key, String(value));
   }
-  const cacheKey = url.toString();
+  const cacheKey = options.body
+   ? `${options.method || 'GET'}:${url.toString()}:${JSON.stringify(options.body)}`
+   : `${options.method || 'GET'}:${url.toString()}`;
   const cached = cache.get(cacheKey);
   if (!options.bypassCache && cached && now() - cached.time < (options.cacheMsOverride || cacheMs)) {
    return { ...cached.body, _cached: true, _cachedAt: cached.time, _quota: quota };

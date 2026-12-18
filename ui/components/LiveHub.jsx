@@ -167,11 +167,16 @@ function getAlarmNotificationId(train, stopCode) {
 }
 
 export default function LiveHub({onSave,initialSearch='',onInitialSearchUsed}){
- const [mode,setMode]=useState('find'),[from,setFrom]=useState(''),[to,setTo]=useState(''),[date,setDate]=useState(new Date().toISOString().slice(0,10)),[trainNo,setTrainNo]=useState(''),[station,setStation]=useState(''),[options,setOptions]=useState([]),[results,setResults]=useState([]),[live,setLive]=useState(null),[schedule,setSchedule]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[selected,setSelected]=useState(''),[alarmStop,setAlarmStop]=useState(''),[alarmMinutes,setAlarmMinutes]=useState(15),[alarmArmed,setAlarmArmed]=useState(false),[selectedNearbyKey,setSelectedNearbyKey]=useState(''),[plannerPicks,setPlannerPicks]=useState({from:null,to:null}),[plannerStations,setPlannerStations]=useState({from:'',to:''}),[unencodedStationInput,setUnencodedStationInput]=useState('');
+ const [mode,setMode]=useState('find'),[from,setFrom]=useState(''),[to,setTo]=useState(''),[date,setDate]=useState(new Date().toISOString().slice(0,10)),[trainNo,setTrainNo]=useState(''),[station,setStation]=useState(''),[options,setOptions]=useState([]),[results,setResults]=useState([]),[live,setLive]=useState(null),[schedule,setSchedule]=useState(null),[error,setErrorMessage]=useState(''),[feedbackVersion,setFeedbackVersion]=useState(0),[busy,setBusy]=useState(false),[selected,setSelected]=useState(''),[alarmStop,setAlarmStop]=useState(''),[alarmMinutes,setAlarmMinutes]=useState(15),[alarmArmed,setAlarmArmed]=useState(false),[selectedNearbyKey,setSelectedNearbyKey]=useState(''),[plannerPicks,setPlannerPicks]=useState({from:null,to:null}),[plannerStations,setPlannerStations]=useState({from:'',to:''}),[unencodedStationInput,setUnencodedStationInput]=useState('');
+ const setError=message=>{setErrorMessage(message);if(message)setFeedbackVersion(version=>version+1)};
  const autoTrackedTrainRef=useRef('');
  const pickSeqRef=useRef(0);
  const onInitialSearchUsedRef=useRef(onInitialSearchUsed);
  onInitialSearchUsedRef.current=onInitialSearchUsed;
+ useEffect(()=>{
+  if(!error||!window.matchMedia('(min-width: 761px)').matches)return;
+  window.scrollTo({top:0,behavior:'smooth'});
+ },[error,feedbackVersion]);
  const searchStations=async q=>{if(q.length<2)return;try{const r=await apiFetch('/api/stations?q='+encodeURIComponent(q));const j=await r.json();setOptions(j.data||[])}catch{}};
  useEffect(()=>{
   const query=String(initialSearch||'').trim();

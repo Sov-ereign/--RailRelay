@@ -6,6 +6,62 @@ const MAX_ITINERARIES = 12;
 const PREFERRED_MAX_WAIT_MINUTES = 180;
 const MAX_WAIT_MINUTES = 360;
 
+/**
+ * Return current Indian Standard Time (UTC+05:30) date, clock string, and minutes since midnight.
+ * Avoids host-timezone or Intl midnight-24 quirks on UTC Lambda runtimes.
+ */
+export function getIstNow(nowMs = Date.now()) {
+  const ist = new Date(nowMs + 330 * 60_000);
+  const y = ist.getUTCFullYear();
+  const m = String(ist.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(ist.getUTCDate()).padStart(2, '0');
+  const hours = ist.getUTCHours();
+  const mins = ist.getUTCMinutes();
+  return {
+    date: `${y}-${m}-${d}`,
+    minutes: hours * 60 + mins,
+    clock: `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`,
+  };
+}
+
+export function resolveMinDepartureMinutes({ date, onlyUpcoming = false, minDepartureMinutes = null, nowMs = Date.now() } = {}) {
+  if (!onlyUpcoming) return null;
+  if (minDepartureMinutes !== null && minDepartureMinutes !== undefined && minDepartureMinutes !== '' && Number.isFinite(Number(minDepartureMinutes))) {
+    return Number(minDepartureMinutes);
+  }
+  const ist = getIstNow(nowMs);
+  const cleanDate = String(date || '').trim().slice(0, 10);
+  if (!cleanDate || cleanDate === ist.date) return ist.minutes;
+  return null;
+}
+
+export function isDepartingAtOrAfter(entry, minMinutes, searchDate = '') {
+  if (!Number.isFinite(minMinutes)) return true;
+  const entryDate = String(entry?.from?.date || entry?.date || '').trim().slice(0, 10);
+  const cleanSearchDate = String(searchDate || '').trim().slice(0, 10);
+  if (entryDate && cleanSearchDate) {
+    if (entryDate > cleanSearchDate) return true;
+    if (entryDate < cleanSearchDate) return false;
+  }
+  const dep = parseClockMinutes(entry?.from?.departure || entry?.departure || entry?.live?.expectedDeparture);
+  if (dep === null) return true;
+  const delay = Math.max(0, Number(entry?.expectedDelayMinutes ?? entry?.live?.delayMinutes ?? 0) || 0);
+  return dep + delay >= minMinutes;
+}
+
+export function filterUpcomingTrains(trains = [], minMinutes, searchDate = '') {
+  if (!Array.isArray(trains) || !Number.isFinite(minMinutes)) return Array.isArray(trains) ? trains : [];
+  return trains.filter(t => isDepartingAtOrAfter(t, minMinutes, searchDate));
+}
+
+export function filterUpcomingItineraries(itineraries = [], minMinutes, searchDate = '') {
+  if (!Array.isArray(itineraries) || !Number.isFinite(minMinutes)) return Array.isArray(itineraries) ? itineraries : [];
+  return itineraries.filter(it => {
+    const firstLeg = Array.isArray(it?.legs) ? it.legs[0] : null;
+    return firstLeg ? isDepartingAtOrAfter(firstLeg, minMinutes, searchDate) : true;
+  });
+}
+
 function parseClockMinutes(value) {
   const match = String(value || '').trim().match(/(\d{1,2}):(\d{2})/);
   if (!match) return null;
@@ -256,10 +312,12 @@ export function buildConnectingItineraries({
   minTransferMinutes = 10,
   maxWaitMinutes = MAX_WAIT_MINUTES,
   maxPerHub = 6,
+  minDepartureMinutes = null,
 }) {
   const firstLegs = leg1Trains
     .map(raw => normalizeBetweenLeg(raw, fromStation, hub, date))
-    .filter(Boolean);
+    .filter(Boolean)
+    .filter(leg => isDepartingAtOrAfter(leg, minDepartureMinutes, date));
   const secondLegs = leg2Trains
     .map(raw => normalizeBetweenLeg(raw, hub, toStation, date))
     .filter(Boolean);
@@ -319,7 +377,11 @@ export async function findConnectingRoutes({
   minTransferMinutes = 10,
   maxItineraries = MAX_ITINERARIES,
   maxHubs = MAX_HUBS_TO_QUERY,
+  onlyUpcoming = false,
+  minDepartureMinutes = null,
+  nowMs = Date.now(),
 }) {
+  const cutoffMins = resolveMinDepartureMinutes({ date, onlyUpcoming, minDepartureMinutes, nowMs });
   const from = normalizeCode(fromCode);
   const to = normalizeCode(toCode);
   if (!from || !to || from === to) {
@@ -448,6 +510,7 @@ export async function findConnectingRoutes({
         toStation,
         date,
         minTransferMinutes: effectiveMinWait,
+        minDepartureMinutes: cutoffMins,
       });
       allItineraries.push(...found);
     } catch {
@@ -456,20 +519,20 @@ export async function findConnectingRoutes({
   }
 
   // Deduplicate and rank strictly fastest-first across all hubs Y!
-  const deduped = [];
-  const seen = new Set();
-  allItineraries.sort((a, b) => a.totalDurationMinutes - b.totalDurationMinutes);
-  for (const item of allItineraries) {
-    const key = `${item.legs[0].train.number}|${item.hub.code}|${item.legs[1].train.number}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    deduped.push(item);
-    if (deduped.length >= maxItineraries) break;
-  }
+  // For identical train pairs that share multiple hubs (e.g. DDJ and SDAH), prefer the hub
+  // with less riding time / no backtracking (DDJ over SDAH) instead of filtering it out on wait alone.
+  const allSorted = [...allItineraries].sort(compareItineraries);
+  const tightAll = allSorted.filter(it => it.transfers.every(t => Number(t.waitMinutes || 0) <= PREFERRED_MAX_WAIT_MINUTES));
+  const bestTightTotal = tightAll.length ? Number(tightAll[0].totalDurationMinutes ?? Infinity) : Infinity;
+  const candidatePool = tightAll.length
+    ? allSorted.filter(
+        it =>
+          it.transfers.every(t => Number(t.waitMinutes || 0) <= PREFERRED_MAX_WAIT_MINUTES) ||
+          Number(it.totalDurationMinutes ?? Infinity) <= bestTightTotal
+      )
+    : allSorted;
 
-  // Prefer realistic transfer waits (<= 3h); only keep 3-6h waits if nothing tighter exists.
-  const tight = deduped.filter(it => it.transfers.every(t => Number(t.waitMinutes || 0) <= PREFERRED_MAX_WAIT_MINUTES));
-  const finalItineraries = (tight.length ? tight : deduped).slice(0, maxItineraries);
+  const finalItineraries = deduplicateAndSortItineraries(candidatePool, maxItineraries);
   const bestHub = finalItineraries[0]?.hub || null;
   return {
     itineraries: finalItineraries,
@@ -478,6 +541,42 @@ export async function findConnectingRoutes({
     from: fromStation,
     to: toStation,
   };
+}
+
+export function rideDurationOf(itinerary) {
+  const legs = Array.isArray(itinerary?.legs) ? itinerary.legs : [];
+  if (!legs.length) return Infinity;
+  return legs.reduce((sum, leg) => {
+    const dur = Number(leg?.durationMinutes);
+    return sum + (Number.isFinite(dur) && dur > 0 ? dur : 0);
+  }, 0);
+}
+
+export function compareItineraries(a, b) {
+  const da = Number.isFinite(Number(a?.totalDurationMinutes)) ? Number(a.totalDurationMinutes) : 99999;
+  const db = Number.isFinite(Number(b?.totalDurationMinutes)) ? Number(b.totalDurationMinutes) : 99999;
+  if (da !== db) return da - db;
+  const ra = rideDurationOf(a);
+  const rb = rideDurationOf(b);
+  if (ra !== rb) return ra - rb;
+  const distA = Number.isFinite(Number(a?.hub?.estimatedDistanceKm)) ? Number(a.hub.estimatedDistanceKm) : Infinity;
+  const distB = Number.isFinite(Number(b?.hub?.estimatedDistanceKm)) ? Number(b.hub.estimatedDistanceKm) : Infinity;
+  if (distA !== distB) return distA - distB;
+  return maxWaitMinutesOf(a) - maxWaitMinutesOf(b);
+}
+
+function deduplicateAndSortItineraries(itineraries, maxItineraries = MAX_ITINERARIES) {
+  const sorted = [...itineraries].sort(compareItineraries);
+  const deduped = [];
+  const seenTrainPairs = new Set();
+  for (const item of sorted) {
+    const legNums = (item.legs || []).map(l => String(l?.train?.number || '').trim()).join('>');
+    if (!legNums || seenTrainPairs.has(legNums)) continue;
+    seenTrainPairs.add(legNums);
+    deduped.push(item);
+    if (deduped.length >= maxItineraries) break;
+  }
+  return deduped;
 }
 
 /** Detect whether a transfer requires leaving one station for another (e.g. RHA -> BDZ by road) or has mismatched legs. */
@@ -512,7 +611,7 @@ export function shouldRunHubDiscovery(planItineraries = []) {
   if (!Array.isArray(planItineraries) || !planItineraries.length) return true;
   const sameStation = planItineraries.filter(it => !hasCrossStationTransfer(it));
   if (!sameStation.length) return true;
-  const best = [...sameStation].sort((a, b) => (a.totalDurationMinutes || 99999) - (b.totalDurationMinutes || 99999))[0];
+  const best = [...sameStation].sort(compareItineraries)[0];
   return (
     maxWaitMinutesOf(best) > 90 ||
     best?.transfers?.some(t => t?.longWait) ||
@@ -522,7 +621,8 @@ export function shouldRunHubDiscovery(planItineraries = []) {
 
 /**
  * Merge RailRadar planner itineraries with hub-discovered itineraries, dropping road/station-change hops
- * and 3h+ layovers whenever clean, faster same-station connections exist.
+ * and 3h+ layovers whenever clean, faster same-station connections exist, and choosing the closest
+ * non-backtracking hub for each train pair.
  */
 export function mergeAndRankConnectingItineraries(railItineraries = [], discoveredItineraries = [], maxItineraries = MAX_ITINERARIES) {
   const all = [
@@ -537,25 +637,16 @@ export function mergeAndRankConnectingItineraries(railItineraries = [], discover
   const tightWait = pool.filter(
     it => !it?.transfers?.some(t => t?.longWait) && maxWaitMinutesOf(it) <= PREFERRED_MAX_WAIT_MINUTES
   );
-  const filtered = tightWait.length ? tightWait : pool;
+  const bestTightTotal = tightWait.length
+    ? Math.min(...tightWait.map(it => Number(it?.totalDurationMinutes ?? Infinity)))
+    : Infinity;
+  const filtered = tightWait.length
+    ? pool.filter(
+        it =>
+          (!it?.transfers?.some(t => t?.longWait) && maxWaitMinutesOf(it) <= PREFERRED_MAX_WAIT_MINUTES) ||
+          Number(it?.totalDurationMinutes ?? Infinity) <= bestTightTotal
+      )
+    : pool;
 
-  const sorted = [...filtered].sort((a, b) => {
-    const da = Number.isFinite(Number(a?.totalDurationMinutes)) ? Number(a.totalDurationMinutes) : 99999;
-    const db = Number.isFinite(Number(b?.totalDurationMinutes)) ? Number(b.totalDurationMinutes) : 99999;
-    return da - db || maxWaitMinutesOf(a) - maxWaitMinutesOf(b);
-  });
-
-  const deduped = [];
-  const seen = new Set();
-  for (const item of sorted) {
-    const legNums = (item.legs || []).map(l => String(l?.train?.number || '').trim()).join('>');
-    const hubs = (item.transfers || []).map(t => normalizeCode(t?.station?.code)).join(',');
-    const key = `${legNums}|${hubs}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    deduped.push(item);
-    if (deduped.length >= maxItineraries) break;
-  }
-
-  return deduped;
+  return deduplicateAndSortItineraries(filtered, maxItineraries);
 }

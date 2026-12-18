@@ -17,7 +17,15 @@ import { createNotifier, createStore, getAwsStatus } from './aws.js';
 import { createFcmClient } from './fcm.js';
 import { createRailRadarClient, isValidTrainIdentifier } from './railradar.js';
 import { createWeatherClient } from './weather.js';
-import { findConnectingRoutes, mergeAndRankConnectingItineraries, shouldRunHubDiscovery } from './connectingRoutes.js';
+import {
+  filterUpcomingItineraries,
+  filterUpcomingTrains,
+  findConnectingRoutes,
+  getIstNow,
+  mergeAndRankConnectingItineraries,
+  resolveMinDepartureMinutes,
+  shouldRunHubDiscovery,
+} from './connectingRoutes.js';
 import { runMonitorCycle } from '../aws/monitor.mjs';
 
 const hhmm = v => { const m = String(v || '').match(/(\d{2}:\d{2})/); return m ? m[1] : null; };
@@ -413,7 +421,18 @@ export function createApp({
     res.set('Cache-Control', 'public, max-age=300');
     return res.json(result);
   }, 'openstreetmap'));
-  appInstance.get('/api/trains/between/:from/:to', route(async (req, res) => res.json(await rail(`/trains/between/${encodeURIComponent(req.params.from)}/${encodeURIComponent(req.params.to)}`, { query: { date: req.query.date, live: req.query.live || 'true', byCity: req.query.byCity } }))));
+  appInstance.get('/api/trains/between/:from/:to', route(async (req, res) => {
+    const response = await rail(`/trains/between/${encodeURIComponent(req.params.from)}/${encodeURIComponent(req.params.to)}`, { query: { date: req.query.date, live: req.query.live || 'true', byCity: req.query.byCity } });
+    const onlyUpcoming = req.query.onlyUpcoming === 'true' || req.query.onlyUpcoming === '1';
+    const cutoffMins = resolveMinDepartureMinutes({ date: req.query.date, onlyUpcoming, minDepartureMinutes: req.query.minDepartureMinutes });
+    if (cutoffMins === null) return res.json(response);
+    const trains = Array.isArray(response?.data?.trains) ? response.data.trains : (Array.isArray(response?.trains) ? response.trains : []);
+    const filtered = filterUpcomingTrains(trains, cutoffMins, req.query.date);
+    if (Array.isArray(response?.data?.trains)) {
+      return res.json({ ...response, data: { ...response.data, trains: filtered, totalAllDay: trains.length, onlyUpcoming: true, cutoffClock: getIstNow().clock } });
+    }
+    return res.json({ ...response, trains: filtered, totalAllDay: trains.length, onlyUpcoming: true, cutoffClock: getIstNow().clock });
+  }));
   appInstance.get('/api/trains/:number/live', validateTrainParam, route(async (req, res) => {
     const response = await rail(`/trains/${encodeURIComponent(req.params.number)}/live`, { query: { authoritative: req.query.authoritative || 'true' }, bypassCache: req.query.authoritative === 'true' });
     const data = response.data || response;
@@ -490,34 +509,44 @@ export function createApp({
     const stops = Array.isArray(body.stops) ? body.stops : [];
     const maxTransfers = Number(body.maxTransfers ?? 1);
     const limit = Math.min(20, Math.max(4, Number(body.maxItineraries || 12)));
+    const planDate = body.date || getIstNow().date;
+    const onlyUpcoming = body.onlyUpcoming === true || body.onlyUpcoming === 'true' || body.onlyUpcoming === '1';
+    const cutoffMins = resolveMinDepartureMinutes({ date: planDate, onlyUpcoming, minDepartureMinutes: body.minDepartureMinutes });
     const segment = response?.data?.segments?.[0];
     const plan = segment?.plan;
-    const hasDirect = Array.isArray(plan?.direct) && plan.direct.length > 0;
-    const railItineraries = Array.isArray(plan?.itineraries) ? plan.itineraries : [];
+    const rawDirect = Array.isArray(plan?.direct) ? plan.direct : [];
+    const direct = cutoffMins !== null ? filterUpcomingTrains(rawDirect, cutoffMins, planDate) : rawDirect;
+    const hasDirect = direct.length > 0;
+    const rawRailItineraries = Array.isArray(plan?.itineraries) ? plan.itineraries : [];
+    const railItineraries = cutoffMins !== null ? filterUpcomingItineraries(rawRailItineraries, cutoffMins, planDate) : rawRailItineraries;
     if (maxTransfers >= 1 && stops.length >= 2 && !hasDirect && shouldRunHubDiscovery(railItineraries)) {
       try {
         const fallback = await findConnectingRoutes({
           rail,
           fromCode: stops[0],
           toCode: stops[stops.length - 1],
-          date: body.date || new Date().toISOString().slice(0, 10),
+          date: planDate,
           minTransferMinutes: Number(body.minTransferMinutes || 10),
           maxItineraries: limit,
+          onlyUpcoming,
+          minDepartureMinutes: cutoffMins,
         });
         const merged = mergeAndRankConnectingItineraries(railItineraries, fallback.itineraries, limit);
-        if (merged.length > 0) {
+        if (merged.length > 0 || (cutoffMins !== null && !planError)) {
           const topHub = merged[0]?.hub || merged[0]?.transfers?.[0]?.station || fallback.bestHub || null;
           const nextPlan = {
-            ...(plan || { from: fallback.from, to: fallback.to, date: body.date, direct: [] }),
+            ...(plan || { from: fallback.from, to: fallback.to, date: planDate, direct: [] }),
+            direct,
             itineraries: merged,
             count: merged.length,
             bestHub: topHub,
             hubsChecked: fallback.hubsChecked,
             fallbackSource: 'hub-discovery',
+            onlyUpcoming: cutoffMins !== null,
           };
           const nextSegments = Array.isArray(response?.data?.segments) && response.data.segments.length
             ? [{ ...segment, plan: nextPlan }, ...response.data.segments.slice(1)]
-            : [{ from: stops[0], to: stops[stops.length - 1], date: body.date, plan: nextPlan }];
+            : [{ from: stops[0], to: stops[stops.length - 1], date: planDate, plan: nextPlan }];
           return res.json({
             ...(response || { success: true }),
             data: { ...(response?.data || {}), segments: nextSegments },
@@ -528,6 +557,11 @@ export function createApp({
       }
     }
     if (planError) throw planError;
+    if (cutoffMins !== null && plan) {
+      const nextPlan = { ...plan, direct, itineraries: railItineraries, count: railItineraries.length, onlyUpcoming: true };
+      const nextSegments = [{ ...segment, plan: nextPlan }, ...(response?.data?.segments?.slice(1) || [])];
+      return res.json({ ...response, data: { ...response.data, segments: nextSegments } });
+    }
     return res.json(response);
   }));
 

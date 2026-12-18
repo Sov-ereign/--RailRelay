@@ -5,6 +5,8 @@ import {
   findConnectingRoutes,
   findInterchangeStopsFromRoutes,
   findSharedTerminalHubs,
+  mergeAndRankConnectingItineraries,
+  shouldRunHubDiscovery,
 } from '../backend/connectingRoutes.js';
 
 describe('connectingRoutes hub discovery', () => {
@@ -109,5 +111,54 @@ describe('connectingRoutes hub discovery', () => {
     assert.equal(result.itineraries[0].totalDurationMinutes, 117);
     assert.equal(result.itineraries[1].hub.code, 'SDAH');
     assert.equal(result.itineraries[1].totalDurationMinutes, 160);
+  });
+
+  it('rejects RailRadar cross-station road hops and long overnight waits when fast same-station hubs exist', () => {
+    const railCrossStation = [
+      {
+        kind: 'connection',
+        totalDurationMinutes: 447,
+        legs: [
+          { train: { number: '33761' }, from: { code: 'BT', departure: '18:57' }, to: { code: 'RHA', arrival: '20:41' } },
+          { train: { number: '53172' }, from: { code: 'BDZ', departure: '01:39' }, to: { code: 'PDX', arrival: '02:24' } },
+        ],
+        transfers: [
+          {
+            station: { code: 'RHA', name: 'Ranaghat Jn' },
+            waitMinutes: 298,
+            changeStations: { from: { code: 'RHA' }, to: { code: 'BDZ' }, transitMinutes: 180 },
+          },
+        ],
+      },
+      {
+        kind: 'connection',
+        totalDurationMinutes: 1405,
+        legs: [
+          { train: { number: '33761' }, from: { code: 'BT', departure: '18:57' }, to: { code: 'RHA', arrival: '20:41' } },
+          { train: { number: '53180' }, from: { code: 'BDZ', departure: '17:42' }, to: { code: 'PDX', arrival: '18:22' } },
+        ],
+        transfers: [{ station: { code: 'RHA', name: 'Ranaghat Jn' }, waitMinutes: 1261, longWait: true }],
+      },
+    ];
+
+    assert.equal(shouldRunHubDiscovery(railCrossStation), true);
+
+    const discovered = [
+      {
+        kind: 'connection',
+        hub: { code: 'DDJ', name: 'Dum Dum' },
+        totalDurationMinutes: 112,
+        legs: [
+          { train: { number: '33842' }, from: { code: 'BT', departure: '17:23' }, to: { code: 'DDJ', arrival: '17:50' } },
+          { train: { number: '31531' }, from: { code: 'DDJ', departure: '18:02' }, to: { code: 'PDX', arrival: '19:15' } },
+        ],
+        transfers: [{ station: { code: 'DDJ', name: 'Dum Dum' }, waitMinutes: 12 }],
+      },
+    ];
+
+    const merged = mergeAndRankConnectingItineraries(railCrossStation, discovered);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].hub.code, 'DDJ');
+    assert.equal(merged[0].totalDurationMinutes, 112);
   });
 });

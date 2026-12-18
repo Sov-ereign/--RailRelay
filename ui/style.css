@@ -121,7 +121,7 @@ a{color:inherit}
 
 /* Home */
 .home-page{width:100%;min-height:100vh;min-height:100dvh;margin:0;padding:0}
-.winter-hero{position:relative;width:100%;height:auto;min-height:max(calc(100vh + 88px),560px);min-height:max(calc(100dvh + 88px),560px);padding:clamp(112px,14vh,152px) clamp(20px,6vw,90px) calc(106px + env(safe-area-inset-bottom));display:grid;grid-template-rows:minmax(220px,1fr) auto auto auto;gap:15px;overflow:hidden;border:0;border-radius:0;background-color:#e8eaff;box-shadow:none;color:var(--ink);isolation:isolate}
+.winter-hero{position:relative;width:100%;height:auto;min-height:max(calc(100vh + 40px),560px);min-height:max(calc(100dvh + 40px),560px);padding:clamp(112px,14vh,152px) clamp(20px,6vw,90px) calc(196px + env(safe-area-inset-bottom));display:grid;grid-template-rows:minmax(180px,1fr) auto auto auto;gap:15px;overflow:hidden;border:0;border-radius:0;background-color:#e8eaff;box-shadow:none;color:var(--ink);isolation:isolate}
 .winter-hero:before,.winter-hero:after{position:absolute;z-index:-1;inset:-5px;content:'';pointer-events:none}
 .winter-hero:before{background-image:var(--winter-hero-image);background-size:cover;background-position:64% center;background-repeat:no-repeat}
 .winter-hero:after{background:linear-gradient(90deg,rgba(23,34,95,.32),rgba(23,34,95,.1) 56%,transparent 100%),linear-gradient(180deg,rgba(16,28,89,.2),transparent 42%,rgba(229,233,255,.08) 74%,rgba(229,233,255,.2))}
@@ -524,8 +524,8 @@ a{color:inherit}
  .screen-home{height:100vh;height:100dvh;min-height:100vh;min-height:100dvh}
  .content{padding:19px 14px 26px}
  .home-page{min-height:100vh;min-height:100dvh;padding:0}
- .winter-hero{height:auto;min-height:max(calc(100vh + 88px),560px);min-height:max(calc(100dvh + 88px),560px);padding:100px 18px calc(100px + env(safe-area-inset-bottom));grid-template-rows:minmax(220px,1fr) auto auto auto;background-position:center}
- .winter-hero:before{background-position:66% center}
+ .winter-hero{height:auto;min-height:max(calc(100vh + 40px),560px);min-height:max(calc(100dvh + 40px),560px);padding:100px 18px calc(196px + env(safe-area-inset-bottom));grid-template-rows:minmax(180px,1fr) auto auto auto;background-position:center}
+ .winter-hero:before{background-image:url('/images/train-mobile.png');background-size:auto 96%;background-position:74% 25%;filter:none;transform:none}
  .hero-copy{max-width:290px;margin-top:clamp(10px,5vh,42px)}
  .hero-copy h2{font-size:clamp(32px,8vw,42px)}
  .hero-copy p{max-width:260px;font-size:13px}
@@ -613,7 +613,7 @@ a{color:inherit}
  .header-back{width:31px;height:31px}
  .screen-title{padding-left:22px}
  .screen-title h1{font-size:14px}
- .winter-hero{height:auto;min-height:max(calc(100vh + 88px),540px);min-height:max(calc(100dvh + 88px),540px);padding:96px 15px calc(96px + env(safe-area-inset-bottom))}
+ .winter-hero{height:auto;min-height:max(calc(100vh + 40px),540px);min-height:max(calc(100dvh + 40px),540px);padding:96px 15px calc(196px + env(safe-area-inset-bottom))}
  .hero-copy h2{font-size:29px}
  .bottom-nav-item{font-size:9px}
  .bottom-nav-item svg{width:17px;height:17px}
@@ -625,7 +625,7 @@ a{color:inherit}
 
 @media(min-width:761px){
  .home-page{padding:0}
- .winter-hero{min-height:calc(100vh + 88px);min-height:calc(100dvh + 88px)}
+ .winter-hero{min-height:calc(100vh + 40px);min-height:calc(100dvh + 40px)}
  .screen-history .content{padding-top:32px}
  .history-intro{padding:24px 0 25px}
 }

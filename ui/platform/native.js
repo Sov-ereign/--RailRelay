@@ -1,14 +1,67 @@
 import { Capacitor } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import { LocalNotifications } from '@capacitor/local-notifications';
+import { PushNotifications } from '@capacitor/push-notifications';
 import { Share } from '@capacitor/share';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import { Keyboard, KeyboardResize } from '@capacitor/keyboard';
 
+export const NOTIFICATION_CHANNELS = {
+  RISK_CRITICAL: 'railrelay_risk_critical',
+  RISK_UPDATES: 'railrelay_risk_updates',
+  STATION_ALARMS: 'railrelay_station_alarms',
+};
+
+const ANDROID_NOTIFICATION_CHANNELS = [
+  {
+    id: NOTIFICATION_CHANNELS.RISK_CRITICAL,
+    name: 'Critical Connection Alerts',
+    description: 'Urgent alerts for missed connections, high transfer risk, and major delay surges.',
+    importance: 4,
+    visibility: 1,
+    lights: true,
+    lightColor: '#C7F36B',
+    vibration: true,
+  },
+  {
+    id: NOTIFICATION_CHANNELS.RISK_UPDATES,
+    name: 'Connection & Delay Updates',
+    description: 'Updates for moderate transfer risk and recovered connections.',
+    importance: 3,
+    visibility: 1,
+    lights: true,
+    lightColor: '#C7F36B',
+    vibration: true,
+  },
+  {
+    id: NOTIFICATION_CHANNELS.STATION_ALARMS,
+    name: 'Station Approach Reminders',
+    description: 'Local reminders scheduled before arrival at your selected station.',
+    importance: 4,
+    visibility: 1,
+    lights: true,
+    lightColor: '#C7F36B',
+    vibration: true,
+  },
+];
+
 const browserNotificationTimers = new Map();
 
 export const isNative = () => Capacitor.isNativePlatform();
-export async function initializeNativeShell() { if (!isNative()) return; try { await StatusBar.setStyle({ style: Style.Dark }); await StatusBar.setBackgroundColor({ color: '#101412' }); await Keyboard.setResizeMode({ mode: KeyboardResize.Native }); } catch {} }
+
+/**
+ * Create Android notification channels idempotently so push and local alerts route properly.
+ */
+export async function ensureNotificationChannels() {
+  if (!isNative() || Capacitor.getPlatform() !== 'android') return;
+  for (const channel of ANDROID_NOTIFICATION_CHANNELS) {
+    try {
+      await PushNotifications.createChannel(channel);
+    } catch {}
+  }
+}
+
+export async function initializeNativeShell() { if (!isNative()) return; try { await StatusBar.setStyle({ style: Style.Dark }); await StatusBar.setBackgroundColor({ color: '#101412' }); await Keyboard.setResizeMode({ mode: KeyboardResize.Native }); await ensureNotificationChannels(); } catch {} }
 export async function listenForNativeResume(callback) { if (!isNative()) return () => {}; try { const subscription = await App.addListener('appStateChange', ({ isActive }) => { if (isActive) callback(); }); return () => subscription.remove(); } catch { return () => {}; } }
 export async function shareContent({ title, text, url }) { if (isNative()) return Share.share({ title, text, url }); if (navigator.share) return navigator.share({ title, text, url }); if (navigator.clipboard) { await navigator.clipboard.writeText(url || text); return; } throw new Error('Sharing is unavailable on this device.'); }
 export async function getNotificationPermission() { if (isNative()) { try { const p = await LocalNotifications.checkPermissions(); return p.display; } catch { return 'prompt'; } } if (!('Notification' in window)) return 'unsupported'; return Notification.permission; }

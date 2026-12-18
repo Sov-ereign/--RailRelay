@@ -426,6 +426,8 @@ a{color:inherit}
 .add-service{min-height:36px;padding:8px 12px;display:inline-flex;align-items:center;justify-content:center;gap:5px;border:1px solid #d7d8f5;border-radius:11px;background:#f2f2ff;color:var(--indigo);font-size:11px;font-weight:700;white-space:nowrap}
 .route-option-legs{margin:11px 0 0 10px;border-left:1px solid #c8c9f0}
 .option-leg{position:relative;display:flex;align-items:center;gap:10px;padding:9px 0 9px 12px}
+.option-leg-btn{width:100%;border:0;border-radius:10px;background:transparent;color:var(--ink);text-align:left;padding:9px 8px 9px 12px}
+.option-leg-btn:hover{background:#f3f5ff}
 .option-leg>div{flex:1;min-width:0}
 .option-leg>div>b{font-size:12px}
 .option-leg>div>small{display:flex;align-items:center;gap:4px;margin-top:5px;color:var(--muted);font-size:10px;flex-wrap:wrap}

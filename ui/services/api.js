@@ -1,6 +1,19 @@
-const configuredApiOrigin=String(import.meta.env?.VITE_API_BASE_URL||'').trim().replace(/\/$/,'');
+// Vercel serves the React app, while the live API is deployed separately to
+// API Gateway. Without this production fallback, /api/* is rewritten to
+// index.html and callers fail while trying to parse HTML as JSON.
+const productionApiOrigin='https://5dqv2x5ezb.execute-api.ap-south-1.amazonaws.com';
+const configuredApiOrigin=String(
+ import.meta.env?.VITE_API_BASE_URL||(import.meta.env?.PROD?productionApiOrigin:'')
+).trim().replace(/\/$/,'');
 export const apiUrl=path=>`${configuredApiOrigin}${path.startsWith('/')?path:`/${path}`}`;
-export const apiFetch=(path,options)=>fetch(apiUrl(path),options);
+export async function apiFetch(path,options){
+ const response=await fetch(apiUrl(path),options);
+ const contentType=response.headers.get('content-type')||'';
+ if(!contentType.toLowerCase().includes('application/json')){
+  throw new Error('The RailRelay API returned a webpage instead of train data. Check the API base URL and deployment settings.');
+ }
+ return response;
+}
 
 export function apiErrorMessage(body = {}, status = 0) {
  const nested = body?.error && typeof body.error === 'object' ? body.error : null;

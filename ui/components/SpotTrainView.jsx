@@ -3,82 +3,27 @@ import { ArrowLeft, ChevronRight, LocateFixed, Menu, RefreshCw, Search, TrainFro
 import LiveTrackView from './LiveTrackView.jsx';
 import { apiErrorMessage, apiFetch } from '../services/api.js';
 import { extractCoachPositionText, getStopCode, getStopName } from '../domain/liveTrack.js';
-import { cancelDeviceNotification, scheduleDeviceNotification, shareContent } from '../platform/native.js';
+import { shareContent } from '../platform/native.js';
+import {
+  armTrainAlarm,
+  cancelTrainAlarm,
+  DEFAULT_ALARM_LEAD,
+  formatClockLabel,
+  getArmedAlarm,
+  getTrainAlarmSnapshot,
+  pickDefaultAlarmStop,
+  playAlarmSound,
+  stopAlarmSound,
+  subscribeTrainAlarms,
+} from '../services/trainAlarm.js';
 
 const LIVE_POLL_MS = 5 * 60 * 1000;
-
-function parseClockMinutes(value) {
-  if (typeof value !== 'string' && typeof value !== 'number') return null;
-  const match = String(value).trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
-  if (!match) return null;
-  const hours = Number(match[1]);
-  const minutes = Number(match[2]);
-  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
-  return { hours, minutes, totalMinutes: hours * 60 + minutes };
-}
-
-function parseIsoDateParts(value) {
-  if (typeof value !== 'string') return null;
-  const match = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const utc = new Date(Date.UTC(year, month - 1, day));
-  if (utc.getUTCFullYear() !== year || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) return null;
-  return { year, month, day };
-}
 
 function hhmm(value) {
   const m = String(value || '').match(/(\d{1,2}:\d{2})/);
   if (!m) return '00:00';
   const [h, min] = m[1].split(':');
   return `${h.padStart(2, '0')}:${min}`;
-}
-
-function getAlarmNotificationId(train, stopCode) {
-  const key = `${train}-${stopCode}`;
-  let hash = 0;
-  for (let i = 0; i < key.length; i += 1) {
-    hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0;
-  }
-  return ((hash >>> 0) % 2147483647) + 1;
-}
-
-function resolveAlarmEtaDate({ eta, stop, route = [], stopIndex = -1, journeyDate = '' }) {
-  if (typeof eta !== 'string' || !eta.trim()) return null;
-  const rawEta = eta.trim();
-  if (/^\d{4}-\d{2}-\d{2}[T\s]\d{1,2}:\d{2}/.test(rawEta)) {
-    const parsed = new Date(rawEta);
-    return Number.isNaN(parsed.getTime()) ? null : parsed;
-  }
-  const etaClock = parseClockMinutes(rawEta);
-  if (!etaClock) return null;
-  const explicitStopDate = parseIsoDateParts(stop?.date || stop?.arrivalDate);
-  if (explicitStopDate) {
-    return new Date(explicitStopDate.year, explicitStopDate.month - 1, explicitStopDate.day, etaClock.hours, etaClock.minutes, 0, 0);
-  }
-  const baseDate = parseIsoDateParts(journeyDate) || parseIsoDateParts(new Date().toISOString().slice(0, 10));
-  let dayOffset = 0;
-  const startDay = Number(route[0]?.day);
-  const stopDay = Number(stop?.day);
-  if (stop?.day != null && Number.isFinite(stopDay)) {
-    dayOffset = Number.isFinite(startDay) ? Math.max(0, stopDay - startDay) : Math.max(0, stopDay);
-  } else if (route.length > 0) {
-    const targetIdx = stopIndex >= 0 ? stopIndex : route.length - 1;
-    let prevMins = null;
-    for (let i = 0; i <= targetIdx && i < route.length; i += 1) {
-      const s = route[i];
-      const candidates = i === 0 ? [s?.scheduledDeparture || s?.expectedDeparture] : [s?.scheduledArrival || rawEta];
-      for (const candidate of candidates) {
-        const parsed = parseClockMinutes(candidate);
-        if (!parsed) continue;
-        if (prevMins !== null && parsed.totalMinutes < prevMins) dayOffset += 1;
-        prevMins = parsed.totalMinutes;
-      }
-    }
-  }
-  return new Date(baseDate.year, baseDate.month - 1, baseDate.day + dayOffset, etaClock.hours, etaClock.minutes, 0, 0);
 }
 
 export default function SpotTrainView({
@@ -99,8 +44,8 @@ export default function SpotTrainView({
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [alarmStop, setAlarmStop] = useState('');
-  const [alarmMinutes, setAlarmMinutes] = useState(15);
-  const [alarmArmed, setAlarmArmed] = useState(false);
+  const [alarmMinutes, setAlarmMinutes] = useState(DEFAULT_ALARM_LEAD);
+  const [alarmState, setAlarmState] = useState(() => getTrainAlarmSnapshot());
   const loadSeqRef = useRef(0);
   const loadedTrainRef = useRef('');
   const activeTrainFromJourney = activeJourney?.legs?.[0]?.train || '';
@@ -120,7 +65,6 @@ export default function SpotTrainView({
     setSchedule(null);
     setCoachText('');
     setAlarmStop('');
-    setAlarmArmed(false);
     setLoading(true);
     setError('');
 
@@ -202,15 +146,17 @@ export default function SpotTrainView({
   const detail = live || schedule;
   const route = live?.route || schedule?.route || [];
 
-  useEffect(() => {
-    if (!alarmStop && route.length) {
-      setAlarmStop(getStopCode(route[route.length - 1]) || '');
-    }
-  }, [route, alarmStop]);
+  useEffect(() => subscribeTrainAlarms(setAlarmState), []);
 
   useEffect(() => {
-    setAlarmArmed(false);
-  }, [selected, alarmStop, alarmMinutes]);
+    if (!route.length) return;
+    if (!alarmStop || !route.some(s => getStopCode(s) === alarmStop)) {
+      setAlarmStop(pickDefaultAlarmStop(route, { train: selected, activeJourney }));
+    }
+  }, [route, alarmStop, selected, activeJourney]);
+
+  const armedAlarm = getArmedAlarm(selected, alarmStop);
+  const alarmArmed = Boolean(armedAlarm && Number(armedAlarm.minutesBefore) === Number(alarmMinutes));
 
   const refreshLive = async () => {
     if (!selected) return;
@@ -245,25 +191,24 @@ export default function SpotTrainView({
   };
 
   const handleAlarm = async () => {
-    if (!alarmStop) return onNotify('Choose a stop for the reminder.');
+    if (!alarmStop) return onNotify('Choose a destination or intermediate stop for the alarm.');
     const stopIndex = route.findIndex(s => getStopCode(s) === alarmStop);
     const stop = stopIndex >= 0 ? route[stopIndex] : null;
-    const eta = stop?.expectedArrival || stop?.scheduledArrival || stop?.arrival;
-    if (!stop || !eta) return onNotify('No arrival estimate is available for this stop yet.');
-    const etaDate = resolveAlarmEtaDate({ eta, stop, route, stopIndex, journeyDate: live?.startDate || today });
-    if (!etaDate) return onNotify('No valid arrival estimate is available for this stop yet.');
-    const at = new Date(etaDate.getTime() - alarmMinutes * 60000);
     try {
-      await scheduleDeviceNotification({
-        id: getAlarmNotificationId(selected, alarmStop),
-        title: 'Your train is approaching',
-        body: `${getStopName(stop)} is about ${alarmMinutes} minutes away.`,
-        at,
+      const scheduled = await armTrainAlarm({
+        train: selected,
+        trainName: live?.trainName || detail?.train?.name || '',
+        stop,
+        route,
+        stopIndex,
+        journeyDate: live?.startDate || today,
+        minutesBefore: alarmMinutes,
       });
-      setAlarmArmed(true);
-      onNotify(`Reminder set for ${getStopName(stop)} (${alarmMinutes}m before).`);
+      onNotify(
+        `Alarm set for ${getStopName(stop)} · rings at ${formatClockLabel(scheduled.triggerAtMs)} (${alarmMinutes}m before).`
+      );
     } catch (e) {
-      onNotify(e?.message || 'Could not schedule reminder.');
+      onNotify(e?.message || 'Could not schedule alarm.');
     }
   };
 
@@ -271,11 +216,21 @@ export default function SpotTrainView({
     if (!selected || !alarmStop) return;
     const stop = route.find(s => getStopCode(s) === alarmStop);
     try {
-      await cancelDeviceNotification(getAlarmNotificationId(selected, alarmStop));
-      setAlarmArmed(false);
-      onNotify(stop ? `Reminder cancelled for ${getStopName(stop)}.` : 'Reminder cancelled.');
+      await cancelTrainAlarm({ train: selected, stopCode: alarmStop });
+      onNotify(stop ? `Alarm cancelled for ${getStopName(stop)}.` : 'Alarm cancelled.');
     } catch (e) {
-      onNotify(e?.message || 'Could not cancel reminder.');
+      onNotify(e?.message || 'Could not cancel alarm.');
+    }
+  };
+
+  const handleTestSound = async () => {
+    if (alarmState.previewPlaying) {
+      stopAlarmSound();
+      return;
+    }
+    const res = await playAlarmSound({ preview: true });
+    if (!res?.started) {
+      onNotify('Audio playback was blocked by browser — tap once on the page and check device volume.');
     }
   };
 
@@ -447,6 +402,9 @@ export default function SpotTrainView({
         alarmMinutes={alarmMinutes}
         setAlarmMinutes={setAlarmMinutes}
         alarmArmed={alarmArmed}
+        armedAlarm={armedAlarm}
+        previewPlaying={alarmState.previewPlaying}
+        onTestSound={handleTestSound}
         onSetAlarm={handleAlarm}
         onCancelAlarm={handleCancelAlarm}
       />

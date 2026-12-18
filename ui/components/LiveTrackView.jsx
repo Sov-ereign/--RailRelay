@@ -14,6 +14,7 @@ import {
   Share2,
   TrainFront,
   TriangleAlert,
+  Volume2,
 } from 'lucide-react';
 import {
   buildStationDirectionsUrl,
@@ -28,8 +29,13 @@ import {
 } from '../domain/liveTrack.js';
 import { apiFetch } from '../services/api.js';
 import { formatDistance, watchCoordinates } from '../services/location.js';
-
-const ALARM_LEADS = [5, 10, 15, 30];
+import {
+  ALARM_LEADS,
+  formatClockLabel,
+  getStopArrivalCandidate,
+  playAlarmSound,
+  stopAlarmSound,
+} from '../services/trainAlarm.js';
 
 export default function LiveTrackView({
   selected,
@@ -49,6 +55,9 @@ export default function LiveTrackView({
   alarmMinutes,
   setAlarmMinutes,
   alarmArmed,
+  armedAlarm = null,
+  previewPlaying = false,
+  onTestSound,
   onSetAlarm,
   onCancelAlarm,
   panelRef,
@@ -371,43 +380,91 @@ export default function LiveTrackView({
             )}
           </div>
 
-          {alarmOpen && (
-            <div className="wimt-alarm-drawer">
-              <label className="wimt-alarm-select">
-                <span>REMIND BEFORE STOP</span>
-                <select value={alarmStop} onChange={e => setAlarmStop(e.target.value)}>
-                  {route.map((stop, idx) => {
-                    const code = getStopCode(stop);
-                    if (!code) return null;
-                    return (
-                      <option key={code || idx} value={code}>
-                        {getStopName(stop)} ({code})
-                      </option>
-                    );
-                  })}
-                </select>
-              </label>
-              <div className="wimt-alarm-leads">
-                {ALARM_LEADS.map(min => (
+          {alarmOpen && (() => {
+            const selectableStops = route.length > 1 ? route.slice(1) : route;
+            const selectedStopObj = route.find(s => getStopCode(s) === alarmStop) || null;
+            const selectedEtaRaw = getStopArrivalCandidate(selectedStopObj);
+            const selectedEtaClock = selectedEtaRaw ? formatClock12(selectedEtaRaw) : '';
+            const handlePreviewClick = onTestSound || (() => (
+              previewPlaying ? stopAlarmSound() : playAlarmSound({ preview: true })
+            ));
+            const buttonLabel = alarmArmed
+              ? `Cancel alarm (${armedAlarm?.minutesBefore || alarmMinutes}m)`
+              : armedAlarm
+                ? `Update alarm (${alarmMinutes}m before)`
+                : `Set alarm (${alarmMinutes}m before)`;
+
+            return (
+              <div className="wimt-alarm-drawer">
+                <label className="wimt-alarm-select">
+                  <span>BEFORE STATION (DEFAULT: DESTINATION)</span>
+                  <select value={alarmStop} onChange={e => setAlarmStop(e.target.value)}>
+                    {selectableStops.map((stop, idx) => {
+                      const code = getStopCode(stop);
+                      if (!code) return null;
+                      const isDest = stop === lastStop;
+                      const etaRaw = getStopArrivalCandidate(stop);
+                      const etaText = etaRaw ? formatClock12(etaRaw) : '';
+                      return (
+                        <option key={code || idx} value={code}>
+                          {getStopName(stop)} ({code}){etaText ? ` · ${etaText}` : ''}{isDest ? ' · Destination' : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+                <div className="wimt-alarm-lead-group">
+                  <span className="wimt-alarm-sub">RING BEFORE ARRIVAL</span>
+                  <div className="wimt-alarm-leads">
+                    {ALARM_LEADS.map(min => (
+                      <button
+                        key={min}
+                        type="button"
+                        className={`wimt-lead-chip ${alarmMinutes === min ? 'active' : ''}`}
+                        onClick={() => setAlarmMinutes(min)}
+                      >
+                        {min}m
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="wimt-alarm-controls">
                   <button
-                    key={min}
                     type="button"
-                    className={`wimt-lead-chip ${alarmMinutes === min ? 'active' : ''}`}
-                    onClick={() => setAlarmMinutes(min)}
+                    className={`wimt-alarm-btn ${alarmArmed ? 'is-armed' : ''}`}
+                    onClick={alarmArmed ? onCancelAlarm : onSetAlarm}
                   >
-                    {min}m
+                    {buttonLabel}
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    className={`wimt-alarm-test ${previewPlaying ? 'is-playing' : ''}`}
+                    onClick={handlePreviewClick}
+                    title="Preview RailRelay loud train alert sound"
+                  >
+                    <Volume2 size={14} aria-hidden="true" />
+                    {previewPlaying ? 'Stop sound' : 'Test sound'}
+                  </button>
+                </div>
+                <div className={`wimt-alarm-meta ${armedAlarm ? 'is-armed' : ''}`}>
+                  {armedAlarm ? (
+                    <span>
+                      Alarm armed for <b>{armedAlarm.stopName} ({armedAlarm.stopCode})</b> · rings at{' '}
+                      <b>{formatClockLabel(armedAlarm.triggerAtMs)}</b> ({armedAlarm.minutesBefore} min before{' '}
+                      {formatClockLabel(armedAlarm.etaMs)} ETA) with RailRelay loud alert.
+                    </span>
+                  ) : selectedStopObj ? (
+                    <span>
+                      Rings <b>{alarmMinutes} min</b> before {getStopName(selectedStopObj)}
+                      {selectedEtaClock ? ` (ETA ${selectedEtaClock})` : ''} using the RailRelay loud train alert.
+                    </span>
+                  ) : (
+                    <span>Select a station along this train&apos;s route and choose 5m, 10m, 15m, or 30m before arrival.</span>
+                  )}
+                </div>
               </div>
-              <button
-                type="button"
-                className={`wimt-alarm-btn ${alarmArmed ? 'is-armed' : ''}`}
-                onClick={alarmArmed ? onCancelAlarm : onSetAlarm}
-              >
-                {alarmArmed ? 'Cancel reminder' : `Remind me ${alarmMinutes} min before`}
-              </button>
-            </div>
-          )}
+            );
+          })()}
         </header>
 
         {hasCoaches && coachesOpen && (

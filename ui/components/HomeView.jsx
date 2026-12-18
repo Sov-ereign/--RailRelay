@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { ChevronRight, Search, SlidersHorizontal, TrainFront } from 'lucide-react';
-import winterTrain from '../assets/winter-train-hero.jpg';
 
 export default function HomeView({journey,statusData,monitoringEnabled,onOpenSearch,onOpenJourney,onQuickTrack}){
  const [query,setQuery]=useState('');
@@ -17,7 +16,7 @@ export default function HomeView({journey,statusData,monitoringEnabled,onOpenSea
   else onOpenSearch(value);
  };
  return <div className="home-page">
-  <section className="winter-hero" style={{'--winter-hero-image':`url(${winterTrain})`}}>
+  <section className="winter-hero" style={{'--winter-hero-image':'url(/images/train-desktop.png)'}}>
    <div className="hero-copy"><h2>Where are you<br/>headed?</h2><p>Stay informed. Travel worry-free.</p></div>
    <div className="hero-search-row">
     <form className="home-search" onSubmit={submit}>

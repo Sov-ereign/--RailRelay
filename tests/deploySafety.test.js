@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import {
   inspectFirebaseConfig,
+  maybeInvokeMonitor,
   mergeLambdaEnv,
+  shouldInvokeMonitor,
   upsertLambda,
   validateLambdaEnv,
 } from '../aws/deploy.mjs';
@@ -519,6 +521,90 @@ test('upsertLambda aborts safely after maxAttempts on persistent revision confli
   );
   assert.equal(getCount, 2);
   assert.equal(configCount, 2);
+});
+
+test('shouldInvokeMonitor enables monitor invocation only for exact --invoke-monitor flag', () => {
+  const prevEnv = process.env.INVOKE_MONITOR;
+  process.env.INVOKE_MONITOR = 'true';
+  try {
+    assert.equal(shouldInvokeMonitor([]), false);
+    assert.equal(shouldInvokeMonitor(['--dry-run']), false);
+    assert.equal(shouldInvokeMonitor(['--invoke']), false);
+    assert.equal(shouldInvokeMonitor(['--monitor']), false);
+    assert.equal(shouldInvokeMonitor(['--invoke-monitor=true']), false);
+    assert.equal(shouldInvokeMonitor(['--invoke-monitor-now']), false);
+    assert.equal(shouldInvokeMonitor(['--other', '--invoke-monitor']), true);
+  } finally {
+    if (prevEnv === undefined) delete process.env.INVOKE_MONITOR; else process.env.INVOKE_MONITOR = prevEnv;
+  }
+});
+
+test('maybeInvokeMonitor skips by default, invokes once on opt-in with warning, and propagates errors', async () => {
+  class FakeInvokeCommand {
+    constructor(input) {
+      this.input = input;
+    }
+  }
+
+  const events = [];
+  const logger = {
+    log: (...args) => events.push({ level: 'log', text: args.join(' ') }),
+    warn: (...args) => events.push({ level: 'warn', text: args.join(' ') }),
+  };
+
+  let invokeCount = 0;
+  const fakeLambda = {
+    async send(cmd) {
+      invokeCount += 1;
+      assert.equal(cmd.input.FunctionName, 'RailRelayMonitor');
+      assert.equal(cmd.input.Payload.toString('utf8'), '{}');
+      return { Payload: Buffer.from(JSON.stringify({ statusCode: 200, body: { checkedJourneys: 1 } })) };
+    },
+  };
+
+  // Default behavior: skip completely
+  const skipRes = await maybeInvokeMonitor({
+    invokeMonitor: false,
+    lambdaClient: fakeLambda,
+    InvokeCommandCtor: FakeInvokeCommand,
+    logger,
+  });
+  assert.deepEqual(skipRes, { invoked: false, skipped: true });
+  assert.equal(invokeCount, 0);
+  assert.equal(events.some(e => e.level === 'log' && /Skipping RailRelayMonitor invocation/.test(e.text)), true);
+
+  // Explicit opt-in: warn first, then invoke exactly once
+  events.length = 0;
+  const runRes = await maybeInvokeMonitor({
+    invokeMonitor: true,
+    lambdaClient: fakeLambda,
+    InvokeCommandCtor: FakeInvokeCommand,
+    logger,
+  });
+  assert.equal(runRes.invoked, true);
+  assert.equal(runRes.skipped, false);
+  assert.equal(runRes.output.statusCode, 200);
+  assert.equal(invokeCount, 1);
+  assert.equal(events[0].level, 'warn');
+  assert.match(events[0].text, /--invoke-monitor/);
+  assert.equal(events[1].level, 'log');
+  assert.match(events[1].text, /Monitor Lambda test invoke:/);
+
+  // Invocation failure is propagated cleanly
+  const failingLambda = {
+    async send() {
+      throw new Error('Lambda invoke failed');
+    },
+  };
+  await assert.rejects(
+    () => maybeInvokeMonitor({
+      invokeMonitor: true,
+      lambdaClient: failingLambda,
+      InvokeCommandCtor: FakeInvokeCommand,
+      logger,
+    }),
+    /Lambda invoke failed/
+  );
 });
 
 test('SNS_SMS_ENABLED=false with valid topic sends topic only and reports smsEnabled=false', async () => {

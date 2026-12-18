@@ -40,6 +40,10 @@ import { pathToFileURL } from 'node:url';
  *   waits, re-fetches the latest Lambda configuration, recomputes the merged environment, and retries
  *   up to `maxAttempts` times. Never retries using a stale environment snapshot.
  * - Environment variable values are never printed by this script; only key names and counts are logged.
+ * Post-deploy monitor invocation:
+ * - Disabled by default so routine deploys do not trigger RailRadar, DynamoDB, SNS, or FCM side effects.
+ * - Pass the exact CLI flag `--invoke-monitor` to run one live RailRelayMonitor invocation after deploy.
+ * - EventBridge scheduled monitoring behavior is unaffected.
  */
 export const CRITICAL_ENV_KEYS = Object.freeze([
  'DYNAMODB_TABLE',
@@ -717,6 +721,34 @@ async function ensureHttpApi(apiLambdaArn, accountId) {
  return api.ApiEndpoint || `https://${apiId}.execute-api.${region}.amazonaws.com`;
 }
 
+export function shouldInvokeMonitor(argv = []) {
+ return Array.isArray(argv) && argv.includes('--invoke-monitor');
+}
+
+export async function maybeInvokeMonitor({
+ invokeMonitor = false,
+ lambdaClient = lambda,
+ InvokeCommandCtor = lambdaSdk?.InvokeCommand,
+ functionName = 'RailRelayMonitor',
+ logger = console
+} = {}) {
+ if (!invokeMonitor) {
+  logger.log(`Skipping ${functionName} invocation (pass --invoke-monitor to run a live post-deploy cycle).`);
+  return { invoked: false, skipped: true };
+ }
+
+ logger.warn(
+  `Warning: --invoke-monitor was supplied; invoking live ${functionName} now (may call RailRadar, write DynamoDB, and dispatch SNS/FCM notifications).`
+ );
+ const invokeRes = await lambdaClient.send(new InvokeCommandCtor({
+  FunctionName: functionName,
+  Payload: Buffer.from(JSON.stringify({}))
+ }));
+ const monitorOutput = JSON.parse(Buffer.from(invokeRes.Payload).toString('utf8'));
+ logger.log('Monitor Lambda test invoke:', JSON.stringify(monitorOutput));
+ return { invoked: true, skipped: false, output: monitorOutput };
+}
+
 async function main() {
  if (!topicArn) {
   throw new Error('SNS_TOPIC_ARN must be set in .env or shell environment before deploying.');
@@ -728,6 +760,7 @@ async function main() {
  events = new eventsSdk.EventBridgeClient({ region });
  apigw = new apigwSdk.ApiGatewayV2Client({ region });
 
+ const invokeMonitor = shouldInvokeMonitor(process.argv.slice(2));
  const removeKeys = parseEnvKeyList(process.env.REMOVE_LAMBDA_ENV_KEYS || '');
  const allowRemoveCritical = process.env.ALLOW_REMOVE_CRITICAL_ENV === 'true';
  const allowPepperChange = process.env.ALLOW_DEVICE_SECRET_PEPPER_CHANGE === 'true';
@@ -805,12 +838,11 @@ async function main() {
   const apiUrl = await ensureHttpApi(apiArn, accountId);
   console.log('API Gateway URL:', apiUrl);
 
-  const invokeRes = await lambda.send(new lambdaSdk.InvokeCommand({
-   FunctionName: 'RailRelayMonitor',
-   Payload: Buffer.from(JSON.stringify({}))
-  }));
-  const monitorOutput = JSON.parse(Buffer.from(invokeRes.Payload).toString('utf8'));
-  console.log('Monitor Lambda test invoke:', JSON.stringify(monitorOutput));
+  await maybeInvokeMonitor({
+   invokeMonitor,
+   lambdaClient: lambda,
+   InvokeCommandCtor: lambdaSdk.InvokeCommand
+  });
 
   const healthRes = await fetch(`${apiUrl}/api/health`);
   const healthBody = await healthRes.json();

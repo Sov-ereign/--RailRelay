@@ -8,6 +8,7 @@ import { mergeServerAlerts, DEFAULT_NOTIFY_PREFS } from '../ui/domain/journey.js
 import {
   NOTIFICATION_CHANNELS,
   cancelDeviceNotification,
+  ensureNotificationChannels,
   getNotificationPermission,
   registerLocalNotificationActionHandler,
   resolveNotificationNavigation,
@@ -50,7 +51,7 @@ test('scheduleDeviceNotification routes native channels, attaches extra, and han
   assert.equal(scheduledCalls.length, 1);
   const futurePayload = scheduledCalls[0].notifications[0];
   assert.equal(futurePayload.id, 42);
-  assert.equal(futurePayload.channelId, 'railrelay_station_alarms');
+  assert.equal(futurePayload.channelId, 'railrelay_station_alarms_v2');
   assert.equal(futurePayload.autoCancel, true);
   assert.deepEqual(futurePayload.extra, { kind: 'station-alarm', train: '12919', targetTab: 'explore' });
   assert.equal(futurePayload.schedule.isExactNotification, false);
@@ -339,4 +340,34 @@ test('NotificationCenter renders pushStatus.error and platform-aware denied copy
   assert.match(nativeHtml, /Blocked in device settings/);
   assert.match(nativeHtml, /notify-push-error/);
   assert.match(nativeHtml, /Push registration unavailable on this device\./);
+});
+
+test('ensureNotificationChannels deletes legacy station channel and creates v2 loud WAV channel', async () => {
+  const deleted = [];
+  const pushChannels = [];
+  const localChannels = [];
+  const fakeLocal = {
+    async deleteChannel(arg) { deleted.push(arg.id); },
+    async createChannel(ch) { localChannels.push(ch); },
+  };
+  const fakePush = {
+    async createChannel(ch) { pushChannels.push(ch); },
+  };
+
+  await ensureNotificationChannels({
+    isNativePlatform: () => true,
+    getPlatform: () => 'android',
+    localNotifications: fakeLocal,
+    pushNotifications: fakePush,
+  });
+
+  assert.deepEqual(deleted, ['railrelay_station_alarms']);
+  assert.deepEqual(
+    pushChannels.map(c => c.id),
+    ['railrelay_risk_critical', 'railrelay_risk_updates', 'railrelay_station_alarms_v2']
+  );
+  assert.equal(localChannels.length, 1);
+  assert.equal(localChannels[0].id, 'railrelay_station_alarms_v2');
+  assert.equal(localChannels[0].sound, 'railrelay_loud_train_alert.wav');
+  assert.equal(localChannels[0].importance, 4);
 });

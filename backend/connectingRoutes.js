@@ -3,6 +3,7 @@ const ROUTE_CACHE_MS = 24 * 60 * 60 * 1000;
 const BETWEEN_CACHE_MS = 10 * 60 * 1000;
 const MAX_HUBS_TO_QUERY = 3;
 const MAX_ITINERARIES = 12;
+const PREFERRED_MAX_WAIT_MINUTES = 180;
 const MAX_WAIT_MINUTES = 360;
 
 function parseClockMinutes(value) {
@@ -466,12 +467,95 @@ export async function findConnectingRoutes({
     if (deduped.length >= maxItineraries) break;
   }
 
-  const bestHub = deduped[0]?.hub || null;
+  // Prefer realistic transfer waits (<= 3h); only keep 3-6h waits if nothing tighter exists.
+  const tight = deduped.filter(it => it.transfers.every(t => Number(t.waitMinutes || 0) <= PREFERRED_MAX_WAIT_MINUTES));
+  const finalItineraries = (tight.length ? tight : deduped).slice(0, maxItineraries);
+  const bestHub = finalItineraries[0]?.hub || null;
   return {
-    itineraries: deduped,
+    itineraries: finalItineraries,
     hubsChecked,
     bestHub,
     from: fromStation,
     to: toStation,
   };
+}
+
+/** Detect whether a transfer requires leaving one station for another (e.g. RHA -> BDZ by road) or has mismatched legs. */
+export function hasCrossStationTransfer(itinerary) {
+  const legs = Array.isArray(itinerary?.legs) ? itinerary.legs : [];
+  const transfers = Array.isArray(itinerary?.transfers) ? itinerary.transfers : [];
+  for (let i = 0; i < transfers.length; i += 1) {
+    const tr = transfers[i];
+    const chFrom = normalizeCode(tr?.changeStations?.from?.code);
+    const chTo = normalizeCode(tr?.changeStations?.to?.code);
+    if (chFrom && chTo && chFrom !== chTo) return true;
+    if (legs[i] && legs[i + 1]) {
+      const arrCode = normalizeCode(legs[i]?.to?.code);
+      const depCode = normalizeCode(legs[i + 1]?.from?.code);
+      if (arrCode && depCode && arrCode !== depCode) return true;
+    }
+  }
+  return false;
+}
+
+export function maxWaitMinutesOf(itinerary) {
+  const transfers = Array.isArray(itinerary?.transfers) ? itinerary.transfers : [];
+  if (!transfers.length) return 0;
+  return transfers.reduce((m, t) => Math.max(m, Number(t?.waitMinutes || 0)), 0);
+}
+
+/**
+ * Determine if RailRadar's built-in /journeys/plan already returned strong, fast, same-station connections
+ * or if our hub discovery should run to find shorter total-time alternatives.
+ */
+export function shouldRunHubDiscovery(planItineraries = []) {
+  if (!Array.isArray(planItineraries) || !planItineraries.length) return true;
+  const sameStation = planItineraries.filter(it => !hasCrossStationTransfer(it));
+  if (!sameStation.length) return true;
+  const best = [...sameStation].sort((a, b) => (a.totalDurationMinutes || 99999) - (b.totalDurationMinutes || 99999))[0];
+  return (
+    maxWaitMinutesOf(best) > 90 ||
+    best?.transfers?.some(t => t?.longWait) ||
+    Number(best?.totalDurationMinutes || 99999) > 180
+  );
+}
+
+/**
+ * Merge RailRadar planner itineraries with hub-discovered itineraries, dropping road/station-change hops
+ * and 3h+ layovers whenever clean, faster same-station connections exist.
+ */
+export function mergeAndRankConnectingItineraries(railItineraries = [], discoveredItineraries = [], maxItineraries = MAX_ITINERARIES) {
+  const all = [
+    ...(Array.isArray(railItineraries) ? railItineraries : []),
+    ...(Array.isArray(discoveredItineraries) ? discoveredItineraries : []),
+  ];
+  if (!all.length) return [];
+
+  const sameStation = all.filter(it => !hasCrossStationTransfer(it));
+  const pool = sameStation.length ? sameStation : all;
+
+  const tightWait = pool.filter(
+    it => !it?.transfers?.some(t => t?.longWait) && maxWaitMinutesOf(it) <= PREFERRED_MAX_WAIT_MINUTES
+  );
+  const filtered = tightWait.length ? tightWait : pool;
+
+  const sorted = [...filtered].sort((a, b) => {
+    const da = Number.isFinite(Number(a?.totalDurationMinutes)) ? Number(a.totalDurationMinutes) : 99999;
+    const db = Number.isFinite(Number(b?.totalDurationMinutes)) ? Number(b.totalDurationMinutes) : 99999;
+    return da - db || maxWaitMinutesOf(a) - maxWaitMinutesOf(b);
+  });
+
+  const deduped = [];
+  const seen = new Set();
+  for (const item of sorted) {
+    const legNums = (item.legs || []).map(l => String(l?.train?.number || '').trim()).join('>');
+    const hubs = (item.transfers || []).map(t => normalizeCode(t?.station?.code)).join(',');
+    const key = `${legNums}|${hubs}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(item);
+    if (deduped.length >= maxItineraries) break;
+  }
+
+  return deduped;
 }

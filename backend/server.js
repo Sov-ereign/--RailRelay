@@ -17,7 +17,7 @@ import { createNotifier, createStore, getAwsStatus } from './aws.js';
 import { createFcmClient } from './fcm.js';
 import { createRailRadarClient, isValidTrainIdentifier } from './railradar.js';
 import { createWeatherClient } from './weather.js';
-import { findConnectingRoutes } from './connectingRoutes.js';
+import { findConnectingRoutes, mergeAndRankConnectingItineraries, shouldRunHubDiscovery } from './connectingRoutes.js';
 import { runMonitorCycle } from '../aws/monitor.mjs';
 
 const hhmm = v => { const m = String(v || '').match(/(\d{2}:\d{2})/); return m ? m[1] : null; };
@@ -489,11 +489,12 @@ export function createApp({
     }
     const stops = Array.isArray(body.stops) ? body.stops : [];
     const maxTransfers = Number(body.maxTransfers ?? 1);
+    const limit = Math.min(20, Math.max(4, Number(body.maxItineraries || 12)));
     const segment = response?.data?.segments?.[0];
     const plan = segment?.plan;
     const hasDirect = Array.isArray(plan?.direct) && plan.direct.length > 0;
-    const hasItineraries = Array.isArray(plan?.itineraries) && plan.itineraries.length > 0;
-    if (maxTransfers >= 1 && stops.length >= 2 && !hasDirect && !hasItineraries) {
+    const railItineraries = Array.isArray(plan?.itineraries) ? plan.itineraries : [];
+    if (maxTransfers >= 1 && stops.length >= 2 && !hasDirect && shouldRunHubDiscovery(railItineraries)) {
       try {
         const fallback = await findConnectingRoutes({
           rail,
@@ -501,14 +502,16 @@ export function createApp({
           toCode: stops[stops.length - 1],
           date: body.date || new Date().toISOString().slice(0, 10),
           minTransferMinutes: Number(body.minTransferMinutes || 10),
-          maxItineraries: Math.min(20, Math.max(4, Number(body.maxItineraries || 12))),
+          maxItineraries: limit,
         });
-        if (fallback.itineraries.length > 0) {
+        const merged = mergeAndRankConnectingItineraries(railItineraries, fallback.itineraries, limit);
+        if (merged.length > 0) {
+          const topHub = merged[0]?.hub || merged[0]?.transfers?.[0]?.station || fallback.bestHub || null;
           const nextPlan = {
             ...(plan || { from: fallback.from, to: fallback.to, date: body.date, direct: [] }),
-            itineraries: fallback.itineraries,
-            count: fallback.itineraries.length,
-            bestHub: fallback.bestHub,
+            itineraries: merged,
+            count: merged.length,
+            bestHub: topHub,
             hubsChecked: fallback.hubsChecked,
             fallbackSource: 'hub-discovery',
           };

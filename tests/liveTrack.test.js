@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 import {
   buildStationDirectionsUrl,
+  extractCoachPositionText,
   formatClock12,
   formatJourneyDateChip,
   formatRelativeTime,
@@ -161,6 +162,12 @@ describe('liveTrack formatters and directions URL', () => {
 
     const url = buildStationDirectionsUrl(sampleRoute[0]);
     assert.match(url, /google\.com\/maps\/dir\/\?api=1&destination=22\.7219%2C88\.4811/);
+
+    assert.equal(extractCoachPositionText({ data: { coachPosition: 'ENG-GEN-S1-S2-B1-A1' } }), 'ENG-GEN-S1-S2-B1-A1');
+    assert.equal(extractCoachPositionText({ data: { coaches: [{ code: 'ENG' }, { code: 'S1' }] } }), 'ENG · S1');
+    assert.equal(extractCoachPositionText({ data: { coachPosition: '' } }), '');
+    assert.equal(extractCoachPositionText({ data: { coachPosition: 'Unavailable' } }), '');
+    assert.equal(extractCoachPositionText(null), '');
   });
 });
 
@@ -202,45 +209,57 @@ describe('watchCoordinates', () => {
 });
 
 describe('LiveTrackView markup', () => {
-  it('renders Where-Is-My-Train-style timeline, GPS switch, directions button, and refresh control', async () => {
+  it('renders full-screen anchored layout, hides Coaches when unavailable, and shows Coaches when available', async () => {
     const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
     try {
       const { default: LiveTrackView } = await server.ssrLoadModule('/ui/components/LiveTrackView.jsx');
-      const html = renderToStaticMarkup(
-        React.createElement(LiveTrackView, {
-          selected: '33844',
-          live: {
-            trainNumber: '33844',
-            trainName: 'Bangaon - Sealdah Local',
-            isLive: true,
-            status: 'running',
-            delayMinutes: 4,
-            startDate: '2026-12-18',
-            lastUpdatedAt: new Date(Date.now() - 120_000).toISOString(),
-            previousHalt: { stationCode: 'HDP' },
-            nextHalt: { stationCode: 'MMG', distance: 1 },
-            route: sampleRoute,
-          },
-          schedule: null,
-          date: '2026-12-18',
-          alarmStop: 'SDAH',
-          setAlarmStop: () => {},
-          alarmMinutes: 15,
-          setAlarmMinutes: () => {},
-          alarmArmed: false,
-        })
-      );
+      const { default: AppShell } = await server.ssrLoadModule('/ui/components/AppShell.jsx');
+      const baseProps = {
+        fullScreen: true,
+        selected: '33812',
+        live: {
+          trainNumber: '33812',
+          trainName: 'Bangaon - Sealdah Local',
+          isLive: true,
+          status: 'not-started',
+          delayMinutes: 0,
+          startDate: '2026-12-19',
+          lastUpdatedAt: new Date(Date.now() - 120_000).toISOString(),
+          route: sampleRoute,
+        },
+        schedule: null,
+        date: '2026-12-19',
+        alarmStop: 'SDAH',
+        setAlarmStop: () => {},
+        alarmMinutes: 15,
+        setAlarmMinutes: () => {},
+        alarmArmed: false,
+        onBack: () => {},
+        onChangeTrain: () => {},
+        onOpenMenu: () => {},
+      };
 
-      assert.match(html, /Bangaon - Sealdah Local/);
-      assert.match(html, /Arrival/);
-      assert.match(html, /Departure/);
-      assert.match(html, /Barasat Junction/);
-      assert.match(html, /PF 3/);
-      assert.match(html, /Inside this train\?/);
-      assert.match(html, /role="switch"/);
-      assert.match(html, /Get directions/);
-      assert.match(html, /Between Hridaypur &amp; Madhyamgram/);
-      assert.match(html, /Refresh live train status/);
+      const htmlNoCoach = renderToStaticMarkup(React.createElement(LiveTrackView, { ...baseProps, coachText: '' }));
+      assert.match(htmlNoCoach, /wimt-shell is-fullscreen/);
+      assert.match(htmlNoCoach, /wimt-top-anchor/);
+      assert.match(htmlNoCoach, /wimt-scroll-area/);
+      assert.match(htmlNoCoach, /wimt-bottom-dock/);
+      assert.match(htmlNoCoach, /Bangaon - Sealdah Local/);
+      assert.match(htmlNoCoach, /NOT STARTED/);
+      assert.match(htmlNoCoach, /Inside this train\?/);
+      assert.match(htmlNoCoach, /role="switch"/);
+      assert.match(htmlNoCoach, /Get directions/);
+      assert.match(htmlNoCoach, /Refresh live train status/);
+      assert.doesNotMatch(htmlNoCoach, />Coaches</);
+
+      const htmlWithCoach = renderToStaticMarkup(React.createElement(LiveTrackView, { ...baseProps, coachText: 'ENG-GEN-D1' }));
+      assert.match(htmlWithCoach, /Coaches/);
+
+      const shellHtml = renderToStaticMarkup(
+        React.createElement(AppShell, { activeTab: 'home', onNavigate: () => {}, menuOpen: true, setMenuOpen: () => {} }, null)
+      );
+      assert.match(shellHtml, /aria-label="Open menu"/);
+      assert.match(shellHtml, /Spot Train/);
     } finally {
       await server.close();
     }

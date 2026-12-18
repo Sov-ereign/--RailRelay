@@ -6,7 +6,7 @@ const EARTH_RADIUS_KM = 6371;
 const DEFAULT_TIMEOUT_MS = 12000;
 const DEFAULT_MAX_AGE_MS = 60000;
 const DEFAULT_RADIUS_KM = 25;
-const MAX_RAILRADAR_DISTANCE_KM = 120;
+const MAX_RAILRADAR_DISTANCE_KM = 25;
 const ENRICHMENT_BUDGET_MS = 4500;
 const ENRICHMENT_BATCH_SIZE = 3;
 
@@ -361,7 +361,7 @@ async function fetchBackendStationsQuery(query, apiFetchImpl, timeoutMs = BACKEN
   }
 }
 
-async function queryBackendStations(searchTerms, latitude, longitude, apiFetchImpl) {
+async function queryBackendStations(searchTerms, latitude, longitude, apiFetchImpl, maxDistanceKm = MAX_RAILRADAR_DISTANCE_KM) {
   if (!searchTerms.length) return { stations: [], backendAvailable: true };
 
   let backendAvailable = true;
@@ -380,7 +380,7 @@ async function queryBackendStations(searchTerms, latitude, longitude, apiFetchIm
 
   return {
     stations: normalizeStationCandidates(collected, latitude, longitude, {
-      maxDistanceKm: MAX_RAILRADAR_DISTANCE_KM,
+      maxDistanceKm,
       source: 'railradar',
     }),
     backendAvailable,
@@ -477,7 +477,7 @@ async function queryOverpassStations(latitude, longitude, radiusKm, fetchImpl) {
     .filter(Boolean);
 
   return normalizeStationCandidates(raw, latitude, longitude, {
-    maxDistanceKm: Math.max(radiusKm, 50),
+    maxDistanceKm: radiusKm,
     source: 'openstreetmap',
   });
 }
@@ -517,7 +517,7 @@ async function queryPhotonStations(latitude, longitude, radiusKm, fetchImpl, sea
 
   const raw = fulfilled.flatMap(r => r.value);
   return normalizeStationCandidates(raw, latitude, longitude, {
-    maxDistanceKm: Math.max(radiusKm, 50),
+    maxDistanceKm: radiusKm,
     source: 'openstreetmap',
   });
 }
@@ -709,72 +709,54 @@ export async function findNearbyStations({
   longitude,
   radiusKm = DEFAULT_RADIUS_KM,
   limit = 8,
-  fetchImpl = globalThis.fetch,
   apiFetchImpl = apiFetch,
 } = {}) {
   const validCoords = parseCoordinatePair(latitude, longitude);
   if (!validCoords) {
     throw new LocationServiceError('POSITION_UNAVAILABLE', 'Valid GPS coordinates are required.');
   }
-  if (typeof fetchImpl !== 'function') {
+  if (typeof apiFetchImpl !== 'function') {
     throw new LocationServiceError('UNKNOWN', 'Network lookup is unavailable in this environment.');
   }
 
   const { latitude: validLat, longitude: validLon } = validCoords;
-
-  const [place, overpassResult] = await Promise.all([
-    reverseGeocodePlace(validLat, validLon, fetchImpl),
-    queryOverpassStations(validLat, validLon, radiusKm, fetchImpl).catch(() => []),
-  ]);
-
-  let spatialStations = overpassResult;
-  if (!spatialStations.length) {
-    try {
-      spatialStations = await queryPhotonStations(
-        validLat,
-        validLon,
-        radiusKm,
-        fetchImpl,
-        place.searchTerms
-      );
-    } catch {
-      spatialStations = [];
-    }
+  const searchRadiusKm = Math.min(Math.max(Number(radiusKm) || DEFAULT_RADIUS_KM, 1), MAX_RAILRADAR_DISTANCE_KM);
+  const params=new URLSearchParams({latitude:String(validLat),longitude:String(validLon),radiusKm:String(searchRadiusKm)});
+  let response,body;
+  try{
+    response=await apiFetchImpl(`/api/stations/nearby?${params}`,{signal:createTimeoutSignal(15000)});
+    body=await response.json().catch(()=>({}));
+  }catch(error){
+    throw new LocationServiceError('LOOKUP_FAILED',error?.message||'Nearby railway station lookup is unavailable.');
   }
-
-  const railResult = await queryBackendStations(
-    place.searchTerms,
-    validLat,
-    validLon,
-    apiFetchImpl
-  );
-
-  const enrichedSpatial =
-    spatialStations.length > 0 && railResult.backendAvailable
-      ? await enrichCodesFromBackend(spatialStations, validLat, validLon, apiFetchImpl, railResult.stations)
-      : spatialStations;
-
-  const combined = mergeAndDeduplicateStations(
-    [railResult.stations, enrichedSpatial],
-    validLat,
-    validLon,
-    { maxDistanceKm: Math.max(radiusKm, MAX_RAILRADAR_DISTANCE_KM) }
-  );
+  if(!response.ok){
+    throw new LocationServiceError('LOOKUP_FAILED',body?.error||'Nearby railway station lookup is unavailable.');
+  }
+  const spatialStations=normalizeStationCandidates(body?.stations,validLat,validLon,{
+    maxDistanceKm:searchRadiusKm,
+    source:body?.source||'openstreetmap',
+  });
+  const enrichedStations=spatialStations.length
+    ?await enrichCodesFromBackend(spatialStations,validLat,validLon,apiFetchImpl)
+    :[];
+  const combined=mergeAndDeduplicateStations([enrichedStations],validLat,validLon,{maxDistanceKm:searchRadiusKm});
 
   if (combined.length > 0) {
     const sliced = combined.slice(0, limit);
     return {
-      locationLabel: place.locationLabel,
+      locationLabel: String(body?.locationLabel||''),
       stations: sliced,
-      source: sliced.some(s => s.source === 'railradar') ? 'railradar' : 'openstreetmap',
+      radiusKm: searchRadiusKm,
+      source: sliced.some(s => s.source === 'railradar') ? 'railradar' : (body?.source||'openstreetmap'),
       notice: null,
     };
   }
 
   return {
-    locationLabel: place.locationLabel,
+    locationLabel: String(body?.locationLabel||''),
     stations: [],
-    source: 'unavailable',
-    notice: 'No nearby railway stations were found within range, or the station lookup service is temporarily busy.',
+    radiusKm: searchRadiusKm,
+    source: body?.source||'unavailable',
+    notice: body?.notice||'No nearby railway stations were found within range.',
   };
 }

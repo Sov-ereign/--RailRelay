@@ -15,11 +15,59 @@ const { rail, fetchTrainLiveStatus, cacheMs } = railClient;
 const weatherClient=createWeatherClient({rail});
 const store=createStore(), notifier=createNotifier();
 const assistantCache=new Map();
+const nearbyStationCache=new Map();
+let lastNearbyStationLookupAt=0;
 const route=(fn,source='railradar')=>(req,res)=>Promise.resolve(fn(req,res)).catch(e=>res.status(e.status||502).json({error:e.message||'The upstream request failed.',code:e.code||null,details:e.details||null,traceId:e.traceId||null,source,quota:source==='railradar'?railClient.getQuota():undefined}));
-app.get('/api/health',(_req,res)=>res.json({ok:true,provider:process.env.RAILRADAR_API_KEY?'railradar':'unconfigured',weatherProvider:'open-meteo',cacheMs,quota:railClient.getQuota(),storeMode:store.mode,aws:getAwsStatus()}));
+app.get('/api/health',(_req,res)=>res.json({ok:true,provider:railClient.hasApiKey()?'railradar':'unconfigured',railradarKeys:railClient.keyCount(),weatherProvider:'open-meteo',cacheMs,quota:railClient.getQuota(),storeMode:store.mode,aws:getAwsStatus()}));
 app.get('/api/status',route(async(req,res)=>res.json(await fetchTrainLiveStatus({train:req.query.train,fromCode:req.query.fromCode,toCode:req.query.toCode,bypassCache:req.query.fresh==='1'}))));
 const validateTrainParam=(req,res,next)=>isValidTrainIdentifier(req.params.number)?next():res.status(400).json({error:'Enter a valid RailRadar train identifier (1–20 letters, numbers, spaces, hyphens, underscores, or slashes).',code:'VALIDATION_ERROR',source:'railradar'});
 app.get('/api/stations',route(async(req,res)=>res.json(await rail('/lookup/search/stations',{query:{q:String(req.query.q||'').slice(0,100),limit:10}}))));
+app.get('/api/stations/nearby',route(async(req,res)=>{
+ const latitude=Number(req.query.latitude),longitude=Number(req.query.longitude);
+ const radiusKm=Math.min(25,Math.max(1,Number(req.query.radiusKm)||25));
+ if(!Number.isFinite(latitude)||latitude < -90||latitude > 90||!Number.isFinite(longitude)||longitude < -180||longitude > 180){
+  return res.status(400).json({available:false,error:'Valid latitude and longitude are required.',code:'INVALID_COORDINATES'});
+ }
+ const cacheKey=`${latitude.toFixed(3)},${longitude.toFixed(3)},${radiusKm}`;
+ const cached=nearbyStationCache.get(cacheKey);
+ if(cached&&Date.now()-cached.cachedAt<5*60*1000)return res.json({...cached.body,cached:true});
+ const latitudeDelta=radiusKm/110.574;
+ const longitudeDelta=radiusKm/(111.32*Math.max(0.1,Math.cos(latitude*Math.PI/180)));
+ const west=Math.max(-180,longitude-longitudeDelta),east=Math.min(180,longitude+longitudeDelta);
+ const north=Math.min(90,latitude+latitudeDelta),south=Math.max(-90,latitude-latitudeDelta);
+ const url=new URL('https://nominatim.openstreetmap.org/search');
+ for(const [key,value] of Object.entries({format:'jsonv2',q:'railway station',viewbox:`${west},${north},${east},${south}`,bounded:'1',limit:'50',addressdetails:'1',extratags:'1',countrycodes:'in'}))url.searchParams.set(key,value);
+ const delayMs=Math.max(0,1000-(Date.now()-lastNearbyStationLookupAt));
+ if(delayMs)await new Promise(resolve=>setTimeout(resolve,delayMs));
+ lastNearbyStationLookupAt=Date.now();
+ const response=await fetch(url,{headers:{Accept:'application/json','Accept-Language':'en','User-Agent':'RailRelay/1.0 (nearby Indian railway station search)'},signal:AbortSignal.timeout(7000)});
+ if(!response.ok)throw Object.assign(new Error(`Nearby railway station lookup failed (${response.status}).`),{status:503,code:'NEARBY_STATIONS_UNAVAILABLE'});
+ const osmResults=await response.json();
+ const toRadians=value=>value*Math.PI/180;
+ const distanceKm=(lat,lon)=>{
+  const dLat=toRadians(lat-latitude),dLon=toRadians(lon-longitude);
+  const a=Math.sin(dLat/2)**2+Math.cos(toRadians(latitude))*Math.cos(toRadians(lat))*Math.sin(dLon/2)**2;
+  return 6371*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
+ };
+ const stations=(Array.isArray(osmResults)?osmResults:[]).flatMap(station=>{
+  const name=String(station?.name||'').trim();
+  const lat=Number(station?.lat),lon=Number(station?.lon);
+  const type=String(station?.type||'').toLowerCase(),mode=String(station?.extratags?.station||'').toLowerCase();
+  if(!name||station?.category!=='railway'||!['station','halt'].includes(type)||['subway','light_rail','monorail','tram'].includes(mode)||!Number.isFinite(lat)||!Number.isFinite(lon))return [];
+  const distance=distanceKm(lat,lon);
+  if(distance>radiusKm)return [];
+  const address=station.address||{};
+  const rawCode=String(station.extratags?.['IR:stn_code']||station.extratags?.['railway:ref']||'').trim().toUpperCase();
+  const code=/^[A-Z0-9]{2,6}$/.test(rawCode)&&/[A-Z]/.test(rawCode)?rawCode:'';
+  return [{code,name,city:String(address.city||address.town||address.municipality||''),lat,lng:lon,distanceKm:Math.round(distance*10)/10,source:'openstreetmap'}];
+ }).sort((a,b)=>a.distanceKm-b.distanceKm||a.name.localeCompare(b.name));
+ const firstStation=stations[0];
+ const locationLabel=String(firstStation?.city||'');
+ const result={available:stations.length>0,source:'openstreetmap',locationLabel,radiusKm,stations:stations.slice(0,40),notice:stations.length?null:`No railway stations were found within ${radiusKm} km of your location.`};
+ nearbyStationCache.set(cacheKey,{cachedAt:Date.now(),body:result});
+ res.set('Cache-Control','public, max-age=300');
+ return res.json(result);
+},'openstreetmap'));
 app.get('/api/trains/between/:from/:to',route(async(req,res)=>res.json(await rail(`/trains/between/${encodeURIComponent(req.params.from)}/${encodeURIComponent(req.params.to)}`,{query:{date:req.query.date,live:req.query.live||'true',byCity:req.query.byCity}}))));
 app.get('/api/trains/:number/live',validateTrainParam,route(async(req,res)=>{
  const response=await rail(`/trains/${encodeURIComponent(req.params.number)}/live`,{query:{authoritative:req.query.authoritative||'true'},bypassCache:req.query.authoritative==='true'});
@@ -49,7 +97,7 @@ async function resolveStationCode(raw){
  return (exact||list[0])?.code||null;
 }
 app.get('/api/alternatives',route(async(req,res)=>{
- if(!process.env.RAILRADAR_API_KEY)return res.json({available:false,source:'unconfigured',message:'RailRadar API key is not configured.',alternatives:[]});
+ if(!railClient.hasApiKey())return res.json({available:false,source:'unconfigured',message:'RailRadar API key is not configured.',alternatives:[]});
  const rawFrom=String(req.query.from||'').trim(),rawTo=String(req.query.to||'').trim();
  const excludeTrain=String(req.query.excludeTrain||'').trim();
  const hasExplicitCodes=Boolean(req.query.fromCode&&req.query.toCode);
@@ -358,5 +406,5 @@ app.post('/api/assistant',route(async(req,res)=>{
  }
 },'assistant'));
 if(!process.env.AWS_LAMBDA_FUNCTION_NAME){
- app.listen(port,()=>console.log(`RailRelay API listening on ${port} (RailRadar: ${process.env.RAILRADAR_API_KEY?'ready':'unconfigured'}, Store: ${store.mode}, SNS: ${notifier.configured?'ready':'unconfigured'})`));
+ app.listen(port,()=>console.log(`RailRelay API listening on ${port} (RailRadar: ${railClient.hasApiKey()?`ready (${railClient.keyCount()} key${railClient.keyCount()===1?'':'s'})`:'unconfigured'}, Store: ${store.mode}, SNS: ${notifier.configured?'ready':'unconfigured'})`));
 }

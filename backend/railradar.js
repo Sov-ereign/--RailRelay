@@ -1,5 +1,6 @@
 const BASE_URL = 'https://api.railradar.in/v1';
 const STALE_AFTER_MS = 15 * 60 * 1000;
+const isRetryableStatus = status => status === 401 || status === 403 || status === 429 || status >= 500;
 
 export function isValidTrainIdentifier(value) {
  const train = String(value || '').trim();
@@ -20,30 +21,44 @@ function validTimestamp(value) {
  return Number.isFinite(timestamp) ? timestamp : null;
 }
 
-/** Create a backend-only RailRadar client with caching and quota tracking. */
+/** Create a backend-only RailRadar client with caching, quota tracking, and fallback API key rotation. */
 export function createRailRadarClient({
  apiKey = process.env.RAILRADAR_API_KEY,
+ fallbackApiKey = process.env.RAILRADAR_FALLBACK_API_KEY,
  cacheMs = Number(process.env.RAILRADAR_CACHE_MS || 180000),
  fetchImpl = globalThis.fetch,
  now = Date.now,
 } = {}) {
  const cache = new Map();
+ const cooldownUntil = new Map();
  let quota = null;
 
- async function rail(path, options = {}) {
-  const keyToUse = options.apiKey ?? apiKey ?? process.env.RAILRADAR_API_KEY;
-  if (!keyToUse) throw createApiError('RailRadar API key is not configured.', { status: 503, code: 'UNCONFIGURED' });
+ function resolveKeys(overrideKey) {
+  const extras = String(process.env.RAILRADAR_FALLBACK_API_KEYS || '')
+   .split(',')
+   .map(s => s.trim())
+   .filter(Boolean);
+  const raw = [
+   overrideKey,
+   apiKey ?? process.env.RAILRADAR_API_KEY,
+   fallbackApiKey ?? process.env.RAILRADAR_FALLBACK_API_KEY,
+   ...extras,
+  ]
+   .map(s => String(s || '').trim())
+   .filter(Boolean);
+  return [...new Set(raw)];
+ }
 
-  const url = new URL(BASE_URL + path);
-  for (const [key, value] of Object.entries(options.query || {})) {
-   if (value !== undefined && value !== '') url.searchParams.set(key, String(value));
-  }
-  const cacheKey = url.toString();
-  const cached = cache.get(cacheKey);
-  if (!options.bypassCache && cached && now() - cached.time < (options.cacheMsOverride || cacheMs)) {
-   return { ...cached.body, _cached: true, _cachedAt: cached.time, _quota: quota };
-  }
+ function orderedKeys(overrideKey) {
+  const keys = resolveKeys(overrideKey);
+  if (keys.length <= 1) return keys;
+  const currentMs = now();
+  const ready = keys.filter(k => (cooldownUntil.get(k) || 0) <= currentMs);
+  const cooling = keys.filter(k => (cooldownUntil.get(k) || 0) > currentMs);
+  return [...ready, ...cooling];
+ }
 
+ async function requestOnce(url, keyToUse, options) {
   let response;
   try {
    response = await fetchImpl(url, {
@@ -96,15 +111,48 @@ export function createRailRadarClient({
   if (!body || typeof body !== 'object') {
    throw createApiError('RailRadar returned an invalid response.', { code: 'INVALID_RESPONSE' });
   }
+  return body;
+ }
 
-  const timestamp = now();
-  cache.set(cacheKey, { time: timestamp, body });
-  return { ...body, _cached: false, _cachedAt: timestamp, _quota: quota };
+ async function rail(path, options = {}) {
+  const keys = orderedKeys(options.apiKey);
+  if (!keys.length) throw createApiError('RailRadar API key is not configured.', { status: 503, code: 'UNCONFIGURED' });
+
+  const url = new URL(BASE_URL + path);
+  for (const [key, value] of Object.entries(options.query || {})) {
+   if (value !== undefined && value !== '') url.searchParams.set(key, String(value));
+  }
+  const cacheKey = url.toString();
+  const cached = cache.get(cacheKey);
+  if (!options.bypassCache && cached && now() - cached.time < (options.cacheMsOverride || cacheMs)) {
+   return { ...cached.body, _cached: true, _cachedAt: cached.time, _quota: quota };
+  }
+
+  const primaryKey = resolveKeys(options.apiKey)[0];
+  let lastError = null;
+  for (let i = 0; i < keys.length; i += 1) {
+   const keyToUse = keys[i];
+   try {
+    const body = await requestOnce(url, keyToUse, options);
+    cooldownUntil.delete(keyToUse);
+    const timestamp = now();
+    cache.set(cacheKey, { time: timestamp, body });
+    return { ...body, _cached: false, _cachedAt: timestamp, _quota: quota, _usedFallback: Boolean(primaryKey && keyToUse !== primaryKey) };
+   } catch (err) {
+    lastError = err;
+    const status = Number(err?.status || 0);
+    if (status === 429 || status === 401 || status === 403) {
+     cooldownUntil.set(keyToUse, now() + (status === 429 ? 5 * 60000 : 15 * 60000));
+    }
+    if (!isRetryableStatus(status) || i === keys.length - 1) throw err;
+   }
+  }
+  throw lastError;
  }
 
  async function fetchTrainLiveStatus({ train, fromCode = '', toCode = '', bypassCache = false } = {}) {
   const trainNumber = String(train || '').trim();
-  if (!apiKey && !process.env.RAILRADAR_API_KEY) {
+  if (!resolveKeys().length) {
    return { available: false, source: 'unconfigured', message: 'RailRadar API key is not configured. Set RAILRADAR_API_KEY in the backend environment.', quota };
   }
   if (!isValidTrainIdentifier(trainNumber)) {
@@ -185,5 +233,12 @@ export function createRailRadarClient({
   };
  }
 
- return { rail, fetchTrainLiveStatus, getQuota: () => quota, cacheMs };
+ return {
+  rail,
+  fetchTrainLiveStatus,
+  hasApiKey: () => resolveKeys().length > 0,
+  keyCount: () => resolveKeys().length,
+  getQuota: () => quota,
+  cacheMs,
+ };
 }

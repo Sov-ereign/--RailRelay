@@ -189,7 +189,7 @@ a{color:inherit}
 .hub-tabs{display:flex;gap:6px;margin:0 0 14px;padding:6px;overflow-x:auto;border:1px solid var(--line);border-radius:15px;background:#fff;box-shadow:0 4px 14px rgba(55,59,135,.06);scrollbar-width:thin}
 .hub-tabs button{min-height:36px;padding:8px 13px;flex:1 0 auto;border:0;border-radius:11px;background:transparent;color:var(--muted);font-size:11px;font-weight:600;white-space:nowrap}
 .hub-tabs button.active{background:var(--indigo);color:#fff;box-shadow:0 4px 10px rgba(57,55,184,.18)}
-.search-form,.track-form{display:flex;align-items:flex-end;gap:11px;padding:18px;border:1px solid var(--line);border-radius:18px;background:#fff;box-shadow:var(--shadow)}
+.search-form,.track-form{display:flex;align-items:flex-end;flex-wrap:wrap;gap:11px;padding:18px;border:1px solid var(--line);border-radius:18px;background:#fff;box-shadow:var(--shadow)}
 .search-form>label,.track-form>label{display:block;min-width:0;flex:1;color:#737aa4;font-size:10px;font-weight:700;letter-spacing:.55px}
 .search-form input,.track-form input,.transfer-limit select{width:100%;min-height:50px;margin-top:7px;padding:11px 13px;border:1px solid #dfe1fa;border-radius:13px;background:#fafaff;color:var(--ink);font-size:14px;outline:none}
 .search-form input:focus,.track-form input:focus,.transfer-limit select:focus{border-color:#7776db;box-shadow:0 0 0 3px #ebebff}
@@ -423,12 +423,15 @@ a{color:inherit}
 /* Journey planner and its route choices */
 .planner-intro{margin-bottom:12px;padding:15px 17px;background:linear-gradient(105deg,#f9f9ff,#f0f0ff);box-shadow:none}
 .planner-intro p,.planner-empty{margin:7px 0 0;color:var(--muted);font-size:12px;line-height:1.55}
-.planner-search{align-items:flex-end}
+.planner-search{align-items:flex-end;flex-wrap:wrap}
 .planner-search>label{min-width:120px}
 .planner-search>label:first-child,.planner-search>label:nth-of-type(2){flex:1}
 .planner-search .date-field{max-width:155px}
-.planner-message{margin-top:10px;padding:11px 13px;border:1px solid #e7d9ad;border-radius:12px;background:#fff9e9;color:#806019;font-size:11px}
+.catchable-toggle{min-height:50px;padding:10px 14px;display:inline-flex;align-items:center;justify-content:center;gap:7px;border:1px solid #d5daf8;border-radius:13px;background:#f4f6ff;color:#2b356e;font-size:12px;font-weight:700;white-space:nowrap;transition:background .15s ease,border-color .15s ease,color .15s ease}
+.catchable-toggle.is-active{border-color:#20b884;background:#e8faf3;color:#0e6247}
+.planner-message{margin-top:10px;padding:11px 13px;border:1px solid #e7d9ad;border-radius:12px;background:#fff9e9;color:#806019;font-size:11px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
 .planner-message.success{border-color:#c9ebdb;background:#ecfbf3;color:#267352}
+.show-all-today-btn{padding:6px 11px;border:1px solid #cbb676;border-radius:8px;background:#fff;color:#5a410b;font-size:11px;font-weight:700;white-space:nowrap}
 .planner-results{margin-top:13px}
 .route-option{padding:15px 2px;border-top:1px solid #ececff}
 .route-option-head{display:flex;align-items:center;justify-content:space-between;gap:12px}

@@ -165,11 +165,13 @@ export function findSharedTerminalHubs(originTrains = [], destTrains = [], fromC
   return shared.sort((a, b) => b.score - a.score || a.code.localeCompare(b.code));
 }
 
+const isJunctionName = name => /\b(jn|junction|central|terminal|terminus|cantt)\b/i.test(String(name || ''));
+
 /**
- * Find intermediate interchange stations by intersecting one representative route from X->H
- * and one representative route from H->Z. Orders hubs by shortest total track distance!
+ * Find intermediate interchange stations by intersecting representative routes from X
+ * and Z. Orders hubs by shortest track distance while preferring major junctions over tiny halts.
  */
-export function findInterchangeStopsFromRoutes(routeFromOrigin = [], routeToDest = [], fromCode, toCode) {
+export function findInterchangeStopsFromRoutes(routeFromOrigin = [], routeToDest = [], fromCode, toCode, sharedMap = new Map()) {
   const from = normalizeCode(fromCode);
   const to = normalizeCode(toCode);
 
@@ -206,6 +208,7 @@ export function findInterchangeStopsFromRoutes(routeFromOrigin = [], routeToDest
     seen.add(code);
 
     const fromEntry = reachableFromX.get(code);
+    const name = fromEntry.name || stopName(s) || code;
     const d = Number(s?.distance);
     const distToZ =
       Number.isFinite(d) && Number.isFinite(destDistAtTo) ? Math.abs(d - destDistAtTo) : null;
@@ -213,19 +216,28 @@ export function findInterchangeStopsFromRoutes(routeFromOrigin = [], routeToDest
       fromEntry.distFromX !== null && distToZ !== null
         ? Math.round((fromEntry.distFromX + distToZ) * 10) / 10
         : null;
+    const sharedScore = sharedMap.get(code)?.score || 0;
+    const junctionBonus = isJunctionName(name) ? 10 : 0;
 
     interchanges.push({
       code,
-      name: fromEntry.name || stopName(s) || code,
+      name,
       estimatedDistanceKm: totalDist,
+      score: sharedScore + junctionBonus,
       source: 'route-intersection',
     });
   }
 
+  const minDist = interchanges.reduce((m, h) => (h.estimatedDistanceKm !== null && h.estimatedDistanceKm < m ? h.estimatedDistanceKm : m), Infinity);
   return interchanges.sort((a, b) => {
     const da = a.estimatedDistanceKm ?? Infinity;
     const db = b.estimatedDistanceKm ?? Infinity;
-    return da - db || a.code.localeCompare(b.code);
+    const aNearMin = Number.isFinite(minDist) && da <= minDist + Math.max(15, minDist * 0.15);
+    const bNearMin = Number.isFinite(minDist) && db <= minDist + Math.max(15, minDist * 0.15);
+    if (aNearMin && bNearMin && (b.score || 0) !== (a.score || 0)) {
+      return (b.score || 0) - (a.score || 0);
+    }
+    return da - db || (b.score || 0) - (a.score || 0) || a.code.localeCompare(b.code);
   });
 }
 
@@ -341,32 +353,32 @@ export async function findConnectingRoutes({
 
   // 1) Fast shared terminal hubs (0 extra API calls)
   const sharedTerminals = findSharedTerminalHubs(originTrains, destTrains, from, to);
+  const sharedMap = new Map(sharedTerminals.map(h => [h.code, h]));
 
-  // 2) Try discovering shorter intermediate junctions (e.g. Dum Dum DDJ on PDX->BT)
-  //    using at most 2 cached route lookups against the top shared terminal.
+  // 2) Discover intermediate junctions (e.g. Dum Dum DDJ on PDX->BT, or junctions when
+  //    X and Z share no terminal) using at most 2 cached route lookups.
   let intersectedHubs = [];
   const anchorHub = sharedTerminals[0];
-  if (anchorHub) {
-    const sampleOrigin = originTrains.find(
-      t => normalizeCode(t?.train?.source?.code) === anchorHub.code || normalizeCode(t?.train?.destination?.code) === anchorHub.code
-    );
-    const sampleDest = destTrains.find(
-      t => normalizeCode(t?.train?.source?.code) === anchorHub.code || normalizeCode(t?.train?.destination?.code) === anchorHub.code
-    );
-    if (sampleOrigin?.train?.number && sampleDest?.train?.number) {
-      const [r1, r2] = await Promise.all([
-        rail(`/trains/${encodeURIComponent(sampleOrigin.train.number)}`, { cacheMsOverride: ROUTE_CACHE_MS }).catch(() => null),
-        rail(`/trains/${encodeURIComponent(sampleDest.train.number)}`, { cacheMsOverride: ROUTE_CACHE_MS }).catch(() => null),
-      ]);
-      const route1 = Array.isArray(r1?.data?.route) ? r1.data.route : [];
-      const route2 = Array.isArray(r2?.data?.route) ? r2.data.route : [];
-      if (route1.length && route2.length) {
-        intersectedHubs = findInterchangeStopsFromRoutes(route1, route2, from, to);
-      }
+  const sampleOrigin =
+    (anchorHub && originTrains.find(t => normalizeCode(t?.train?.source?.code) === anchorHub.code || normalizeCode(t?.train?.destination?.code) === anchorHub.code))
+    || originTrains.find(t => t?.train?.number);
+  const sampleDest =
+    (anchorHub && destTrains.find(t => normalizeCode(t?.train?.source?.code) === anchorHub.code || normalizeCode(t?.train?.destination?.code) === anchorHub.code))
+    || destTrains.find(t => t?.train?.number);
+
+  if (sampleOrigin?.train?.number && sampleDest?.train?.number) {
+    const [r1, r2] = await Promise.all([
+      rail(`/trains/${encodeURIComponent(sampleOrigin.train.number)}`, { cacheMsOverride: ROUTE_CACHE_MS }).catch(() => null),
+      rail(`/trains/${encodeURIComponent(sampleDest.train.number)}`, { cacheMsOverride: ROUTE_CACHE_MS }).catch(() => null),
+    ]);
+    const route1 = Array.isArray(r1?.data?.route) ? r1.data.route : [];
+    const route2 = Array.isArray(r2?.data?.route) ? r2.data.route : [];
+    if (route1.length && route2.length) {
+      intersectedHubs = findInterchangeStopsFromRoutes(route1, route2, from, to, sharedMap);
     }
   }
 
-  // Merge candidates: prefer shortest track-distance interchange stops, then top shared terminals.
+  // Merge candidates: combine distance-efficient route interchanges with reliable shared terminals.
   const candidateMap = new Map();
   for (const hub of intersectedHubs) {
     candidateMap.set(hub.code, hub);
@@ -377,14 +389,24 @@ export async function findConnectingRoutes({
     }
   }
 
-  const candidates = [...candidateMap.values()]
-    .sort((a, b) => {
-      const da = a.estimatedDistanceKm ?? Infinity;
-      const db = b.estimatedDistanceKm ?? Infinity;
-      if (da !== db) return da - db;
-      return (b.score || 0) - (a.score || 0);
-    })
-    .slice(0, maxHubs);
+  const orderedPool = [...candidateMap.values()].sort((a, b) => {
+    const da = a.estimatedDistanceKm ?? Infinity;
+    const db = b.estimatedDistanceKm ?? Infinity;
+    if (da !== Infinity && db !== Infinity) {
+      const near = Math.abs(da - db) <= Math.max(15, Math.min(da, db) * 0.15);
+      if (near && (b.score || 0) !== (a.score || 0)) return (b.score || 0) - (a.score || 0);
+      return da - db;
+    }
+    if (da !== db) return da - db;
+    return (b.score || 0) - (a.score || 0);
+  });
+
+  // Always reserve a slot for the top shared terminal if not already in the top slice.
+  const candidates = orderedPool.slice(0, maxHubs);
+  if (anchorHub && !candidates.some(c => c.code === anchorHub.code)) {
+    candidates.pop();
+    candidates.push(candidateMap.get(anchorHub.code));
+  }
 
   // If the shortest interchange is a station pair with coordinates, compute rough detour for display.
   if (haversineKm(fromStation, toStation) !== null) {

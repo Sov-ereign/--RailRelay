@@ -138,7 +138,13 @@ app.post('/api/stations/coordinates',route(async(req,res)=>{
 }));
 app.post('/api/journeys/plan',route(async(req,res)=>{
  const body=req.body||{};
- const response=await rail('/journeys/plan',{method:'POST',body});
+ let response=null,planError=null;
+ try{
+  response=await rail('/journeys/plan',{method:'POST',body});
+ }catch(err){
+  if([401,403,429,503].includes(Number(err?.status)))throw err;
+  planError=err;
+ }
  const stops=Array.isArray(body.stops)?body.stops:[];
  const maxTransfers=Number(body.maxTransfers??1);
  const segment=response?.data?.segments?.[0];
@@ -168,14 +174,15 @@ app.post('/api/journeys/plan',route(async(req,res)=>{
      ?[{...segment,plan:nextPlan},...response.data.segments.slice(1)]
      :[{from:stops[0],to:stops[stops.length-1],date:body.date,plan:nextPlan}];
     return res.json({
-     ...response,
-     data:{...(response.data||{}),segments:nextSegments},
+     ...(response||{success:true}),
+     data:{...(response?.data||{}),segments:nextSegments},
     });
    }
   }catch{
-   // Return original RailRadar response if hub discovery fails (e.g. quota limit).
+   // Fall through to original response/error.
   }
  }
+ if(planError)throw planError;
  return res.json(response);
 }));
 const hhmm=v=>{const m=String(v||'').match(/(\d{2}:\d{2})/);return m?m[1]:null};

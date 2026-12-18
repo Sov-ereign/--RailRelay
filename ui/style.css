@@ -420,7 +420,8 @@ a{color:inherit}
 .planner-results{margin-top:13px}
 .route-option{padding:15px 2px;border-top:1px solid #ececff}
 .route-option-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.route-option-head>div>b{display:block;font-size:13px}
+.route-option-head>div>b{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px}
+.fastest-badge{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;background:#d9f5ea;color:#0e6247;font-size:9px;font-weight:800;letter-spacing:.5px}
 .route-option-head small{display:block;margin-top:4px;color:var(--muted);font-size:10px}
 .add-service{min-height:36px;padding:8px 12px;display:inline-flex;align-items:center;justify-content:center;gap:5px;border:1px solid #d7d8f5;border-radius:11px;background:#f2f2ff;color:var(--indigo);font-size:11px;font-weight:700;white-space:nowrap}
 .route-option-legs{margin:11px 0 0 10px;border-left:1px solid #c8c9f0}

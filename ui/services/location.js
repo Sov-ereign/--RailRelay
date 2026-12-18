@@ -215,6 +215,128 @@ export async function getCurrentCoordinates(options = {}, deps = {}) {
   }
 }
 
+/**
+ * Continuously watch the user's foreground GPS position while the user enables in-train tracking.
+ * Returns a stop() function that clears the watcher cleanly.
+ */
+export async function watchCoordinates(onPosition, onError, options = {}, deps = {}) {
+  const geolocation = deps.geolocation || Geolocation;
+  const nativePlatform = typeof deps.isNativePlatform === 'function' ? deps.isNativePlatform() : isNative();
+  const insecureContext =
+    typeof deps.isInsecureContext === 'boolean'
+      ? deps.isInsecureContext
+      : !nativePlatform && isInsecureBrowserContext();
+
+  if (insecureContext) {
+    throw new LocationServiceError(
+      'INSECURE_CONTEXT',
+      'Live GPS tracking requires HTTPS (or localhost). Open RailRelay over HTTPS or use the mobile app.'
+    );
+  }
+
+  const supported =
+    typeof deps.isSupported === 'boolean'
+      ? deps.isSupported
+      : nativePlatform ||
+        (typeof globalThis.navigator !== 'undefined' &&
+          typeof globalThis.navigator.geolocation?.watchPosition === 'function');
+
+  if (!supported) {
+    throw new LocationServiceError(
+      'UNSUPPORTED',
+      'Live GPS tracking is unavailable in this browser.'
+    );
+  }
+
+  let effectiveHighAccuracy = options.enableHighAccuracy ?? true;
+
+  if (nativePlatform) {
+    let status;
+    try {
+      status = await geolocation.checkPermissions();
+    } catch (error) {
+      throw classifyGeolocationError(error);
+    }
+
+    let fineGranted = status?.location === 'granted';
+    let coarseGranted = status?.coarseLocation === 'granted';
+
+    if (!fineGranted && !coarseGranted) {
+      if (status?.location === 'denied' && status?.coarseLocation === 'denied') {
+        throw new LocationServiceError(
+          'PERMISSION_DENIED',
+          'Location permission was denied. Enable location access in device settings to track inside the train.'
+        );
+      }
+      try {
+        status = await geolocation.requestPermissions({ permissions: ['location', 'coarseLocation'] });
+      } catch (error) {
+        throw classifyGeolocationError(error);
+      }
+      fineGranted = status?.location === 'granted';
+      coarseGranted = status?.coarseLocation === 'granted';
+      if (!fineGranted && !coarseGranted) {
+        throw new LocationServiceError('PERMISSION_DENIED', 'Location permission was not granted.');
+      }
+    }
+
+    if (!fineGranted && coarseGranted) {
+      effectiveHighAccuracy = false;
+    }
+  }
+
+  const watchOptions = {
+    timeout: options.timeout ?? 15000,
+    maximumAge: options.maximumAge ?? 5000,
+    enableHighAccuracy: effectiveHighAccuracy,
+  };
+
+  const handlePosition = position => {
+    const parsedCoords = parseCoordinatePair(position?.coords?.latitude, position?.coords?.longitude);
+    if (!parsedCoords) return;
+    const rawAccuracy = Number(position?.coords?.accuracy);
+    const rawSpeedMs = Number(position?.coords?.speed);
+    onPosition?.({
+      latitude: parsedCoords.latitude,
+      longitude: parsedCoords.longitude,
+      accuracy: Number.isFinite(rawAccuracy) ? Math.round(rawAccuracy) : null,
+      speedKmh:
+        position?.coords?.speed != null && Number.isFinite(rawSpeedMs) && rawSpeedMs >= 0
+          ? Math.round(rawSpeedMs * 3.6)
+          : null,
+      timestamp: position?.timestamp || Date.now(),
+    });
+  };
+
+  const handleError = error => {
+    onError?.(classifyGeolocationError(error, { isInsecureContext: insecureContext }));
+  };
+
+  if (nativePlatform) {
+    const watchId = await geolocation.watchPosition(watchOptions, (position, err) => {
+      if (err) {
+        handleError(err);
+        return;
+      }
+      if (position) handlePosition(position);
+    });
+    return () => {
+      Promise.resolve(geolocation.clearWatch({ id: watchId })).catch(() => {});
+    };
+  }
+
+  const watchId = globalThis.navigator.geolocation.watchPosition(
+    handlePosition,
+    handleError,
+    watchOptions
+  );
+  return () => {
+    try {
+      globalThis.navigator.geolocation.clearWatch(watchId);
+    } catch {}
+  };
+}
+
 export function calculateDistanceKm(lat1, lon1, lat2, lon2) {
   const from = parseCoordinatePair(lat1, lon1);
   const to = parseCoordinatePair(lat2, lon2);

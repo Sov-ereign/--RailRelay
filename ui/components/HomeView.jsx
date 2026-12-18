@@ -22,7 +22,7 @@ export default function HomeView({journey,statusData,monitoringEnabled,onOpenSea
    <div className="hero-search-row">
     <form className="home-search" onSubmit={submit}>
      <Search size={20}/><label className="sr-only" htmlFor="home-search-input">Search station or train</label>
-     <input id="home-search-input" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search station, train\u2026" autoComplete="off"/>
+     <input id="home-search-input" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search station, train..." autoComplete="off"/>
     </form>
     <button type="button" className="hero-filter" onClick={()=>onOpenSearch('')} aria-label="Open station search"><SlidersHorizontal size={19}/></button>
    </div>

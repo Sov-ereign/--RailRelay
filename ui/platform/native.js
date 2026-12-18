@@ -120,3 +120,48 @@ export async function cancelDeviceNotification(id) {
     browserNotificationTimers.delete(numericId);
   }
 }
+
+/**
+ * Register the native device with FCM/APNs and listen for device tokens and foreground pushes.
+ * Returns a cleanup function to detach listeners.
+ */
+export async function registerPushNotifications({ onToken, onNotification, onError } = {}) {
+  if (!isNative()) return () => {};
+  const handles = [];
+  try {
+    let perms = await PushNotifications.checkPermissions();
+    if (perms.receive === 'prompt') {
+      perms = await PushNotifications.requestPermissions();
+    }
+    if (perms.receive !== 'granted') {
+      return () => {};
+    }
+    handles.push(
+      await PushNotifications.addListener('registration', token => {
+        if (token?.value) onToken?.(token.value, Capacitor.getPlatform());
+      })
+    );
+    handles.push(
+      await PushNotifications.addListener('registrationError', err => {
+        onError?.(err?.error || 'Push registration failed.');
+      })
+    );
+    handles.push(
+      await PushNotifications.addListener('pushNotificationReceived', notification => {
+        onNotification?.({
+          title: notification?.title || 'RailRelay Alert',
+          body: notification?.body || '',
+          data: notification?.data || {},
+        });
+      })
+    );
+    await PushNotifications.register();
+  } catch (err) {
+    onError?.(err?.message || 'Push registration unavailable.');
+  }
+  return () => {
+    for (const h of handles) {
+      try { h.remove(); } catch {}
+    }
+  };
+}

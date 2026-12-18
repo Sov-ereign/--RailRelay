@@ -12,7 +12,7 @@ import NotificationCenter from './components/NotificationCenter.jsx';
 import TravelAssistant from './components/TravelAssistant.jsx';
 import { apiErrorMessage, apiFetch } from './services/api.js';
 import { usePersistentState } from './hooks/usePersistentState.js';
-import { getNotificationPermission, listenForNativeResume, requestNotificationAccess, scheduleDeviceNotification } from './platform/native.js';
+import { getNotificationPermission, listenForNativeResume, registerPushNotifications, requestNotificationAccess, scheduleDeviceNotification } from './platform/native.js';
 import { DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, formatMinutes as fmt, getHighestRiskConnection, getJourneyRiskSummary, minutesOfDay as mins } from './domain/journey.js';
 
 const LIVE_POLL_MS = 5 * 60 * 1000;
@@ -43,6 +43,14 @@ export default function App(){
  permissionRef.current=permission;
  const lastFetchRef=useRef(0);
  const lastAutoAltKeyRef=useRef('');
+ const pushTokenRef=useRef(typeof localStorage!=='undefined'?(localStorage.getItem('railrelay-fcm-token')||''):'');
+ const syncPushToken=useCallback(async(token=pushTokenRef.current,platform='android',journeyId=activeJourney?.id||'')=>{
+  const clean=String(token||'').trim();
+  if(!clean)return;
+  try{
+   await apiFetch('/api/push/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:clean,platform,journeyId})});
+  }catch{}
+ },[activeJourney?.id]);
  const trackedKey=activeJourney?`${activeJourney.date}:${activeJourney.destination}|`+activeJourney.legs.map(l=>`${l.train}:${l.from}:${l.to}:${l.stationFromCode||l.fromCode||''}:${l.stationToCode||l.toCode||''}`).join('|'):'';
 
  const refreshStatus=useCallback(async(fresh=false)=>{
@@ -108,6 +116,28 @@ export default function App(){
   listenForNativeResume(refreshIfStale).then(remove=>{if(disposed)remove();else removeResumeListener=remove;});
   return()=>{disposed=true;removeResumeListener();clearInterval(id);document.removeEventListener('visibilitychange',onVisible);};
  },[refreshStatus,monitoringEnabled]);
+ useEffect(()=>{
+  let disposed=false;
+  let cleanup=()=>{};
+  registerPushNotifications({
+   onToken:(token,platform)=>{
+    pushTokenRef.current=token;
+    try{localStorage.setItem('railrelay-fcm-token',token);}catch{}
+    syncPushToken(token,platform,activeJourney?.id||'');
+   },
+   onNotification:notif=>{
+    const item={id:`fcm-${Date.now()}`,dedupeKey:`fcm-${Date.now()}`,kind:notif.data?.kind||'alert',level:notif.data?.level||notif.data?.status||'UPDATE',title:notif.title,body:notif.body,read:false,createdAt:new Date().toISOString()};
+    setAlerts(prev=>[item,...prev].slice(0,30));
+    setAlert(`${item.title}${item.body?` — ${item.body}`:''}`);
+   },
+  }).then(fn=>{if(disposed)fn?.();else cleanup=fn;});
+  return()=>{disposed=true;cleanup?.();};
+ },[]);
+ useEffect(()=>{
+  if(pushTokenRef.current&&activeJourney?.id){
+   syncPushToken(pushTokenRef.current,'android',activeJourney.id);
+  }
+ },[activeJourney?.id,syncPushToken]);
  useEffect(()=>{
   if(journey?.id==='demo')setJourney(null);
  },[journey?.id]);
@@ -195,7 +225,7 @@ export default function App(){
   }
  };
  const clearJourney=()=>{setJourney(null);setStatusData(null);setAlternatives(null);setWeather(null);setBaseline(null);setAlert('Cleared active journey.');};
- const enableNotifications=async()=>{const allowed=await requestNotificationAccess().catch(()=>false);const p=await getNotificationPermission().catch(()=>allowed?'granted':'denied');setPermission(p);setAlert(allowed?'Device notifications enabled for connection risk changes.':'Device notifications were not enabled.');};
+ const enableNotifications=async()=>{const allowed=await requestNotificationAccess().catch(()=>false);const p=await getNotificationPermission().catch(()=>allowed?'granted':'denied');setPermission(p);if(allowed){registerPushNotifications({onToken:(token,platform)=>{pushTokenRef.current=token;try{localStorage.setItem('railrelay-fcm-token',token);}catch{}syncPushToken(token,platform,activeJourney?.id||'');}}).catch(()=>{});}setAlert(allowed?'Device notifications enabled for connection risk changes.':'Device notifications were not enabled.');};
  const sendTestNotification=async()=>{
   let p=permission;
   if(p!=='granted'){

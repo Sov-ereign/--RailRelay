@@ -11,7 +11,7 @@ import NotificationCenter from './components/NotificationCenter.jsx';
 import TravelAssistant from './components/TravelAssistant.jsx';
 import { apiFetch } from './services/api.js';
 import { usePersistentState } from './hooks/usePersistentState.js';
-import { getNotificationPermission, requestNotificationAccess, scheduleDeviceNotification } from './platform/native.js';
+import { getNotificationPermission, listenForNativeResume, requestNotificationAccess, scheduleDeviceNotification } from './platform/native.js';
 import { DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, formatMinutes as fmt, getHighestRiskConnection, getJourneyRiskSummary, minutesOfDay as mins } from './domain/journey.js';
 
 const LIVE_POLL_MS = 5 * 60 * 1000;
@@ -99,9 +99,12 @@ export default function App(){
   if(!monitoringEnabled)return;
   refreshStatus(false);
   const id=setInterval(()=>{if(document.visibilityState==='visible')refreshStatus(false);},LIVE_POLL_MS);
-  const onVisible=()=>{if(document.visibilityState==='visible'&&Date.now()-lastFetchRef.current>=LIVE_POLL_MS)refreshStatus(false);};
+  const refreshIfStale=()=>{if(Date.now()-lastFetchRef.current>=LIVE_POLL_MS)refreshStatus(false);};
+  const onVisible=()=>{if(document.visibilityState==='visible')refreshIfStale();};
   document.addEventListener('visibilitychange',onVisible);
-  return()=>{clearInterval(id);document.removeEventListener('visibilitychange',onVisible);};
+  let disposed=false,removeResumeListener=()=>{};
+  listenForNativeResume(refreshIfStale).then(remove=>{if(disposed)remove();else removeResumeListener=remove;});
+  return()=>{disposed=true;removeResumeListener();clearInterval(id);document.removeEventListener('visibilitychange',onVisible);};
  },[refreshStatus,monitoringEnabled]);
  useEffect(()=>{
   if(journey?.id==='demo')setJourney(null);

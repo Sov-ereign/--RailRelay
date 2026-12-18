@@ -1,4 +1,5 @@
 import { Capacitor } from '@capacitor/core';
+import { App } from '@capacitor/app';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { Share } from '@capacitor/share';
 import { StatusBar, Style } from '@capacitor/status-bar';
@@ -6,6 +7,7 @@ import { Keyboard, KeyboardResize } from '@capacitor/keyboard';
 
 export const isNative=()=>Capacitor.isNativePlatform();
 export async function initializeNativeShell(){if(!isNative())return;try{await StatusBar.setStyle({style:Style.Dark});await StatusBar.setBackgroundColor({color:'#101412'});await Keyboard.setResizeMode({mode:KeyboardResize.Native})}catch{}}
+export async function listenForNativeResume(callback){if(!isNative())return()=>{};try{const subscription=await App.addListener('appStateChange',({isActive})=>{if(isActive)callback()});return()=>subscription.remove()}catch{return()=>{}}}
 export async function shareContent({title,text,url}){if(isNative())return Share.share({title,text,url});if(navigator.share)return navigator.share({title,text,url});if(navigator.clipboard){await navigator.clipboard.writeText(url||text);return}throw new Error('Sharing is unavailable on this device.')}
 export async function getNotificationPermission(){if(isNative()){try{const p=await LocalNotifications.checkPermissions();return p.display}catch{return 'prompt'}}if(!('Notification'in window))return 'unsupported';return Notification.permission}
 export async function requestNotificationAccess(){if(isNative()){let p=await LocalNotifications.checkPermissions();if(p.display!=='granted')p=await LocalNotifications.requestPermissions();return p.display==='granted'}if(!('Notification'in window))return false;let p=Notification.permission;if(p==='default')p=await Notification.requestPermission();return p==='granted'}

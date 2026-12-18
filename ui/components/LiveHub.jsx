@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Activity, ArrowLeft, ArrowRight, Bell, TriangleAlert } from 'lucide-react';
+import { ArrowLeft, ArrowRight, TriangleAlert } from 'lucide-react';
 import JourneyPlanner from './JourneyPlanner.jsx';
 import NearbyStations from './NearbyStations.jsx';
+import LiveTrackView from './LiveTrackView.jsx';
 import { apiErrorMessage, apiFetch } from '../services/api.js';
 import { extractStationCode, getStationSelectionKey } from '../services/location.js';
 import { cancelDeviceNotification, scheduleDeviceNotification, shareContent } from '../platform/native.js';
@@ -263,6 +264,22 @@ export default function LiveHub({onSave,initialSearch='',onInitialSearchUsed}){
  },[]);
  const clearError=useCallback(()=>setError(''),[]);
 
+ const [refreshingLive,setRefreshingLive]=useState(false);
+ const refreshLive=async()=>{
+  if(!selected)return;
+  setRefreshingLive(true);
+  setError('');
+  try{
+   const r=await apiFetch(`/api/trains/${encodeURIComponent(selected)}/live?authoritative=true`);
+   const body=await r.json().catch(()=>({}));
+   if(!r.ok)throw Error(apiErrorMessage(body,r.status));
+   setLive(body.data??body);
+  }catch(e){
+   setError(e.message||'Could not refresh live train status.');
+  }finally{
+   setRefreshingLive(false);
+  }
+ };
  const share=async()=>{const url=new URL(location.href);url.searchParams.set('train',selected);try{await shareContent({title:'Train status on RailRelay',text:`Track train ${selected} on RailRelay`,url:url.toString()});setError('Train status shared.')}catch(e){setError(e.message)}};
  const detail=live||schedule;
  const route=live?.route||schedule?.route||[];const current=live?.currentLocation||{};
@@ -285,6 +302,6 @@ export default function LiveHub({onSave,initialSearch='',onInitialSearchUsed}){
  {mode==='station'&&<form className="track-form" onSubmit={stationBoard}><label>STATION CODE<input value={station} onChange={e=>{setStation(e.target.value);setUnencodedStationInput('');setSelectedNearbyKey('');setError('');searchStations(e.target.value)}} placeholder="e.g. NDLS" list="stations"/></label><button className="primary-button" disabled={busy}>Show live board</button></form>}
  {busy&&<div className="loading-state">Loading live rail data…</div>}
  {(mode==='find'||mode==='station')&&results.length>0&&<section className="results"><div className="panel-head"><div><span className="label">{mode==='station'?'LIVE STATION BOARD':'AVAILABLE SERVICES'}</span><h3>{results.length} trains found</h3></div><span className="live"><i/> RAILRADAR</span></div>{results.map((x,i)=><button type="button" className="train-result" key={x.train?.number||x.trainNumber||i} onClick={()=>track(x.train?.number||x.trainNumber)}><div><b>{x.from?.departure||x.live?.expectedDeparture||x.departure||'—'}</b><small>{x.from?.name||x.train?.number||x.trainNumber}</small></div><div className="result-line"><i/>─────────<i/></div><div><b>{x.to?.arrival||x.live?.expectedArrival||'—'}</b><small>{x.to?.name||x.live?.type||''}</small></div><div className="result-train"><b>{x.train?.number||x.trainNumber} · {x.train?.name||x.trainName}</b><small>{x.train?.type||''} {x.live?.delayMinutes?`· ${x.live.delayMinutes} min late`:''}</small></div></button>)}</section>}
- {mode==='track'&&detail&&<section className="live-detail" ref={liveDetailRef}><div className="live-hero"><div><span className="label">{!live?'SCHEDULED ROUTE':live.stale?'STALE PROVIDER DATA':live.isLive?'LIVE RUNNING STATUS':'SCHEDULE / LAST REPORT'}</span><h2>{live?.trainName||detail.train?.name||`Train ${selected}`}</h2><p>{selected} · {detail.train?.type||'Indian Railways'} · {live?.source||'RailRadar'}{live?.lastUpdatedAt?` · Updated ${new Date(live.lastUpdatedAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}`:' · update time unavailable'}{live?.cached?' · cached response':''}</p></div><span className="delay-chip">{!live?'SCHEDULE ONLY':live.delayMinutes>0?`${live.delayMinutes} MIN LATE`:live.isLive?(live.status==='not-started'?'NOT STARTED YET':'RUNNING ON TIME'):'NO LIVE REPORT'}</span></div><div className="live-stats"><div><small>CURRENT LOCATION</small><b>{current.stationName||live?.previousHalt?.stationName||'No location report'}</b><span>{current.status||live?.status||live?.trackingMode||'Status unavailable'}</span></div><div><small>NEXT HALT</small><b>{live?.nextHalt?.stationName||'—'}</b><span>{live?.nextHalt?.expectedArrival?`ETA ${hhmm(live.nextHalt.expectedArrival)}`:live?.nextHalt?.distance?`${live.nextHalt.distance} km away`:''}</span></div><div><small>SPEED</small><b>{current.speedKmh?`${Math.round(current.speedKmh)} km/h`:'—'}</b><span>Reported by provider</span></div></div><div className="live-tools">{route.length>=2&&<button className="primary-button" onClick={trackOnDashboard}><Activity size={14}/> Track on My Journey</button>}<button className="secondary-button" onClick={alarmArmed?cancelAlarm:alarm}><Bell size={14}/> {alarmArmed?'Cancel destination reminder':'Set destination reminder'}</button><button className="secondary-button" onClick={()=>{const u=new URL(location.href);u.searchParams.set('train',selected);navigator.clipboard?.writeText(u.href);setError('Train link copied.')}}>Share train status</button><button className="secondary-button" onClick={async()=>{const c=await request(`/api/trains/${selected}/coaches`);if(c)setSchedule({...schedule,coachData:c})}}>Coach layout</button></div>{schedule?.coachData&&<div className="coach-strip"><span className="label">COACH POSITION</span><p>{schedule.coachData.coachPosition||schedule.coachData.data?.coachPosition||'Coach position unavailable for this service.'}</p></div>}<div className="route-table"><div className="panel-head"><div><span className="label">TRAIN ROUTE</span><h3>Stops and expected times</h3></div></div>{route.map((s,i)=><div className={`route-stop ${s.status==='departed'?'passed':''} ${stopCode(s)&&stopCode(s)===current.stationCode?'current':''}`} key={stopCode(s)||i}><span className="route-time">{stopTimeRaw(s)?hhmm(stopTimeRaw(s)):'—'}</span><i/><div><b>{stopName(s)}</b><small>{s.status||'scheduled'}{s.platform?` · Platform ${s.platform}`:''}{s.delayArrival?` · ${s.delayArrival} min late`:''}</small></div><span className="route-distance">{s.distance?`${s.distance} km`:''}</span></div>)}</div></section>}
+ {mode==='track'&&detail&&<LiveTrackView selected={selected} live={live} schedule={schedule} date={date} refreshing={refreshingLive} onRefresh={refreshLive} onTrackOnDashboard={trackOnDashboard} onShare={share} onLoadCoaches={async()=>{const c=await request(`/api/trains/${encodeURIComponent(selected)}/coaches`);if(c)setSchedule(prev=>({...prev,coachData:c}))}} alarmStop={alarmStop} setAlarmStop={setAlarmStop} alarmMinutes={alarmMinutes} setAlarmMinutes={setAlarmMinutes} alarmArmed={alarmArmed} onSetAlarm={alarm} onCancelAlarm={cancelAlarm} panelRef={liveDetailRef}/>}
  </div>
 }

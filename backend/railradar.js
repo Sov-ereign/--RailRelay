@@ -1,132 +1,189 @@
 const BASE_URL = 'https://api.railradar.in/v1';
+const STALE_AFTER_MS = 15 * 60 * 1000;
 
-/**
- * Create a RailRadar API client with in-memory caching and quota tracking.
- */
+export function isValidTrainIdentifier(value) {
+ const train = String(value || '').trim();
+ return /^[0-9A-Za-z\s_/-]{1,20}$/.test(train);
+}
+
+function createApiError(message, { status = 502, code = 'RAILRADAR_ERROR', details = null, traceId = null } = {}) {
+ const error = new Error(message);
+ error.status = status;
+ error.code = code;
+ error.details = details;
+ error.traceId = traceId;
+ return error;
+}
+
+function validTimestamp(value) {
+ const timestamp = value ? Date.parse(value) : NaN;
+ return Number.isFinite(timestamp) ? timestamp : null;
+}
+
+/** Create a backend-only RailRadar client with caching and quota tracking. */
 export function createRailRadarClient({
  apiKey = process.env.RAILRADAR_API_KEY,
- cacheMs = Number(process.env.RAILRADAR_CACHE_MS || 180000)
+ cacheMs = Number(process.env.RAILRADAR_CACHE_MS || 180000),
+ fetchImpl = globalThis.fetch,
+ now = Date.now,
 } = {}) {
  const cache = new Map();
  let quota = null;
 
  async function rail(path, options = {}) {
-  const keyToUse = options.apiKey || apiKey || process.env.RAILRADAR_API_KEY;
-  if (!keyToUse) {
-   const e = new Error('RailRadar is not configured. Set RAILRADAR_API_KEY in .env.');
-   e.status = 503;
-   throw e;
-  }
+  const keyToUse = options.apiKey ?? apiKey ?? process.env.RAILRADAR_API_KEY;
+  if (!keyToUse) throw createApiError('RailRadar API key is not configured.', { status: 503, code: 'UNCONFIGURED' });
+
   const url = new URL(BASE_URL + path);
-  for (const [k, v] of Object.entries(options.query || {})) {
-   if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
+  for (const [key, value] of Object.entries(options.query || {})) {
+   if (value !== undefined && value !== '') url.searchParams.set(key, String(value));
   }
-  const key = url.toString();
-  const cached = cache.get(key);
-  const minFreshAge = options.bypassCache ? 15000 : (options.cacheMsOverride || cacheMs);
-  if (cached && Date.now() - cached.time < minFreshAge) {
+  const cacheKey = url.toString();
+  const cached = cache.get(cacheKey);
+  if (!options.bypassCache && cached && now() - cached.time < (options.cacheMsOverride || cacheMs)) {
    return { ...cached.body, _cached: true, _cachedAt: cached.time, _quota: quota };
   }
-  const response = await fetch(url, {
-   method: options.method || 'GET',
-   headers: {
-    Authorization: `Bearer ${keyToUse}`,
-    Accept: 'application/json',
-    'Content-Type': 'application/json'
-   },
-   body: options.body ? JSON.stringify(options.body) : undefined,
-   signal: AbortSignal.timeout(12000)
-  });
-  const limitMonth = response.headers.get('x-ratelimit-limit-month');
-  const remainingMonth = response.headers.get('x-ratelimit-remaining-month');
-  const limitMin = response.headers.get('x-ratelimit-limit-min');
-  const remainingMin = response.headers.get('x-ratelimit-remaining-min');
+
+  let response;
+  try {
+   response = await fetchImpl(url, {
+    method: options.method || 'GET',
+    headers: {
+     Authorization: `Bearer ${keyToUse}`,
+     Accept: 'application/json',
+     'Content-Type': 'application/json',
+    },
+    body: options.body ? JSON.stringify(options.body) : undefined,
+    signal: AbortSignal.timeout(12000),
+   });
+  } catch (cause) {
+   const timeout = cause?.name === 'TimeoutError' || cause?.name === 'AbortError';
+   throw createApiError(timeout ? 'RailRadar request timed out.' : 'Could not reach RailRadar.', {
+    status: timeout ? 504 : 502,
+    code: timeout ? 'NETWORK_TIMEOUT' : 'NETWORK_ERROR',
+    details: { cause: cause?.message || null },
+   });
+  }
+
+  const limitMonth = response.headers?.get('x-ratelimit-limit-month');
+  const remainingMonth = response.headers?.get('x-ratelimit-remaining-month');
+  const limitMin = response.headers?.get('x-ratelimit-limit-min');
+  const remainingMin = response.headers?.get('x-ratelimit-remaining-min');
   if (limitMonth !== null || remainingMonth !== null) {
    quota = {
-    limitMonth: Number(limitMonth),
-    remainingMonth: Number(remainingMonth),
-    limitMin: limitMin !== null ? Number(limitMin) : null,
-    remainingMin: remainingMin !== null ? Number(remainingMin) : null,
-    updatedAt: new Date().toISOString()
+    limitMonth: limitMonth === null ? null : Number(limitMonth),
+    remainingMonth: remainingMonth === null ? null : Number(remainingMonth),
+    limitMin: limitMin === null ? null : Number(limitMin),
+    remainingMin: remainingMin === null ? null : Number(remainingMin),
+    updatedAt: new Date(now()).toISOString(),
    };
   }
-  const body = await response.json().catch(() => ({ success: false, error: { message: 'Invalid response from RailRadar' } }));
-  if (!response.ok) {
-   const e = new Error(body.error?.message || body.message || `RailRadar error (${response.status})`);
-   e.status = response.status;
-   e.details = body.error || body;
-   throw e;
+
+  const body = await response.json().catch(() => null);
+  const providerError = body?.error;
+  if (!response.ok || body?.success === false) {
+   const status = response.status || 502;
+   throw createApiError(
+    providerError?.message || body?.message || `RailRadar request failed (${status}).`,
+    {
+     status,
+     code: providerError?.code || 'RAILRADAR_ERROR',
+     details: providerError?.details || null,
+     traceId: body?.meta?.traceId || null,
+    }
+   );
   }
-  const now = Date.now();
-  cache.set(key, { time: now, body });
-  return { ...body, _cached: false, _cachedAt: now, _quota: quota };
+  if (!body || typeof body !== 'object') {
+   throw createApiError('RailRadar returned an invalid response.', { code: 'INVALID_RESPONSE' });
+  }
+
+  const timestamp = now();
+  cache.set(cacheKey, { time: timestamp, body });
+  return { ...body, _cached: false, _cachedAt: timestamp, _quota: quota };
  }
 
  async function fetchTrainLiveStatus({ train, fromCode = '', toCode = '', bypassCache = false } = {}) {
-  const trainNo = String(train || '').trim();
+  const trainNumber = String(train || '').trim();
+  if (!apiKey && !process.env.RAILRADAR_API_KEY) {
+   return { available: false, source: 'unconfigured', message: 'RailRadar API key is not configured. Set RAILRADAR_API_KEY in the backend environment.', quota };
+  }
+  if (!isValidTrainIdentifier(trainNumber)) {
+   throw createApiError('Enter a valid RailRadar train identifier (1–20 letters, numbers, spaces, hyphens, underscores, or slashes).', {
+    status: 400,
+    code: 'VALIDATION_ERROR',
+   });
+  }
+
   const fromUpper = String(fromCode || '').trim().toUpperCase();
   const toUpper = String(toCode || '').trim().toUpperCase();
-  if (!apiKey && !process.env.RAILRADAR_API_KEY) {
-   return { available: false, source: 'unconfigured', message: 'RailRadar API key is not configured.', quota };
-  }
-  if (!/^\d{5}$/.test(trainNo)) {
-   return { available: false, source: 'demo', message: 'Live tracking requires a 5-digit Indian Railways train number.', quota };
-  }
-  const resBody = await rail(`/trains/${encodeURIComponent(trainNo)}/live`, {
+  const response = await rail(`/trains/${encodeURIComponent(trainNumber)}/live`, {
    query: { authoritative: 'true' },
-   bypassCache
+   bypassCache,
   });
-  const data = resBody.data || {};
-  const routeStops = Array.isArray(data.route) ? data.route : [];
-  const toStop = toUpper ? routeStops.find(s => s.stationCode === toUpper) : null;
-  const fromStop = fromUpper ? routeStops.find(s => s.stationCode === fromUpper) : null;
-  const rawDelay = toStop?.delayArrival ?? toStop?.delayDeparture ?? data.delayMinutes ?? data.currentLocation?.delayMinutes ?? 0;
-  const delayMinutes = Number.isFinite(Number(rawDelay)) ? Math.max(0, Number(rawDelay)) : 0;
-  const platform = toStop?.platform || fromStop?.platform || '';
+  const data = response.data || response;
+  const route = Array.isArray(data.route) ? data.route : [];
+  const stationCode = stop => String(stop?.stationCode || stop?.station?.code || '').toUpperCase();
+  const toStop = toUpper ? route.find(stop => stationCode(stop) === toUpper) : null;
+  const fromStop = fromUpper ? route.find(stop => stationCode(stop) === fromUpper) : null;
+  const rawDelay = toStop?.delayArrival ?? toStop?.delayDeparture ?? data.delayMinutes ?? data.currentLocation?.delayMinutes;
+  const parsedDelay = rawDelay === undefined || rawDelay === null || rawDelay === '' ? null : Number(rawDelay);
+  const delayMinutes = Number.isFinite(parsedDelay) ? parsedDelay : null;
+  const lastUpdatedAt = data.lastUpdatedAt || response.meta?.timestamp || null;
+  const observedAtMs = validTimestamp(lastUpdatedAt);
+  const isLive = Boolean(data.isLive ?? ['running', 'delayed'].includes(String(data.status || '').toLowerCase()));
+  const stale = Boolean(isLive && observedAtMs && now() - observedAtMs > STALE_AFTER_MS);
+  const nextHalt = data.nextHalt ? { ...data.nextHalt } : null;
+  if (nextHalt) {
+   const nextStop = route.find(stop => stationCode(stop) === String(nextHalt.stationCode || '').toUpperCase());
+   if (nextStop) {
+    nextHalt.expectedArrival ||= nextStop.expectedArrival || nextStop.scheduledArrival || null;
+    nextHalt.expectedDeparture ||= nextStop.expectedDeparture || nextStop.scheduledDeparture || null;
+    nextHalt.platform ||= nextStop.platform || null;
+   }
+  }
+
   return {
    available: true,
    source: 'railradar',
-   cached: Boolean(resBody._cached),
-   cachedAt: resBody._cachedAt ? new Date(resBody._cachedAt).toISOString() : new Date().toISOString(),
-   trainNumber: data.trainNumber || trainNo,
+   providerSource: response.meta?.source || null,
+   cached: Boolean(response._cached),
+   cachedAt: response._cachedAt ? new Date(response._cachedAt).toISOString() : null,
+   trainNumber: data.trainNumber || data.train?.number || trainNumber,
    trainName: data.trainName || data.train?.name || '',
-   isLive: Boolean(data.isLive),
+   startDate: data.startDate || null,
+   isLive,
+   stale,
    trackingMode: data.trackingMode || null,
    delayMinutes,
-   overallDelayMinutes: Number.isFinite(Number(data.delayMinutes)) ? Math.max(0, Number(data.delayMinutes)) : 0,
-   platform,
+   overallDelayMinutes: data.delayMinutes === null || data.delayMinutes === undefined || data.delayMinutes === '' ? null : (Number.isFinite(Number(data.delayMinutes)) ? Number(data.delayMinutes) : null),
+   platform: toStop?.platform || fromStop?.platform || '',
    status: data.status || data.currentLocation?.status || (data.isLive ? 'running' : 'scheduled'),
    currentLocation: data.currentLocation || null,
-   nextHalt: data.nextHalt || null,
+   nextHalt,
    toStop: toStop ? {
-    stationCode: toStop.stationCode,
-    stationName: toStop.stationName,
-    scheduledArrival: toStop.scheduledArrival,
-    expectedArrival: toStop.expectedArrival,
-    actualArrival: toStop.actualArrival,
+    stationCode: stationCode(toStop),
+    stationName: toStop.stationName || toStop.station?.name || '',
+    scheduledArrival: toStop.scheduledArrival || toStop.arrival || null,
+    expectedArrival: toStop.expectedArrival || null,
+    actualArrival: toStop.actualArrival || null,
     delayArrival: toStop.delayArrival ?? null,
     platform: toStop.platform || null,
-    status: toStop.status || null
+    status: toStop.status || null,
    } : null,
    fromStop: fromStop ? {
-    stationCode: fromStop.stationCode,
-    stationName: fromStop.stationName,
-    scheduledDeparture: fromStop.scheduledDeparture,
-    expectedDeparture: fromStop.expectedDeparture,
-    actualDeparture: fromStop.actualDeparture,
+    stationCode: stationCode(fromStop),
+    stationName: fromStop.stationName || fromStop.station?.name || '',
+    scheduledDeparture: fromStop.scheduledDeparture || fromStop.departure || null,
+    expectedDeparture: fromStop.expectedDeparture || null,
+    actualDeparture: fromStop.actualDeparture || null,
     delayDeparture: fromStop.delayDeparture ?? null,
     platform: fromStop.platform || null,
-    status: fromStop.status || null
+    status: fromStop.status || null,
    } : null,
-   lastUpdatedAt: data.lastUpdatedAt || null,
-   quota: resBody._quota || quota
+   lastUpdatedAt,
+   quota: response._quota || quota,
   };
  }
 
- return {
-  rail,
-  fetchTrainLiveStatus,
-  getQuota: () => quota,
-  cacheMs
- };
+ return { rail, fetchTrainLiveStatus, getQuota: () => quota, cacheMs };
 }

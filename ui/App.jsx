@@ -9,13 +9,13 @@ import JourneyDashboard from './components/JourneyDashboard.jsx';
 import AppShell from './components/AppShell.jsx';
 import NotificationCenter from './components/NotificationCenter.jsx';
 import TravelAssistant from './components/TravelAssistant.jsx';
-import { apiFetch } from './services/api.js';
+import { apiErrorMessage, apiFetch } from './services/api.js';
 import { usePersistentState } from './hooks/usePersistentState.js';
 import { getNotificationPermission, listenForNativeResume, requestNotificationAccess, scheduleDeviceNotification } from './platform/native.js';
 import { DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, formatMinutes as fmt, getHighestRiskConnection, getJourneyRiskSummary, minutesOfDay as mins } from './domain/journey.js';
 
 const LIVE_POLL_MS = 5 * 60 * 1000;
-const isIndianTrain = t => /^\d{5}$/.test(String(t || '').trim());
+const isIndianTrain = t => /^[0-9A-Za-z\s_/-]{1,20}$/.test(String(t || '').trim());
 const hhmm = v => { const m = String(v || '').match(/(\d{2}:\d{2})/); return m ? m[1] : '00:00'; };
 
 export default function App(){
@@ -50,10 +50,11 @@ export default function App(){
   setRefreshing(true);
   lastFetchRef.current=Date.now();
   try{
-   const weatherStations=[...new Map([...legs.flatMap(l=>[{name:l.from,code:l.stationFromCode||l.fromCode},{name:l.to,code:l.stationToCode||l.toCode}]),{name:activeJourney.destination}].filter(s=>s.name).map(s=>[s.code||s.name,{...s,key:s.code||s.name}])).values()];
-   const weatherPromise=Promise.all(weatherStations.map(async station=>{try{const r=await apiFetch('/api/weather?station='+encodeURIComponent(station.name));return {...await r.json(),station:station.name,key:station.key}}catch(e){return {available:false,station:station.name,key:station.key,error:e.message||'Weather unavailable.'}}}));
-   const forecastStation=weatherStations.at(-1)?.name||leg0.to;
-   const forecastPromise=apiFetch(`/api/weather/forecast?station=${encodeURIComponent(forecastStation)}&date=${encodeURIComponent(activeJourney.date||'')}`).then(async r=>{const body=await r.json();return {...body,message:body.message||body.error}}).catch(()=>({available:false,message:'Forecast is unavailable.'}));
+   const weatherStations=[...new Map(legs.flatMap(l=>[{name:l.from,code:l.stationFromCode||l.fromCode},{name:l.to,code:l.stationToCode||l.toCode}]).filter(s=>s.name).map(s=>{const code=String(s.code||'').trim().toUpperCase();const key=code||String(s.name).trim().toLocaleLowerCase();return [key,{...s,code,key}]})).values()];
+   const weatherPromise=Promise.all(weatherStations.map(async station=>{try{const params=new URLSearchParams({station:station.name,...(station.code?{stationCode:station.code}:{})});const r=await apiFetch(`/api/weather?${params}`),body=await r.json();return {...body,station:body.station||station.name,key:station.key,available:Boolean(r.ok&&body.available),error:body.error||body.message||(!r.ok?'Weather is unavailable.':undefined)}}catch(e){return {available:false,source:'open-meteo',station:station.name,key:station.key,error:e.message||'Weather unavailable.'}}}));
+   const forecastStation=weatherStations.at(-1)||{name:leg0.to,code:leg0.stationToCode||leg0.toCode};
+   const forecastParams=new URLSearchParams({station:forecastStation.name||leg0.to,date:activeJourney.date||'',...(forecastStation.code?{stationCode:forecastStation.code}:{})});
+   const forecastPromise=apiFetch(`/api/weather/forecast?${forecastParams}`).then(async r=>{const body=await r.json();return {...body,available:Boolean(r.ok&&body.available),message:body.message||body.error||(!r.ok?'Forecast is unavailable.':undefined)}}).catch(()=>({available:false,source:'open-meteo',message:'Forecast is unavailable.'}));
    const targets=legs.filter((l,i)=>i===0||isIndianTrain(l.train));
    const statusResults=await Promise.all(targets.map(async(leg)=>{
     const params=new URLSearchParams({train:leg.train||'',fromCode:leg.stationFromCode||leg.fromCode||'',toCode:leg.stationToCode||leg.toCode||'',...(fresh?{fresh:'1'}:{})});
@@ -66,7 +67,7 @@ export default function App(){
    if(first){
     if(first.body?.quota)setQuota(first.body.quota);
     if(first.ok)setStatusData(first.body);
-    else setStatusData({available:false,source:'error',error:first.body?.error||`Status error (${first.status})`,quota:first.body?.quota||null});
+     else setStatusData({available:false,source:'error',error:apiErrorMessage(first.body,first.status),quota:first.body?.quota||null});
    }
    const updates=new Map();
    for(const res of statusResults){
@@ -156,7 +157,7 @@ export default function App(){
   try{
    const [lr,sr]=await Promise.all([apiFetch(`/api/trains/${encodeURIComponent(trainNo)}/live`),apiFetch(`/api/trains/${encodeURIComponent(trainNo)}/schedule`)]);
    const [lj,sj]=await Promise.all([lr.json().catch(()=>({})),sr.json().catch(()=>({}))]);
-   if(!lr.ok&&!sr.ok)throw new Error(lj.error||sj.error||'Could not load train details.');
+    if(!lr.ok&&!sr.ok)throw new Error(apiErrorMessage(lj,lr.status)||apiErrorMessage(sj,sr.status));
    const live=lj.data??lj,sched=sj.data??sj;
    const route=live?.route?.length?live.route:(sched?.route||[]);
    if(route.length<2)throw new Error('Could not find route stops for this train number.');

@@ -15,7 +15,7 @@ The frontend is served at the Vite URL (`http://localhost:5173/`). Run `npm run 
 
 Import this repository in Vercel with the repository root as the project root. `vercel.json` configures the Vite production build, `dist` output, and SPA fallback. Vercel builds use root-relative asset URLs; Capacitor builds continue using relative URLs.
 
-For live train, weather, and assistant data, deploy the API separately and set `VITE_API_BASE_URL` in the Vercel project's Production and Preview environment variables to that backend's HTTPS origin (for example, `https://api.example.com`, with no trailing slash). Add the Vercel deployment origin(s) to the backend's `CORS_ORIGINS`, then redeploy the frontend after changing its environment variable. Keep `RAILRADAR_API_KEY`, `OPENWEATHER_API_KEY`, `GEMINI_API_KEY`, and AWS credentials in the backend only; Vite environment values are included in the browser bundle.
+For live train, weather, and assistant data, deploy the API separately and set `VITE_API_BASE_URL` in the Vercel project's Production and Preview environment variables to that backend's HTTPS origin (for example, `https://api.example.com`, with no trailing slash). Add the Vercel deployment origin(s) to the backend's `CORS_ORIGINS`, then redeploy the frontend after changing its environment variable. Keep `RAILRADAR_API_KEY`, `GEMINI_API_KEY`, and AWS credentials in the backend only; Vite environment values are included in the browser bundle. Open-Meteo weather requests do not need a key.
 
 ## Project layout
 
@@ -27,7 +27,7 @@ For live train, weather, and assistant data, deploy the API separately and set `
 ## Dynamic journeys & live delay tracking
 
 The dashboard starts with no static demo trip. On **My journey**, you can:
-- **Track a train right now:** enter any 5-digit Indian Railways train number to pull its live route, stops, platform, and running delay from RailRadar.
+- **Track a train right now:** enter a supported RailRadar train identifier to pull its live route, stops, platform, delay, next halt, and ETA.
 - **Open journey planner:** search origin and destination stations (`CODE · Station name`), compare direct and multi-leg connecting itineraries, and save one to the dashboard.
 - **Enter manually:** build or edit legs with custom station names, times, and transfer buffers.
 
@@ -60,11 +60,11 @@ sam build -t aws/template.yaml
 sam deploy --guided
 ```
 
-Provide `RailRadarApiKey` (and optionally `OpenWeatherApiKey`, `GeminiApiKey`, `AlertEmail`, and `MonitorScheduleExpression`), then point `VITE_API_BASE_URL` to the stack's `ApiUrl` output. To run the local Express server against deployed AWS resources, set `AWS_REGION`, `DYNAMODB_TABLE`, `SNS_TOPIC_ARN`, and `SNS_SMS_ENABLED=true` in `.env`.
+Provide `RailRadarApiKey` (and optionally `GeminiApiKey`, `AlertEmail`, and `MonitorScheduleExpression`), then point `VITE_API_BASE_URL` to the stack's `ApiUrl` output. Open-Meteo requires no key. To run the local Express server against deployed AWS resources, set `AWS_REGION`, `DYNAMODB_TABLE`, `SNS_TOPIC_ARN`, and `SNS_SMS_ENABLED=true` in `.env`.
 
 ## Station weather and fog
 
-The dashboard requests OpenWeatherMap conditions for the distinct stations in the active journey, including temperature, feels-like temperature, humidity, wind, visibility, condition icons, fog and poor-visibility alerts, and a journey-date forecast when available. Station names are geocoded server-side because the planner does not currently pass coordinates. Set `OPENWEATHER_API_KEY` only in the backend environment; it is never sent to the browser. Current weather and station geocoding are cached for ten minutes. Forecast data outside the provider's available window or unavailable under the account's API plan is shown as unavailable. Conditions are nearby estimates and do not imply a train delay.
+The dashboard requests Open-Meteo conditions for each distinct station in the active journey: temperature, feels-like temperature, relative humidity, visibility, WMO condition, wind speed, and precipitation. The backend resolves journey station codes through RailRadar's station lookup and passes those station coordinates to Open-Meteo; it does not substitute the passenger's location or use city-name geocoding. Current conditions and station coordinates are cached for ten minutes. The journey-date hourly forecast is shown when Open-Meteo provides it (up to 16 forecast days); otherwise the UI explains that it is unavailable. Fog alerts use WMO fog codes 45/48, and poor-visibility alerts use the returned visibility value. Conditions are nearby estimates and do not imply a train delay.
 ## Capacitor mobile app
 
 This React/Vite app has generated Android and iOS projects under `android/` and `ios/`. `capacitor.config.ts` uses `dist` as the web asset directory. Capacitor 9 plugins provide Preferences, local notifications, sharing, app lifecycle, status bar, and keyboard support. Native app resume triggers a fresh train status check when monitoring is enabled. The mobile Vite build uses relative asset paths for the local WebView bundle; safe areas and keyboard resizing are accounted for in the UI.

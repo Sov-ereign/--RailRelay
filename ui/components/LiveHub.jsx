@@ -166,11 +166,24 @@ function getAlarmNotificationId(train, stopCode) {
   return (hash >>> 0) % 2147483647 + 1;
 }
 
-export default function LiveHub({onSave}){
+export default function LiveHub({onSave,initialSearch='',onInitialSearchUsed}){
  const [mode,setMode]=useState('find'),[from,setFrom]=useState(''),[to,setTo]=useState(''),[date,setDate]=useState(new Date().toISOString().slice(0,10)),[trainNo,setTrainNo]=useState(''),[station,setStation]=useState(''),[options,setOptions]=useState([]),[results,setResults]=useState([]),[live,setLive]=useState(null),[schedule,setSchedule]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[selected,setSelected]=useState(''),[alarmStop,setAlarmStop]=useState(''),[alarmMinutes,setAlarmMinutes]=useState(15),[alarmArmed,setAlarmArmed]=useState(false),[selectedNearbyKey,setSelectedNearbyKey]=useState(''),[plannerPicks,setPlannerPicks]=useState({from:null,to:null}),[plannerStations,setPlannerStations]=useState({from:'',to:''}),[unencodedStationInput,setUnencodedStationInput]=useState('');
  const autoTrackedTrainRef=useRef('');
  const pickSeqRef=useRef(0);
+ const onInitialSearchUsedRef=useRef(onInitialSearchUsed);
+ onInitialSearchUsedRef.current=onInitialSearchUsed;
  const searchStations=async q=>{if(q.length<2)return;try{const r=await apiFetch('/api/stations?q='+encodeURIComponent(q));const j=await r.json();setOptions(j.data||[])}catch{}};
+ useEffect(()=>{
+  const query=String(initialSearch||'').trim();
+  if(!query)return;
+  setMode('find');
+  setFrom(query);
+  setPlannerStations(prev=>({...prev,from:query}));
+  setSelectedNearbyKey('');
+  setError('');
+  if(query.length>=2)searchStations(query);
+  onInitialSearchUsedRef.current?.();
+ },[initialSearch]);
  const request=async path=>{setBusy(true);setError('');try{const r=await apiFetch(path),j=await r.json();if(!r.ok)throw Error(j.error||'Rail data request failed');return j.data??j}catch(e){setError(e.message);return null}finally{setBusy(false)}};
  const search=async e=>{e.preventDefault();const a=extractStationCode(from),b=extractStationCode(to);if(!a||!b){const missing=!a&&from.trim()?from.trim():(!b&&to.trim()?to.trim():'');return setError(missing?`"${missing}" does not have a supported station code yet. Choose a matching station from the suggestions.`:'Choose both stations from the suggestions to use their station codes.');}const d=await request(`/api/trains/between/${encodeURIComponent(a)}/${encodeURIComponent(b)}?date=${date}&live=true`);if(d)setResults(d.trains||[])};
  const track=async n=>{const train=String(n||'').trim();if(!train)return;setMode('track');if(train!==selected){setAlarmStop('');setAlarmArmed(false);}setSelected(train);setTrainNo(train);const [l,s]=await Promise.all([request(`/api/trains/${encodeURIComponent(train)}/live`),request(`/api/trains/${encodeURIComponent(train)}/schedule`)]);setLive(l);setSchedule(s)};

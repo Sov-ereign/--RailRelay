@@ -4,8 +4,9 @@ import JourneyPlanner from './JourneyPlanner.jsx';
 import { apiFetch } from '../services/api.js';
 import { scheduleDeviceNotification, shareContent } from '../platform/native.js';
 const LIVE_POLL_MS=5*60*1000;
-export default function LiveHub({onSave}){
+export default function LiveHub({onSave,initialSearch='',onInitialSearchUsed}){
  const [mode,setMode]=useState('find'),[from,setFrom]=useState(''),[to,setTo]=useState(''),[date,setDate]=useState(new Date().toISOString().slice(0,10)),[trainNo,setTrainNo]=useState(''),[station,setStation]=useState(''),[options,setOptions]=useState([]),[results,setResults]=useState([]),[live,setLive]=useState(null),[schedule,setSchedule]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[selected,setSelected]=useState(''),[alarmStop,setAlarmStop]=useState(''),[alarmMinutes,setAlarmMinutes]=useState(15),[alarmArmed,setAlarmArmed]=useState(false);
+ useEffect(()=>{if(initialSearch){setFrom(initialSearch);setMode('find');onInitialSearchUsed?.()}},[initialSearch]);
  const searchStations=async q=>{if(q.length<2)return;try{const r=await apiFetch('/api/stations?q='+encodeURIComponent(q));const j=await r.json();setOptions(j.data||[])}catch{}};
  const request=async path=>{setBusy(true);setError('');try{const r=await apiFetch(path),j=await r.json();if(!r.ok)throw Error(j.error||'Rail data request failed');return j.data??j}catch(e){setError(e.message);return null}finally{setBusy(false)}};
  const search=async e=>{e.preventDefault();const a=from.split(' · ')[0],b=to.split(' · ')[0];if(!a||!b)return setError('Choose both stations from the suggestions.');const d=await request(`/api/trains/between/${encodeURIComponent(a)}/${encodeURIComponent(b)}?date=${date}&live=true`);if(d)setResults(d.trains||[])};

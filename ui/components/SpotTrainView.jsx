@@ -90,18 +90,19 @@ export default function SpotTrainView({
   onNotify = () => {},
 }) {
   const [input, setInput] = useState(initialTrain || '');
-  const [selected, setSelected] = useState(initialTrain || '');
-  const [showingPicker, setShowingPicker] = useState(!initialTrain);
+  const [selected, setSelected] = useState('');
+  const [showingPicker, setShowingPicker] = useState(!String(initialTrain || '').trim());
   const [live, setLive] = useState(null);
   const [schedule, setSchedule] = useState(null);
   const [coachText, setCoachText] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(String(initialTrain || '').trim()));
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [alarmStop, setAlarmStop] = useState('');
   const [alarmMinutes, setAlarmMinutes] = useState(15);
   const [alarmArmed, setAlarmArmed] = useState(false);
   const loadSeqRef = useRef(0);
+  const loadedTrainRef = useRef('');
   const activeTrainFromJourney = activeJourney?.legs?.[0]?.train || '';
   const today = new Date().toISOString().slice(0, 10);
 
@@ -110,6 +111,7 @@ export default function SpotTrainView({
     if (!train) return;
     const seq = ++loadSeqRef.current;
     const isCurrent = () => loadSeqRef.current === seq;
+    loadedTrainRef.current = train;
 
     setSelected(train);
     setInput(train);
@@ -171,17 +173,17 @@ export default function SpotTrainView({
     }
   }, [onNotify]);
 
-  // Load initialTrain when opened from search results, URL param, or another screen.
+  // Load initialTrain immediately on mount or whenever a new train is passed in.
   useEffect(() => {
     const trimmed = String(initialTrain || '').trim();
     if (!trimmed) {
-      if (!selected) setShowingPicker(true);
+      if (!loadedTrainRef.current) setShowingPicker(true);
       return;
     }
-    if (trimmed !== selected) {
+    if (trimmed !== loadedTrainRef.current) {
       loadTrain(trimmed);
     }
-  }, [initialTrain]);
+  }, [initialTrain, loadTrain]);
 
   // Periodically refresh live status while visible.
   useEffect(() => {
@@ -309,7 +311,37 @@ export default function SpotTrainView({
     loadTrain(input);
   };
 
-  if (showingPicker || loading || !detail) {
+  if (loading && !detail && !showingPicker) {
+    return (
+      <div className="spot-page spot-picker-page">
+        <header className="spot-picker-top">
+          <button type="button" className="wimt-nav-btn" onClick={onBack} aria-label="Go back">
+            <ArrowLeft size={18} aria-hidden="true" />
+          </button>
+          <span className="wimt-nav-kicker">
+            <LocateFixed size={14} aria-hidden="true" />
+            Spot Train
+          </span>
+          <button type="button" className="wimt-nav-btn" onClick={onOpenMenu} aria-label="Open menu">
+            <Menu size={18} aria-hidden="true" />
+          </button>
+        </header>
+
+        <div className="spot-picker-body">
+          <div className="spot-picker-card spot-loading-card" role="status" aria-live="polite">
+            <span className="spot-picker-eyebrow">LIVE RUNNING STATUS</span>
+            <div className="spot-loading-spinner">
+              <RefreshCw size={24} className="spin" aria-hidden="true" />
+            </div>
+            <h1>Train {selected || input || initialTrain}</h1>
+            <p>Fetching live running status and route stops…</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (showingPicker || !detail) {
     return (
       <div className="spot-page spot-picker-page">
         <header className="spot-picker-top">

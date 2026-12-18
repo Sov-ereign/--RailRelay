@@ -260,6 +260,19 @@ describe('LiveTrackView markup', () => {
       );
       assert.match(shellHtml, /aria-label="Open menu"/);
       assert.match(shellHtml, /Spot Train/);
+
+      const { default: SpotTrainView } = await server.ssrLoadModule('/ui/components/SpotTrainView.jsx');
+      const spotLoadingHtml = renderToStaticMarkup(
+        React.createElement(SpotTrainView, { initialTrain: '33432', onBack: () => {}, onOpenMenu: () => {} })
+      );
+      assert.match(spotLoadingHtml, /Train 33432/);
+      assert.match(spotLoadingHtml, /Fetching live running status/);
+      assert.doesNotMatch(spotLoadingHtml, /Where is your/);
+
+      const spotPickerHtml = renderToStaticMarkup(
+        React.createElement(SpotTrainView, { initialTrain: '', onBack: () => {}, onOpenMenu: () => {} })
+      );
+      assert.match(spotPickerHtml, /Where is your/);
     } finally {
       await server.close();
     }

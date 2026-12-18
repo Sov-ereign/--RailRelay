@@ -13,6 +13,7 @@ export default function NotificationCenter({
  prefs,
  onUpdatePrefs,
  permission,
+ pushStatus = null,
  onEnablePermission,
  onSendTest,
  onOpenSummary,
@@ -101,8 +102,16 @@ export default function NotificationCenter({
 
    <div className="notify-cloud">
     <div className="notify-cloud-head">
-     <span><Cloud size={11} /> SMS alerts (SNS · DynamoDB)</span>
-     <small className={awsInfo?.snsConfigured ? 'cloud-on' : ''}>{awsInfo?.snsConfigured ? 'AWS READY' : 'LOCAL MODE'}</small>
+     <span><Cloud size={11} /> Cloud push &amp; SMS (FCM · SNS · DynamoDB)</span>
+     <small className={awsInfo?.snsConfigured || awsInfo?.fcmConfigured || pushStatus?.registered ? 'cloud-on' : ''}>
+      {pushStatus?.registered && awsInfo?.fcmConfigured
+       ? 'FCM ACTIVE'
+       : awsInfo?.fcmConfigured
+       ? 'FCM READY'
+       : awsInfo?.snsConfigured
+       ? 'AWS READY'
+       : 'LOCAL MODE'}
+     </small>
     </div>
     <form
      className="notify-cloud-form"

@@ -38,9 +38,10 @@ When monitoring is active (`MONITORING` toggle in the header), the dashboard pol
 - Risk (`LOW`, `MODERATE`, `HIGH RISK`, `MISSED`) is estimated from scheduled change time, live reported delay, and your personal transfer buffer across all connecting legs.
 - `GET /api/alternatives` queries RailRadar `/trains/between/:from/:to` (cached 10 minutes), filters for catchable departures after your expected arrival (or next day via `nextDay=1`), ranks options by buffer fit, and lets you switch your connecting leg in one click.
 
-## Smart notifications & AI travel assistant
+## Smart notifications, FCM push & AI travel assistant
 
-- **Smart notifications (`NotificationCenter`):** tracks per-connection risk baselines with a 700ms debounce and 10-minute cooldown deduplication to emit escalations, recoveries, and `+10m` delay-surge alerts across in-app toasts, Web/Capacitor local notifications, and optional AWS SNS SMS/topic delivery.
+- **Smart notifications (`NotificationCenter`):** tracks per-connection risk baselines with a 700ms debounce and 10-minute cooldown deduplication to emit escalations, recoveries, and `+10m` delay-surge alerts across in-app toasts, Web/Capacitor local notifications, Android FCM push notifications, and optional AWS SNS SMS/topic delivery.
+- **Secure FCM push & device auth:** mobile/web clients register via `POST /api/devices/register` (receiving a server-generated `deviceId` and 256-bit `deviceSecret` stored only as a salted `scrypt` hash on the backend) and authenticate journey/alert/push mutations with `X-Device-Id` and `Authorization: Bearer <deviceSecret>`. The backend sends FCM HTTP v1 pushes using server-side Firebase service-account credentials (`FIREBASE_SERVICE_ACCOUNT_JSON` or `FIREBASE_SERVICE_ACCOUNT_PATH`), maps alerts to Android notification channels (`railrelay_risk_critical` / `railrelay_risk_updates`), deduplicates across monitor cycles, and cleans up `UNREGISTERED` / `SENDER_ID_MISMATCH` tokens automatically. Keep `android/app/google-services.json` and Firebase Admin credentials out of Git and out of `VITE_*` variables.
 - **AI Travel Assistant & alert summaries (`POST /api/assistant`):** provides live **Journey brief** and **Alert summary** digests plus interactive Q&A (including `+Nm` delay what-if scenarios). Works out of the box with a local rule-based engine and upgrades to Gemini (`gemini-4-hydrogen` via the Interactions API) when `GEMINI_API_KEY` is set.
 
 ## AWS serverless architecture (EventBridge, Lambda, DynamoDB, SNS)

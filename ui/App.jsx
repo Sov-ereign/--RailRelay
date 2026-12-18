@@ -9,9 +9,9 @@ import JourneyDashboard from './components/JourneyDashboard.jsx';
 import AppShell from './components/AppShell.jsx';
 import NotificationCenter from './components/NotificationCenter.jsx';
 import TravelAssistant from './components/TravelAssistant.jsx';
-import { apiFetch } from './services/api.js';
+import { apiFetch, authenticatedApiFetch, syncDevicePushToken } from './services/api.js';
 import { usePersistentState } from './hooks/usePersistentState.js';
-import { getNotificationPermission, listenForNativeResume, requestNotificationAccess, scheduleDeviceNotification } from './platform/native.js';
+import { getNotificationPermission, isNative, listenForNativeResume, refreshNativePushToken, registerNativePush, requestNotificationAccess, scheduleDeviceNotification } from './platform/native.js';
 import { DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, formatMinutes as fmt, getHighestRiskConnection, getJourneyRiskSummary, minutesOfDay as mins } from './domain/journey.js';
 
 const LIVE_POLL_MS = 5 * 60 * 1000;
@@ -26,7 +26,7 @@ export default function App(){
  const [monitoringEnabled,setMonitoringEnabled]=usePersistentState('railrelay-monitoring-enabled',true);
  const [passengerPhone,setPassengerPhone]=usePersistentState('railrelay-passenger-phone','');
  const [baseline,setBaseline]=usePersistentState('railrelay-risk-baseline',null);
- const [tab,setTab]=useState('home'),[editing,setEditing]=useState(false),[alert,setAlert]=useState(''),[weather,setWeather]=useState(null),[statusData,setStatusData]=useState(null),[alternatives,setAlternatives]=useState(null),[quota,setQuota]=useState(null),[awsInfo,setAwsInfo]=useState(null),[refreshing,setRefreshing]=useState(false),[quickTracking,setQuickTracking]=useState(false),[lastUpdate,setLastUpdate]=useState(new Date()),[assistant,setAssistant]=useState(false),[assistantMode,setAssistantMode]=useState('briefing'),[notificationsOpen,setNotificationsOpen]=useState(false),[profileOpen,setProfileOpen]=useState(false),[searchSeed,setSearchSeed]=useState(''),[permission,setPermission]=useState('default');
+ const [tab,setTab]=useState('home'),[editing,setEditing]=useState(false),[alert,setAlert]=useState(''),[weather,setWeather]=useState(null),[statusData,setStatusData]=useState(null),[alternatives,setAlternatives]=useState(null),[quota,setQuota]=useState(null),[awsInfo,setAwsInfo]=useState(null),[refreshing,setRefreshing]=useState(false),[quickTracking,setQuickTracking]=useState(false),[lastUpdate,setLastUpdate]=useState(new Date()),[assistant,setAssistant]=useState(false),[assistantMode,setAssistantMode]=useState('briefing'),[notificationsOpen,setNotificationsOpen]=useState(false),[profileOpen,setProfileOpen]=useState(false),[searchSeed,setSearchSeed]=useState(''),[permission,setPermission]=useState('default'),[pushStatus,setPushStatus]=useState({supported:isNative(),registered:false,error:''});
  const activeJourney=journey?.id==='demo'?null:journey;
  const risk=useMemo(()=>getHighestRiskConnection(activeJourney),[activeJourney]);
  const riskSummary=useMemo(()=>getJourneyRiskSummary(activeJourney),[activeJourney]);
@@ -42,6 +42,9 @@ export default function App(){
  permissionRef.current=permission;
  const lastFetchRef=useRef(0);
  const lastAutoAltKeyRef=useRef('');
+ const pushCleanupRef=useRef(()=>{});
+ const activeJourneyIdRef=useRef(activeJourney?.id||'');
+ activeJourneyIdRef.current=activeJourney?.id||'';
  const trackedKey=activeJourney?`${activeJourney.date}:${activeJourney.destination}|`+activeJourney.legs.map(l=>`${l.train}:${l.from}:${l.to}:${l.stationFromCode||l.fromCode||''}:${l.stationToCode||l.toCode||''}`).join('|'):'';
 
  const refreshStatus=useCallback(async(fresh=false)=>{
@@ -99,7 +102,7 @@ export default function App(){
   if(!monitoringEnabled)return;
   refreshStatus(false);
   const id=setInterval(()=>{if(document.visibilityState==='visible')refreshStatus(false);},LIVE_POLL_MS);
-  const refreshIfStale=()=>{if(Date.now()-lastFetchRef.current>=LIVE_POLL_MS)refreshStatus(false);};
+  const refreshIfStale=()=>{if(Date.now()-lastFetchRef.current>=LIVE_POLL_MS)refreshStatus(false);if(isNative()&&permissionRef.current==='granted')refreshNativePushToken().catch(()=>{});};
   const onVisible=()=>{if(document.visibilityState==='visible')refreshIfStale();};
   document.addEventListener('visibilitychange',onVisible);
   let disposed=false,removeResumeListener=()=>{};
@@ -109,25 +112,80 @@ export default function App(){
  useEffect(()=>{
   if(journey?.id==='demo')setJourney(null);
  },[journey?.id]);
+ const setupPushRegistration=useCallback(async({requestPermission=false}={})=>{
+  if(!isNative())return;
+  pushCleanupRef.current?.();
+  const reg=await registerNativePush({
+   requestPermission,
+   onToken:async token=>{
+    if(!token)return;
+    try{
+     const enabled=prefsRef.current?.enabled!==false;
+     const res=await syncDevicePushToken(token,enabled);
+     setPushStatus({supported:true,registered:Boolean(res?.registered),error:''});
+     const jId=activeJourneyIdRef.current;
+     if(jId){
+      await authenticatedApiFetch(`/api/journeys/${encodeURIComponent(jId)}/push`,{
+       method:'PUT',
+       headers:{'Content-Type':'application/json'},
+       body:JSON.stringify({enabled})
+      }).catch(()=>{});
+     }
+    }catch(e){
+     setPushStatus({supported:true,registered:false,error:e?.message||'Could not sync push token.'});
+    }
+   },
+   onError:err=>{
+    setPushStatus(prev=>({...prev,supported:true,registered:false,error:err?.error||err?.message||'Push registration unavailable.'}));
+   },
+   onPushReceived:notif=>{
+    const data=notif?.data||{};
+    const title=notif?.title||data.title||'Connection update';
+    const body=notif?.body||data.body||'Check your journey status.';
+    const dedupeKey=data.dedupeKey||'';
+    const incomingId=data.alertId||`fcm-${Date.now()}`;
+    const nowMs=Date.now();
+    const isDup=alertsRef.current.some(a=>a.id===incomingId||(dedupeKey&&a.dedupeKey===dedupeKey&&nowMs-new Date(a.createdAt).getTime()<10*60000));
+    if(isDup)return;
+    const item={id:incomingId,dedupeKey,kind:data.kind||'alert',level:data.level||'HIGH RISK',title:title.replace(/^RailRelay:\s*/,''),body,read:false,createdAt:data.createdAt||new Date().toISOString()};
+    setAlerts(prev=>[item,...prev].slice(0,30));
+    setAlert(`${item.title} — ${item.body}`);
+   },
+   onPushAction:()=>{
+    setProfileOpen(false);
+    setTab('journey');
+    setNotificationsOpen(true);
+   }
+  });
+  pushCleanupRef.current=reg.cleanup||(()=>{});
+ },[]);
  useEffect(()=>{
-  getNotificationPermission().then(setPermission).catch(()=>{});
-  apiFetch('/api/health').then(r=>r.json()).then(h=>{if(h?.aws)setAwsInfo({...h.aws,storeMode:h.storeMode});}).catch(()=>{});
+  let disposed=false;
+  getNotificationPermission().then(p=>{
+   if(disposed)return;
+   setPermission(p);
+   if(p==='granted'&&isNative())setupPushRegistration({requestPermission:false});
+  }).catch(()=>{});
+  apiFetch('/api/health').then(r=>r.json()).then(h=>{if(!disposed&&(h?.aws||h?.fcmConfigured!==undefined))setAwsInfo({...(h.aws||{}),fcmConfigured:Boolean(h.fcmConfigured),storeMode:h.storeMode});}).catch(()=>{});
   if(!activeJourney){
-   apiFetch('/api/journeys').then(r=>r.json()).then(d=>{
+   authenticatedApiFetch('/api/journeys').then(r=>r.ok?r.json():null).then(d=>{
+    if(disposed)return;
     const saved=d?.journeys?.find(j=>j?.id!=='demo'&&Array.isArray(j?.legs)&&j.legs.length>0);
     if(saved)setJourney(saved);
    }).catch(()=>{});
   }
- },[]);
+  return()=>{disposed=true;pushCleanupRef.current?.();};
+ },[setupPushRegistration]);
  const syncJourneyCloud=useCallback(async(phoneOverride=passengerPhone)=>{
   if(!activeJourney||!activeJourney.legs?.length)return false;
   try{
    const id=activeJourney.id||'active';
-   const r=await apiFetch(`/api/journeys/${encodeURIComponent(id)}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...activeJourney,id,monitoringEnabled,notifyPrefs,passengerPhone:phoneOverride})});
+   const pushEnabled=Boolean(notifyPrefs?.enabled!==false&&permission==='granted'&&isNative());
+   const r=await authenticatedApiFetch(`/api/journeys/${encodeURIComponent(id)}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...activeJourney,id,monitoringEnabled,notifyPrefs,passengerPhone:phoneOverride,pushEnabled})});
    return r.ok;
   }catch{return false;}
- },[activeJourney,monitoringEnabled,notifyPrefs,passengerPhone]);
- useEffect(()=>{syncJourneyCloud();},[trackedKey,monitoringEnabled]);
+ },[activeJourney,monitoringEnabled,notifyPrefs,passengerPhone,permission]);
+ useEffect(()=>{syncJourneyCloud();},[trackedKey,monitoringEnabled,notifyPrefs?.enabled,permission]);
  useEffect(()=>{
   if(!activeJourney?.legs?.length){setBaseline(null);return;}
   const timer=setTimeout(()=>{
@@ -143,7 +201,7 @@ export default function App(){
      });
     }
     result.alerts.forEach(a=>{
-     apiFetch('/api/alerts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({journeyId:activeJourney.id||'active',status:a.level,kind:a.kind,title:a.title,message:`${a.title}: ${a.body}`,notify:Boolean(awsInfo?.snsConfigured&&passengerPhone),phoneNumber:passengerPhone})}).catch(()=>{});
+     authenticatedApiFetch('/api/alerts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({journeyId:activeJourney.id||'active',status:a.level,kind:a.kind,title:a.title,message:`${a.title}: ${a.body}`,notify:Boolean(awsInfo?.snsConfigured&&passengerPhone),phoneNumber:passengerPhone})}).catch(()=>{});
     });
    }
   },700);
@@ -192,14 +250,15 @@ export default function App(){
    setQuickTracking(false);
   }
  };
- const clearJourney=()=>{setJourney(null);setStatusData(null);setAlternatives(null);setWeather(null);setBaseline(null);setAlert('Cleared active journey.');};
- const enableNotifications=async()=>{const allowed=await requestNotificationAccess().catch(()=>false);const p=await getNotificationPermission().catch(()=>allowed?'granted':'denied');setPermission(p);setAlert(allowed?'Device notifications enabled for connection risk changes.':'Device notifications were not enabled.');};
+ const clearJourney=()=>{const prevId=activeJourney?.id;if(prevId){authenticatedApiFetch(`/api/journeys/${encodeURIComponent(prevId)}/push`,{method:'DELETE'}).catch(()=>{});}setJourney(null);setStatusData(null);setAlternatives(null);setWeather(null);setBaseline(null);setAlert('Cleared active journey.');};
+ const enableNotifications=async()=>{const allowed=await requestNotificationAccess().catch(()=>false);const p=await getNotificationPermission().catch(()=>allowed?'granted':'denied');setPermission(p);if(allowed&&isNative())await setupPushRegistration({requestPermission:true});setAlert(allowed?'Device notifications enabled for connection risk changes.':'Device notifications were not enabled.');};
  const sendTestNotification=async()=>{
   let p=permission;
   if(p!=='granted'){
    const allowed=await requestNotificationAccess().catch(()=>false);
    p=await getNotificationPermission().catch(()=>allowed?'granted':'denied');
    setPermission(p);
+   if(allowed&&isNative())await setupPushRegistration({requestPermission:true});
   }
   const sampleAlert={id:`test-${Date.now()}`,dedupeKey:`test-${Date.now()}`,kind:riskSummary.worst.level==='MISSED'?'missed':riskSummary.worst.level==='HIGH RISK'?'high-risk':riskSummary.worst.level==='MODERATE'?'moderate':'recovered',level:riskSummary.worst.level,title:`Test alert · ${riskSummary.worst.level}`,body:riskSummary.worst.text,read:false,createdAt:new Date().toISOString()};
   setAlerts(prev=>[sampleAlert,...prev].slice(0,30));
@@ -283,7 +342,7 @@ export default function App(){
  };
  const sendTestSms=async(phone)=>{
   try{
-   const r=await apiFetch('/api/alerts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({journeyId:activeJourney?.id||'active',status:riskSummary.worst.level,kind:'test',title:'RailRelay test alert',message:`RailRelay test: ${riskSummary.worst.text}`,notify:true,phoneNumber:phone})});
+   const r=await authenticatedApiFetch('/api/alerts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({journeyId:activeJourney?.id||'active',status:riskSummary.worst.level,kind:'test',title:'RailRelay test alert',message:`RailRelay test: ${riskSummary.worst.text}`,notify:true,phoneNumber:phone})});
    const body=await r.json().catch(()=>({}));
    if(!r.ok)throw new Error(body.error||'Test alert failed');
    setAlert(body.sns?.sent?`Sent via AWS SNS (${body.sns.channels.join(', ')}).`:body.sns?.skippedReason||'Alert saved locally; configure AWS SNS for SMS delivery.');
@@ -304,7 +363,7 @@ export default function App(){
  const hasCriticalAlert=unreadAlerts.some(a=>a.level==='HIGH RISK'||a.level==='MISSED'||a.kind==='delay-surge');
  return <AppShell activeTab={tab} onNavigate={id=>{setProfileOpen(false);setTab(id)}} hasRisk={Boolean(activeJourney&&riskSummary.worst.level!=='LOW')} unreadCount={unreadAlerts.length} hasCriticalAlert={hasCriticalAlert} notificationsOpen={notificationsOpen} assistantOpen={assistant} profileOpen={profileOpen} setProfileOpen={setProfileOpen} onNotifications={toggleNotifications} onToggleMonitoring={()=>setMonitoringEnabled(v=>!v)} monitoringEnabled={monitoringEnabled} onHelp={()=>{setNotificationsOpen(false);setProfileOpen(false);setAssistant(v=>!v);}}>
  {tab==='home'?<HomeView journey={activeJourney} statusData={statusData} monitoringEnabled={monitoringEnabled} onOpenSearch={openSearch} onOpenJourney={openJourney} onQuickTrack={trackFromHome}/>:tab==='history'?<HistoryView journeys={history}/>:tab==='explore'?<LiveHub initialSearch={searchSeed} onInitialSearchUsed={()=>setSearchSeed('')} onSave={plan=>{const id=(typeof crypto!=='undefined'&&crypto.randomUUID)?crypto.randomUUID():`trip-${Date.now()}`;setJourney({id,source:plan.source,destination:plan.destination,date:plan.date,legs:plan.legs,buffer:activeJourney?.buffer||8});setTab('journey')}} onTrack={train=>{setTab('journey');setJourney(j=>j?({...j,legs:j.legs.map((l,i)=>i===0?{...l,train}:l)}):j)}}/>:<JourneyDashboard journey={activeJourney} setJourney={setJourney} risk={risk} lastUpdate={lastUpdate} statusData={statusData} alternatives={alternatives} onFindAlternatives={fetchAlternatives} onSelectAlternative={applyAlternative} refreshing={refreshing} refreshStatus={refreshStatus} quota={quota} awsInfo={awsInfo} weather={weather} saveHistory={saveHistory} updateLeg={updateLeg} setEditing={setEditing} onOpenPlanner={()=>openSearch('')} onQuickTrack={quickTrackTrain} quickTracking={quickTracking} onClearJourney={clearJourney} monitoringEnabled={monitoringEnabled}/>}
- {editing&&<JourneyEditor journey={activeJourney} onSave={draft=>setJourney(draft)} onClose={()=>setEditing(false)}/>}{alert&&<div className="toast"><Check size={15}/>{alert}<button onClick={()=>setAlert('')}><X size={14}/></button></div>}<NotificationCenter open={notificationsOpen} onClose={()=>setNotificationsOpen(false)} alerts={alerts} onMarkAllRead={()=>setAlerts(prev=>prev.map(a=>a.read?a:{...a,read:true}))} onClear={()=>setAlerts([])} prefs={notifyPrefs} onUpdatePrefs={setNotifyPrefs} permission={permission} onEnablePermission={enableNotifications} onSendTest={sendTestNotification} onOpenSummary={openAlertSummary} awsInfo={awsInfo} passengerPhone={passengerPhone} onSavePhone={saveCloudPhone} onTestSms={sendTestSms}/><TravelAssistant open={assistant} mode={assistantMode} onChangeMode={setAssistantMode} onClose={()=>setAssistant(false)} journey={activeJourney} riskSummary={riskSummary} statusData={statusData} weather={weather} alternatives={alternatives} alerts={alerts} onAction={handleAssistantAction}/></AppShell>
+ {editing&&<JourneyEditor journey={activeJourney} onSave={draft=>setJourney(draft)} onClose={()=>setEditing(false)}/>}{alert&&<div className="toast"><Check size={15}/>{alert}<button onClick={()=>setAlert('')}><X size={14}/></button></div>}<NotificationCenter open={notificationsOpen} onClose={()=>setNotificationsOpen(false)} alerts={alerts} onMarkAllRead={()=>setAlerts(prev=>prev.map(a=>a.read?a:{...a,read:true}))} onClear={()=>setAlerts([])} prefs={notifyPrefs} onUpdatePrefs={setNotifyPrefs} permission={permission} pushStatus={pushStatus} onEnablePermission={enableNotifications} onSendTest={sendTestNotification} onOpenSummary={openAlertSummary} awsInfo={awsInfo} passengerPhone={passengerPhone} onSavePhone={saveCloudPhone} onTestSms={sendTestSms}/><TravelAssistant open={assistant} mode={assistantMode} onChangeMode={setAssistantMode} onClose={()=>setAssistant(false)} journey={activeJourney} riskSummary={riskSummary} statusData={statusData} weather={weather} alternatives={alternatives} alerts={alerts} onAction={handleAssistantAction}/></AppShell>
 }
 
 

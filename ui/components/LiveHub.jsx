@@ -167,7 +167,7 @@ function getAlarmNotificationId(train, stopCode) {
   return (hash >>> 0) % 2147483647 + 1;
 }
 
-export default function LiveHub({onSave,initialSearch='',onInitialSearchUsed}){
+export default function LiveHub({onSave,onOpenSpotTrain,initialSearch='',onInitialSearchUsed}){
  const [mode,setMode]=useState('find'),[resultsMode,setResultsMode]=useState('find'),[from,setFrom]=useState(''),[to,setTo]=useState(''),[date,setDate]=useState(new Date().toISOString().slice(0,10)),[trainNo,setTrainNo]=useState(''),[station,setStation]=useState(''),[options,setOptions]=useState([]),[results,setResults]=useState([]),[live,setLive]=useState(null),[schedule,setSchedule]=useState(null),[error,setErrorMessage]=useState(''),[feedbackVersion,setFeedbackVersion]=useState(0),[busy,setBusy]=useState(false),[selected,setSelected]=useState(''),[alarmStop,setAlarmStop]=useState(''),[alarmMinutes,setAlarmMinutes]=useState(15),[alarmArmed,setAlarmArmed]=useState(false),[selectedNearbyKey,setSelectedNearbyKey]=useState(''),[plannerPicks,setPlannerPicks]=useState({from:null,to:null}),[plannerStations,setPlannerStations]=useState({from:'',to:''}),[unencodedStationInput,setUnencodedStationInput]=useState('');
  const setError=message=>{setErrorMessage(message);if(message)setFeedbackVersion(version=>version+1)};
  const autoTrackedTrainRef=useRef('');
@@ -196,6 +196,10 @@ export default function LiveHub({onSave,initialSearch='',onInitialSearchUsed}){
  const track=async n=>{
   const train=String(n||'').trim();
   if(!train)return;
+  if(typeof onOpenSpotTrain==='function'){
+   onOpenSpotTrain(train);
+   return;
+  }
   setMode('track');
   if(train!==selected){setAlarmStop('');setAlarmArmed(false);}
   setSelected(train);
@@ -302,6 +306,6 @@ export default function LiveHub({onSave,initialSearch='',onInitialSearchUsed}){
  {mode==='station'&&<form className="track-form" onSubmit={stationBoard}><label>STATION CODE<input value={station} onChange={e=>{setStation(e.target.value);setUnencodedStationInput('');setSelectedNearbyKey('');setError('');searchStations(e.target.value)}} placeholder="e.g. NDLS" list="stations"/></label><button className="primary-button" disabled={busy}>Show live board</button></form>}
  {busy&&<div className="loading-state">Loading live rail data…</div>}
  {(mode==='find'||mode==='station')&&results.length>0&&<section className="results"><div className="panel-head"><div><span className="label">{mode==='station'?'LIVE STATION BOARD':'AVAILABLE SERVICES'}</span><h3>{results.length} trains found</h3></div><span className="live"><i/> RAILRADAR</span></div>{results.map((x,i)=><button type="button" className="train-result" key={x.train?.number||x.trainNumber||i} onClick={()=>track(x.train?.number||x.trainNumber)}><div><b>{x.from?.departure||x.live?.expectedDeparture||x.departure||'—'}</b><small>{x.from?.name||x.train?.number||x.trainNumber}</small></div><div className="result-line"><i/>─────────<i/></div><div><b>{x.to?.arrival||x.live?.expectedArrival||'—'}</b><small>{x.to?.name||x.live?.type||''}</small></div><div className="result-train"><b>{x.train?.number||x.trainNumber} · {x.train?.name||x.trainName}</b><small>{x.train?.type||''} {x.live?.delayMinutes?`· ${x.live.delayMinutes} min late`:''}</small></div></button>)}</section>}
- {mode==='track'&&detail&&<LiveTrackView selected={selected} live={live} schedule={schedule} date={date} refreshing={refreshingLive} onRefresh={refreshLive} onTrackOnDashboard={trackOnDashboard} onShare={share} onLoadCoaches={async()=>{const c=await request(`/api/trains/${encodeURIComponent(selected)}/coaches`);if(c)setSchedule(prev=>({...prev,coachData:c}))}} alarmStop={alarmStop} setAlarmStop={setAlarmStop} alarmMinutes={alarmMinutes} setAlarmMinutes={setAlarmMinutes} alarmArmed={alarmArmed} onSetAlarm={alarm} onCancelAlarm={cancelAlarm} panelRef={liveDetailRef}/>}
+ {mode==='track'&&detail&&<LiveTrackView selected={selected} live={live} schedule={schedule} date={date} refreshing={refreshingLive} onRefresh={refreshLive} onTrackOnDashboard={trackOnDashboard} onShare={share} alarmStop={alarmStop} setAlarmStop={setAlarmStop} alarmMinutes={alarmMinutes} setAlarmMinutes={setAlarmMinutes} alarmArmed={alarmArmed} onSetAlarm={alarm} onCancelAlarm={cancelAlarm} panelRef={liveDetailRef}/>}
  </div>
 }

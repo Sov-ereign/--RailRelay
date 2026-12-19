@@ -21,7 +21,12 @@ export async function apiFetch(path, options) {
 }
 
 let memoryAuthCache = null;
+let authGeneration = 0;
 let inflightRegistration = null;
+let storageWriteQueue = Promise.resolve();
+let tokenSyncQueue = Promise.resolve();
+let tokenSyncSeq = 0;
+let pendingPushToken = '';
 
 function getClientPlatform() {
   try {
@@ -31,59 +36,77 @@ function getClientPlatform() {
   return 'web';
 }
 
+function enqueueStorageWrite(writeGen, operation) {
+  storageWriteQueue = storageWriteQueue
+    .then(async () => {
+      if (writeGen !== authGeneration) return;
+      try {
+        await operation();
+      } catch {}
+    })
+    .catch(() => {});
+  return storageWriteQueue;
+}
+
 export async function loadStoredDeviceAuth() {
   if (memoryAuthCache?.deviceId && memoryAuthCache?.deviceSecret) return memoryAuthCache;
+  const loadGen = authGeneration;
   try {
     if (Capacitor.isNativePlatform()) {
       const saved = await Preferences.get({ key: DEVICE_AUTH_KEY });
+      if (loadGen !== authGeneration) return memoryAuthCache;
       if (saved?.value) {
         const parsed = JSON.parse(saved.value);
         if (parsed?.deviceId && parsed?.deviceSecret) {
-          memoryAuthCache = parsed;
-          return parsed;
+          if (!memoryAuthCache) memoryAuthCache = parsed;
+          return memoryAuthCache;
         }
       }
     }
   } catch {}
+  if (loadGen !== authGeneration) return memoryAuthCache;
   try {
     const raw = globalThis.localStorage?.getItem(DEVICE_AUTH_KEY);
+    if (loadGen !== authGeneration) return memoryAuthCache;
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed?.deviceId && parsed?.deviceSecret) {
-        memoryAuthCache = parsed;
-        return parsed;
+        if (!memoryAuthCache) memoryAuthCache = parsed;
+        return memoryAuthCache;
       }
     }
   } catch {}
-  return null;
+  return loadGen !== authGeneration ? memoryAuthCache : null;
 }
 
 async function saveStoredDeviceAuth(auth) {
+  authGeneration += 1;
+  const writeGen = authGeneration;
   memoryAuthCache = auth;
   const serialized = JSON.stringify(auth);
   try {
     globalThis.localStorage?.setItem(DEVICE_AUTH_KEY, serialized);
   } catch {}
-  try {
-    if (Capacitor.isNativePlatform()) {
-      await Preferences.set({ key: DEVICE_AUTH_KEY, value: serialized });
-    }
-  } catch {}
+  if (Capacitor.isNativePlatform()) {
+    await enqueueStorageWrite(writeGen, () => Preferences.set({ key: DEVICE_AUTH_KEY, value: serialized }));
+  }
 }
 
 export async function clearStoredDeviceAuth() {
+  authGeneration += 1;
+  const writeGen = authGeneration;
   memoryAuthCache = null;
+  pendingPushToken = '';
   try {
     globalThis.localStorage?.removeItem(DEVICE_AUTH_KEY);
   } catch {}
-  try {
-    if (Capacitor.isNativePlatform()) {
-      await Preferences.remove({ key: DEVICE_AUTH_KEY });
-    }
-  } catch {}
+  if (Capacitor.isNativePlatform()) {
+    await enqueueStorageWrite(writeGen, () => Preferences.remove({ key: DEVICE_AUTH_KEY }));
+  }
 }
 
 async function registerFreshDevice({ fcmToken = '', pushEnabled = Boolean(fcmToken) } = {}) {
+  const startGen = authGeneration;
   const payload = {
     platform: getClientPlatform(),
     ...(fcmToken ? { fcmToken, pushEnabled } : {}),
@@ -104,8 +127,54 @@ async function registerFreshDevice({ fcmToken = '', pushEnabled = Boolean(fcmTok
     pushActive: Boolean(body.pushActive),
     updatedAt: Date.now(),
   };
+  // Prevent a stale registration result from overwriting newer credentials saved while in flight.
+  if (authGeneration !== startGen) {
+    if (memoryAuthCache?.deviceId && memoryAuthCache?.deviceSecret) {
+      return { auth: memoryAuthCache, response: body, reusedNewer: true };
+    }
+    return { auth, response: body, reusedNewer: false };
+  }
   await saveStoredDeviceAuth(auth);
-  return { auth, response: body };
+  return { auth, response: body, reusedNewer: false };
+}
+
+function isSameAuth(a, b) {
+  return Boolean(a && b && a.deviceId === b.deviceId && a.deviceSecret === b.deviceSecret);
+}
+
+async function recoverDeviceAuth(staleAuth, { fcmToken = '', pushEnabled = Boolean(fcmToken) } = {}) {
+  if (inflightRegistration) {
+    return inflightRegistration;
+  }
+
+  const current = await loadStoredDeviceAuth();
+  if (current && !isSameAuth(current, staleAuth)) {
+    return current;
+  }
+
+  if (inflightRegistration) {
+    return inflightRegistration;
+  }
+
+  const preservedToken = fcmToken || pendingPushToken || current?.lastToken || staleAuth?.lastToken || '';
+  const preservedPush = preservedToken ? (fcmToken ? Boolean(pushEnabled) : true) : false;
+
+  const attempt = (async () => {
+    try {
+      const { auth } = await registerFreshDevice({
+        fcmToken: preservedToken,
+        pushEnabled: preservedPush,
+      });
+      return auth;
+    } finally {
+      if (inflightRegistration === attempt) {
+        inflightRegistration = null;
+      }
+    }
+  })();
+
+  inflightRegistration = attempt;
+  return attempt;
 }
 
 export async function ensureDeviceAuth() {
@@ -113,35 +182,28 @@ export async function ensureDeviceAuth() {
   if (existing) return existing;
   if (inflightRegistration) return inflightRegistration;
 
-  inflightRegistration = (async () => {
+  const attempt = (async () => {
     try {
       const { auth } = await registerFreshDevice();
       return auth;
     } finally {
-      inflightRegistration = null;
+      if (inflightRegistration === attempt) {
+        inflightRegistration = null;
+      }
     }
   })();
-  return inflightRegistration;
+
+  inflightRegistration = attempt;
+  return attempt;
 }
 
-/**
- * Register or refresh the device's FCM token with the authenticated backend endpoint.
- */
-export async function syncDevicePushToken(fcmToken, pushEnabled = true) {
-  const cleanToken = String(fcmToken || '').trim();
-  const desiredActive = Boolean(pushEnabled && cleanToken);
-  const existing = await ensureDeviceAuth();
-
-  if (existing.lastToken === cleanToken && Boolean(existing.pushActive) === desiredActive) {
-    return { registered: true, deviceId: existing.deviceId, pushActive: desiredActive, unchanged: true };
-  }
-
-  const r = await apiFetch('/api/devices/register', {
+async function sendTokenUpdate(auth, cleanToken, desiredActive) {
+  return apiFetch('/api/devices/register', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-Device-Id': existing.deviceId,
-      Authorization: `Bearer ${existing.deviceSecret}`,
+      'X-Device-Id': auth.deviceId,
+      Authorization: `Bearer ${auth.deviceSecret}`,
     },
     body: JSON.stringify({
       platform: getClientPlatform(),
@@ -149,29 +211,69 @@ export async function syncDevicePushToken(fcmToken, pushEnabled = true) {
       pushEnabled: desiredActive,
     }),
   });
+}
 
-  if (r.status === 401) {
-    await clearStoredDeviceAuth();
-    const { auth, response } = await registerFreshDevice({ fcmToken: cleanToken, pushEnabled: desiredActive });
-    return { ...response, deviceId: auth.deviceId };
-  }
+/**
+ * Register or refresh the device's FCM token with the authenticated backend endpoint.
+ * Serialized so concurrent token syncs cannot race on 401 re-registration or overwrite newer tokens.
+ */
+export async function syncDevicePushToken(fcmToken, pushEnabled = true) {
+  const cleanToken = String(fcmToken || '').trim();
+  const desiredActive = Boolean(pushEnabled && cleanToken);
+  const seq = ++tokenSyncSeq;
 
-  const body = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    throw new Error(body?.error || `Token sync failed (${r.status})`);
-  }
-  await saveStoredDeviceAuth({
-    ...existing,
-    lastToken: cleanToken || existing.lastToken || '',
-    pushActive: Boolean(body.pushActive),
-    updatedAt: Date.now(),
-  });
-  return body;
+  const runSync = async () => {
+    if (cleanToken) pendingPushToken = cleanToken;
+    try {
+      const existing = await ensureDeviceAuth();
+
+      if (existing.lastToken === cleanToken && Boolean(existing.pushActive) === desiredActive) {
+        return { registered: true, deviceId: existing.deviceId, pushActive: desiredActive, unchanged: true };
+      }
+
+      let r = await sendTokenUpdate(existing, cleanToken, desiredActive);
+      let activeAuth = existing;
+
+      if (r.status === 401) {
+        const fresh = await recoverDeviceAuth(existing, { fcmToken: cleanToken, pushEnabled: desiredActive });
+        activeAuth = fresh;
+        // If another concurrent 401 recovery already registered with an older token (or none),
+        // push the desired token update onto the refreshed device instead of registering again.
+        if (fresh.lastToken === cleanToken && Boolean(fresh.pushActive) === desiredActive) {
+          return { registered: true, deviceId: fresh.deviceId, pushActive: Boolean(fresh.pushActive) };
+        }
+        r = await sendTokenUpdate(fresh, cleanToken, desiredActive);
+      }
+
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        throw new Error(body?.error || `Token sync failed (${r.status})`);
+      }
+
+      if (isSameAuth(memoryAuthCache, activeAuth)) {
+        await saveStoredDeviceAuth({
+          ...activeAuth,
+          lastToken: cleanToken || activeAuth.lastToken || '',
+          pushActive: Boolean(body.pushActive),
+          updatedAt: Date.now(),
+        });
+      }
+      return body;
+    } finally {
+      if (seq === tokenSyncSeq) {
+        pendingPushToken = '';
+      }
+    }
+  };
+
+  const next = tokenSyncQueue.then(runSync, runSync);
+  tokenSyncQueue = next.catch(() => {});
+  return next;
 }
 
 /**
  * Fetch wrapper that attaches `X-Device-Id` and `Authorization: Bearer <deviceSecret>`,
- * automatically re-registering once if the backend reports unknown/stale device credentials.
+ * automatically coalescing concurrent 401 re-registrations so requests share refreshed credentials.
  */
 export async function authenticatedApiFetch(path, options = {}) {
   const auth = await ensureDeviceAuth();
@@ -182,8 +284,7 @@ export async function authenticatedApiFetch(path, options = {}) {
   let res = await apiFetch(path, { ...options, headers });
   if (res.status === 401) {
     const prevToken = auth.lastToken || '';
-    await clearStoredDeviceAuth();
-    const { auth: fresh } = await registerFreshDevice({
+    const fresh = await recoverDeviceAuth(auth, {
       fcmToken: prevToken,
       pushEnabled: Boolean(prevToken),
     });

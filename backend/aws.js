@@ -292,10 +292,16 @@ export function createStore({
           entityType: 'device',
           ttl: Math.floor(Date.now() / 1000) + 90 * 86400,
         },
+        ConditionExpression: 'attribute_not_exists(PK) AND attribute_not_exists(SK)',
       }));
       return sanitizeDeviceRecord(item);
     }
 
+    if (memDevices.has(deviceId)) {
+      const err = new Error('Conditional check failed');
+      err.name = 'ConditionalCheckFailedException';
+      throw err;
+    }
     memDevices.set(deviceId, item);
     return sanitizeDeviceRecord(item);
   }
@@ -314,74 +320,201 @@ export function createStore({
   }
 
   async function updateDeviceToken({ deviceId, platform, fcmToken, pushEnabled }) {
-    const existing = await getDevice(deviceId, { includeSecrets: true, includeToken: true });
+    if (!deviceId) return null;
+    const now = new Date().toISOString();
+    const ttl = Math.floor(Date.now() / 1000) + 90 * 86400;
+
+    if (db) {
+      const key = { PK: `DEVICE#${deviceId}`, SK: 'META' };
+
+      // Helper to run atomic conditional UpdateCommand returning sanitized record or null on condition miss.
+      const runConditionalUpdate = async params => {
+        try {
+          const res = await db.send(new UpdateCommand({
+            TableName: tableName,
+            Key: key,
+            ReturnValues: 'ALL_NEW',
+            ...params,
+          }));
+          return sanitizeDeviceRecord(res?.Attributes);
+        } catch (err) {
+          if (err?.name === 'ConditionalCheckFailedException') return null;
+          throw err;
+        }
+      };
+
+      // Case 1: token omitted — update metadata without clobbering fcmToken, failureCount, or invalidation state.
+      if (fcmToken === undefined) {
+        const setParts = ['lastSeenAt = :now', 'updatedAt = :now', '#ttl = :ttl'];
+        const exprNames = { '#ttl': 'ttl' };
+        const exprValues = { ':now': now, ':ttl': ttl };
+        if (platform) {
+          setParts.push('platform = :platform');
+          exprValues[':platform'] = platform;
+        }
+        if (pushEnabled === false) {
+          setParts.push('pushEnabled = :false');
+          exprValues[':false'] = false;
+        } else if (pushEnabled === true) {
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            const enabledRes = await runConditionalUpdate({
+              UpdateExpression: `SET ${[...setParts, 'pushEnabled = :true'].join(', ')}`,
+              ConditionExpression: 'attribute_exists(PK) AND attribute_exists(SK) AND attribute_exists(fcmToken) AND fcmToken <> :empty',
+              ExpressionAttributeNames: exprNames,
+              ExpressionAttributeValues: { ...exprValues, ':true': true, ':empty': '' },
+            });
+            if (enabledRes) return enabledRes;
+            // Device exists with empty token -> keep pushEnabled false atomically; missing device returns null.
+            const disabledRes = await runConditionalUpdate({
+              UpdateExpression: `SET ${[...setParts, 'pushEnabled = :false'].join(', ')}`,
+              ConditionExpression: 'attribute_exists(PK) AND attribute_exists(SK) AND (attribute_not_exists(fcmToken) OR fcmToken = :empty)',
+              ExpressionAttributeNames: exprNames,
+              ExpressionAttributeValues: { ...exprValues, ':false': false, ':empty': '' },
+            });
+            if (disabledRes) return disabledRes;
+          }
+          return null;
+        }
+        return runConditionalUpdate({
+          UpdateExpression: `SET ${setParts.join(', ')}`,
+          ConditionExpression: 'attribute_exists(PK) AND attribute_exists(SK)',
+          ExpressionAttributeNames: exprNames,
+          ExpressionAttributeValues: exprValues,
+        });
+      }
+
+      const nextToken = String(fcmToken || '');
+      const baseSet = ['fcmToken = :fcmToken', 'pushEnabled = :pushEnabled', 'lastSeenAt = :now', 'updatedAt = :now', '#ttl = :ttl'];
+      const baseNames = { '#ttl': 'ttl' };
+      const baseValues = {
+        ':fcmToken': nextToken,
+        ':pushEnabled': pushEnabled !== undefined ? Boolean(pushEnabled && nextToken) : Boolean(nextToken),
+        ':now': now,
+        ':ttl': ttl,
+      };
+      if (platform) {
+        baseSet.push('platform = :platform');
+        baseValues[':platform'] = platform;
+      }
+
+      // Case 2: explicitly clearing token — never resurrect missing device, preserve failure/invalidation metadata.
+      if (!nextToken) {
+        return runConditionalUpdate({
+          UpdateExpression: `SET ${baseSet.join(', ')}`,
+          ConditionExpression: 'attribute_exists(PK) AND attribute_exists(SK)',
+          ExpressionAttributeNames: baseNames,
+          ExpressionAttributeValues: baseValues,
+        });
+      }
+
+      // Case 3: setting a non-empty token.
+      // First attempt conditional update when token actually changes (resets failureCount & invalidation metadata).
+      // Bounded retry handles a concurrent token flip between the two conditional attempts.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const changedRes = await runConditionalUpdate({
+          UpdateExpression: `SET ${[...baseSet, 'failureCount = :zero', 'invalidReason = :empty', 'invalidatedAt = :empty', 'tokenUpdatedAt = :now'].join(', ')}`,
+          ConditionExpression: 'attribute_exists(PK) AND attribute_exists(SK) AND (attribute_not_exists(fcmToken) OR fcmToken <> :fcmToken)',
+          ExpressionAttributeNames: baseNames,
+          ExpressionAttributeValues: { ...baseValues, ':zero': 0, ':empty': '' },
+        });
+        if (changedRes) return changedRes;
+
+        // Otherwise token already matches nextToken (preserve failureCount/tokenUpdatedAt) or device is missing.
+        const sameRes = await runConditionalUpdate({
+          UpdateExpression: `SET ${[...baseSet, 'invalidReason = :empty', 'invalidatedAt = :empty'].join(', ')}`,
+          ConditionExpression: 'attribute_exists(PK) AND attribute_exists(SK) AND fcmToken = :fcmToken',
+          ExpressionAttributeNames: baseNames,
+          ExpressionAttributeValues: { ...baseValues, ':empty': '' },
+        });
+        if (sameRes) return sameRes;
+      }
+      return null;
+    }
+
+    const existing = memDevices.get(deviceId);
     if (!existing) return null;
 
-    const now = new Date().toISOString();
     const nextToken = fcmToken !== undefined ? String(fcmToken || '') : (existing.fcmToken || '');
     const nextPushEnabled = pushEnabled !== undefined
       ? Boolean(pushEnabled && nextToken)
-      : Boolean(nextToken);
+      : (fcmToken !== undefined ? Boolean(nextToken) : existing.pushEnabled);
 
+    const tokenChanged = fcmToken !== undefined && Boolean(nextToken) && nextToken !== existing.fcmToken;
     const updated = {
       ...existing,
       platform: platform || existing.platform,
       fcmToken: nextToken,
       pushEnabled: nextPushEnabled,
-      failureCount: nextToken && nextToken !== existing.fcmToken ? 0 : (existing.failureCount || 0),
-      invalidReason: nextToken ? '' : (existing.invalidReason || ''),
-      invalidatedAt: nextToken ? '' : (existing.invalidatedAt || ''),
-      tokenUpdatedAt: nextToken && nextToken !== existing.fcmToken ? now : (existing.tokenUpdatedAt || ''),
+      failureCount: tokenChanged ? 0 : (existing.failureCount || 0),
+      invalidReason: fcmToken !== undefined && nextToken ? '' : (existing.invalidReason || ''),
+      invalidatedAt: fcmToken !== undefined && nextToken ? '' : (existing.invalidatedAt || ''),
+      tokenUpdatedAt: tokenChanged ? now : (existing.tokenUpdatedAt || ''),
       lastSeenAt: now,
       updatedAt: now,
     };
-
-    if (db) {
-      await db.send(new PutCommand({
-        TableName: tableName,
-        Item: {
-          ...updated,
-          PK: `DEVICE#${deviceId}`,
-          SK: 'META',
-          entityType: 'device',
-          ttl: Math.floor(Date.now() / 1000) + 90 * 86400,
-        },
-      }));
-      return sanitizeDeviceRecord(updated);
-    }
 
     memDevices.set(deviceId, updated);
     return sanitizeDeviceRecord(updated);
   }
 
-  async function invalidateDeviceToken(deviceId, reason = 'UNREGISTERED', { clearToken = true } = {}) {
-    const existing = await getDevice(deviceId, { includeSecrets: true, includeToken: true });
-    if (!existing) return null;
-
+  async function invalidateDeviceToken(deviceId, reason = 'UNREGISTERED', { clearToken = true, expectedToken = undefined } = {}) {
+    if (!deviceId) return null;
     const now = new Date().toISOString();
+    const cleanReason = String(reason || 'UNREGISTERED').slice(0, 80);
+
+    if (db) {
+      const ttl = Math.floor(Date.now() / 1000) + 90 * 86400;
+      const hasExpected = expectedToken !== undefined;
+      const setParts = clearToken
+        ? ['fcmToken = :empty', 'pushEnabled = :false', 'invalidReason = :reason', 'invalidatedAt = :now', 'updatedAt = :now', '#ttl = :ttl']
+        : ['invalidReason = :reason', 'updatedAt = :now', '#ttl = :ttl'];
+      const exprValues = {
+        ':reason': cleanReason,
+        ':now': now,
+        ':ttl': ttl,
+        ':one': 1,
+        ...(clearToken ? { ':empty': '', ':false': false } : {}),
+        ...(hasExpected ? { ':expectedToken': String(expectedToken || '') } : {}),
+      };
+      const condition = hasExpected
+        ? 'attribute_exists(PK) AND attribute_exists(SK) AND fcmToken = :expectedToken'
+        : 'attribute_exists(PK) AND attribute_exists(SK)';
+
+      try {
+        const res = await db.send(new UpdateCommand({
+          TableName: tableName,
+          Key: { PK: `DEVICE#${deviceId}`, SK: 'META' },
+          UpdateExpression: `SET ${setParts.join(', ')} ADD failureCount :one`,
+          ConditionExpression: condition,
+          ExpressionAttributeNames: { '#ttl': 'ttl' },
+          ExpressionAttributeValues: exprValues,
+          ReturnValues: 'ALL_NEW',
+        }));
+        return sanitizeDeviceRecord(res?.Attributes);
+      } catch (err) {
+        if (err?.name === 'ConditionalCheckFailedException') return null;
+        throw err;
+      }
+    }
+
+    const existing = memDevices.get(deviceId);
+    if (!existing) return null;
+    if (
+      expectedToken !== undefined &&
+      (!Object.hasOwn(existing, 'fcmToken') || existing.fcmToken !== String(expectedToken || ''))
+    ) {
+      return null;
+    }
+
     const updated = {
       ...existing,
       fcmToken: clearToken ? '' : existing.fcmToken,
       pushEnabled: clearToken ? false : existing.pushEnabled,
       failureCount: Number(existing.failureCount || 0) + 1,
-      invalidReason: String(reason || 'UNREGISTERED').slice(0, 80),
+      invalidReason: cleanReason,
       invalidatedAt: clearToken ? now : (existing.invalidatedAt || ''),
       updatedAt: now,
     };
-
-    if (db) {
-      await db.send(new PutCommand({
-        TableName: tableName,
-        Item: {
-          ...updated,
-          PK: `DEVICE#${deviceId}`,
-          SK: 'META',
-          entityType: 'device',
-          ttl: Math.floor(Date.now() / 1000) + 90 * 86400,
-        },
-      }));
-      return sanitizeDeviceRecord(updated);
-    }
 
     memDevices.set(deviceId, updated);
     return sanitizeDeviceRecord(updated);

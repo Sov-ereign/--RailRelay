@@ -169,12 +169,22 @@ export async function runMonitorCycle({
           } else {
             fcmFailed += 1;
             if (res.permanentInvalidToken) {
-              fcmCleaned += 1;
-              summary.fcmCleaned += 1;
-              await store.invalidateDeviceToken?.(device.deviceId, res.errorCode || 'UNREGISTERED', { clearToken: true });
-              await store.unbindJourneyDevice?.(journey.id, device.deviceId);
+              const invalidated = await store.invalidateDeviceToken?.(
+                device.deviceId,
+                res.errorCode || 'UNREGISTERED',
+                { clearToken: true, expectedToken: device.fcmToken }
+              );
+              if (invalidated) {
+                fcmCleaned += 1;
+                summary.fcmCleaned += 1;
+                await store.unbindJourneyDevice?.(journey.id, device.deviceId);
+              }
             } else {
-              await store.invalidateDeviceToken?.(device.deviceId, res.errorCode || 'TRANSIENT_ERROR', { clearToken: false });
+              await store.invalidateDeviceToken?.(
+                device.deviceId,
+                res.errorCode || 'TRANSIENT_ERROR',
+                { clearToken: false, expectedToken: device.fcmToken }
+              );
             }
           }
         }

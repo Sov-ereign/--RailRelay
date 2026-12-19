@@ -15,7 +15,13 @@ export default function WeatherDashboard({weather,journey}) {
    <div className="weather-metrics"><span><Thermometer/>Feels {w.feelsLikeC==null?'—':`${Math.round(w.feelsLikeC)}°`}</span><span><Droplets/>{w.humidity==null?'—':`${w.humidity}%`} humidity</span><span><Wind/>{w.windSpeedMs==null?'—':`${w.windSpeedMs} m/s`}</span><span><Eye/>{w.visibility==null?'—':`${w.visibility} km`} visibility</span><span><CloudRain/>{w.precipitationMm==null?'—':`${w.precipitationMm} mm`} precipitation</span></div>
    <small className="weather-updated">Updated {w.updatedAt?new Date(w.updatedAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'—'}</small></>}
   </article>})}</div>
-  <div className="weather-forecast"><div><span className="label">JOURNEY DAY FORECAST · {journey.date}</span>{forecast?.updatedAt&&<small className="weather-updated"> · Open-Meteo · Updated {new Date(forecast.updatedAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</small>}</div>{!forecast?.available?<p>{forecast?.message||'Forecast data is unavailable for this journey date.'}</p>:<div className="forecast-items">{forecast.items.slice(0,6).map(item=>{const Icon=iconFor(item.condition,item.conditionCode===45||item.conditionCode===48,item.conditionCode);return <div className="forecast-item" key={item.time}><Icon size={19}/><b>{new Date(item.time).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</b><span>{item.temperatureC==null?'—':`${Math.round(item.temperatureC)}°`}</span><small>{item.condition}{item.precipitationMm!=null?` · ${item.precipitationMm} mm`:''}</small></div>})}</div>}</div>
+  <details className="weather-forecast weather-forecast-details">
+   <summary className="weather-forecast-summary">
+    <span className="label">JOURNEY DAY FORECAST · {journey.date}</span>
+    {forecast?.updatedAt&&<small className="weather-updated">Open-Meteo · {new Date(forecast.updatedAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</small>}
+   </summary>
+   {!forecast?.available?<p>{forecast?.message||'Forecast data is unavailable for this journey date.'}</p>:<div className="forecast-items">{forecast.items.slice(0,6).map(item=>{const Icon=iconFor(item.condition,item.conditionCode===45||item.conditionCode===48,item.conditionCode);return <div className="forecast-item" key={item.time}><Icon size={19}/><b>{new Date(item.time).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</b><span>{item.temperatureC==null?'—':`${Math.round(item.temperatureC)}°`}</span><small>{item.condition}{item.precipitationMm!=null?` · ${item.precipitationMm} mm`:''}</small></div>})}</div>}
+  </details>
   <p className="weather-disclaimer">Nearby weather estimates. Fog conditions do not indicate a train delay. Check railway announcements for service updates.</p>
  </section>
 }

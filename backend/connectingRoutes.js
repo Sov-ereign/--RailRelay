@@ -428,7 +428,7 @@ export function buildConnectingItineraries({
 }
 
 /**
- * Discover X -> Y -> Z connecting itineraries when direct trains and RailRadar's planner return empty.
+ * Discover X -> Y -> Z connecting itineraries when direct trains return empty.
  * Ranks candidate transfer hubs Y by shortest total distance and returns fastest itineraries first.
  */
 export async function findConnectingRoutes({
@@ -711,7 +711,7 @@ export function maxWaitMinutesOf(itinerary) {
 }
 
 /**
- * Determine if RailRadar's built-in /journeys/plan already returned strong, fast, same-station connections
+ * Determine if /journeys/plan already returned strong, fast, same-station connections
  * or if our hub discovery should run to find shorter total-time alternatives.
  */
 export function shouldRunHubDiscovery(planItineraries = []) {
@@ -727,7 +727,7 @@ export function shouldRunHubDiscovery(planItineraries = []) {
 }
 
 /**
- * Merge RailRadar planner itineraries with hub-discovered itineraries, dropping road/station-change hops
+ * Merge planner itineraries with hub-discovered itineraries, dropping road/station-change hops
  * and 3h+ layovers whenever clean, faster same-station connections exist, and choosing the closest
  * non-backtracking hub for each train pair.
  */

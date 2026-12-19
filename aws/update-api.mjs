@@ -24,7 +24,7 @@ function assertPositiveFiniteInteger(value, label = 'maxAttempts') {
  * Behavior:
  * - Default: builds, validates, and updates BOTH `RailRelayMonitor` and `RailRelayApi`
  *   (overridable via `MONITOR_LAMBDA_NAME` and `API_LAMBDA_NAME`) so shared modules
- *   (`backend/aws.js`, `backend/fcm.js`, `backend/railradar.js`, `ui/domain/journey.js`,
+ *   (`backend/aws.js`, `backend/fcm.js`, `backend/ntes.js`, `backend/stations.js`, `ui/domain/journey.js`,
  *   and `aws/monitor.mjs`) never drift out of sync.
  * - Pass the exact flag `--api-only` to update only the API Lambda (prints a skew warning).
  * - Bundles and validates ALL target handlers before performing any AWS upload.
@@ -47,7 +47,7 @@ export function resolveUpdateTargets({ argv = [], env = process.env, logger = co
 
  if (isApiOnlyMode(argv)) {
   logger.warn(
-   `Warning: --api-only was supplied; updating only ${apiName}. ${monitorName} shares backend/aws.js, backend/fcm.js, backend/railradar.js, ui/domain/journey.js, and aws/monitor.mjs, so API and Monitor may run incompatible code until both are updated.`
+   `Warning: --api-only was supplied; updating only ${apiName}. ${monitorName} shares backend/aws.js, backend/fcm.js, backend/ntes.js, backend/stations.js, ui/domain/journey.js, and aws/monitor.mjs, so API and Monitor may run incompatible code until both are updated.`
   );
   return [apiTarget];
  }

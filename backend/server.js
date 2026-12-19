@@ -17,7 +17,8 @@ import {
 } from './auth.js';
 import { createNotifier, createStore, getAwsStatus } from './aws.js';
 import { createFcmClient } from './fcm.js';
-import { createRailRadarClient, isValidTrainIdentifier, normalizeStationCode } from './railradar.js';
+import { createNtesClient, isValidTrainIdentifier, normalizeStationCode } from './ntes.js';
+import { findFogReroute } from './fogReroute.js';
 import { createWeatherClient } from './weather.js';
 import {
   filterUpcomingItineraries,
@@ -207,7 +208,7 @@ export function createApp({
   store = createStore(),
   notifier = createNotifier(),
   fcm = createFcmClient(),
-  railClient = createRailRadarClient(),
+  railClient = createNtesClient(),
   devicePepper = process.env.DEVICE_SECRET_PEPPER || '',
   getMonitorSecret = () => process.env.MONITOR_TRIGGER_SECRET || '',
   trustProxyHops = Number(process.env.TRUST_PROXY_HOPS || 0),
@@ -254,7 +255,7 @@ export function createApp({
   const stationCoordsCache = new Map();
   const STATION_COORDS_TTL_MS = 24 * 60 * 60 * 1000;
   let lastNearbyStationLookupAt = 0;
-  const route = (fn, source = 'railradar') => (req, res) =>
+  const route = (fn, source = 'ntes') => (req, res) =>
     Promise.resolve(fn(req, res)).catch(e =>
       res.status(e.status || 502).json({
         error: e.message || 'The upstream request failed.',
@@ -262,7 +263,7 @@ export function createApp({
         details: e.details || null,
         traceId: e.traceId || null,
         source,
-        quota: source === 'railradar' ? railClient.getQuota() : undefined,
+        quota: undefined,
       })
     );
 
@@ -311,15 +312,13 @@ export function createApp({
 
   appInstance.get('/api/health', (_req, res) => {
     const awsStatus = getAwsStatus();
-    const hasRailKey = typeof railClient.hasApiKey === 'function' ? railClient.hasApiKey() : Boolean(process.env.RAILRADAR_API_KEY);
-    const keyCount = typeof railClient.keyCount === 'function' ? railClient.keyCount() : (hasRailKey ? 1 : 0);
+    const hasRailKey = typeof railClient.hasApiKey === 'function' ? railClient.hasApiKey() : true;
     res.json({
       ok: true,
-      provider: hasRailKey ? 'railradar' : 'unconfigured',
-      railradarKeys: keyCount,
+      provider: hasRailKey ? 'ntes' : 'unconfigured',
       weatherProvider: 'open-meteo',
       cacheMs,
-      quota: railClient.getQuota(),
+      quota: null,
       storeMode: store.mode,
       fcmConfigured: Boolean(fcm.configured),
       aws: { ...awsStatus, fcmConfigured: Boolean(fcm.configured) },
@@ -416,16 +415,16 @@ export function createApp({
     isValidTrainIdentifier(req.params.number)
       ? next()
       : res.status(400).json({
-          error: 'Enter a valid RailRadar train identifier (1–20 letters, numbers, spaces, hyphens, underscores, or slashes).',
+          error: 'Enter a valid train identifier (1–20 letters, numbers, spaces, hyphens, underscores, or slashes).',
           code: 'VALIDATION_ERROR',
-          source: 'railradar',
+          source: 'ntes',
         });
 
   const invalidStationCode = res =>
     res.status(400).json({
       error: 'Enter a valid station code (1–10 letters or numbers).',
       code: 'VALIDATION_ERROR',
-      source: 'railradar',
+      source: 'ntes',
     });
 
   const validateStationCodeParam = paramName => (req, res, next) => {
@@ -435,7 +434,7 @@ export function createApp({
     return next();
   };
 
-  appInstance.get('/api/status', limitFreshBypass, route(async (req, res) => res.json(await fetchTrainLiveStatus({ train: req.query.train, fromCode: req.query.fromCode, toCode: req.query.toCode, bypassCache: req.query.fresh === '1' }))));
+  appInstance.get('/api/status', limitFreshBypass, route(async (req, res) => res.json(await fetchTrainLiveStatus({ train: req.query.train, fromCode: req.query.fromCode, toCode: req.query.toCode, startDate: req.query.date || req.query.startDate || '', bypassCache: req.query.fresh === '1' }))));
   appInstance.get('/api/stations', route(async (req, res) => res.json(await rail('/lookup/search/stations', { query: { q: String(req.query.q || '').slice(0, 100), limit: 10 } }))));
   appInstance.get('/api/stations/nearby', nearbyIpRateLimit, requireDeviceAuth, nearbyDeviceRateLimit, route(async (req, res) => {
     const latitude = Number(req.query.latitude), longitude = Number(req.query.longitude);
@@ -496,15 +495,32 @@ export function createApp({
     return res.json({ ...response, trains: filtered, totalAllDay: trains.length, onlyUpcoming: true, cutoffClock: getIstNow().clock });
   }));
   appInstance.get('/api/trains/:number/live', validateTrainParam, limitAuthoritativeBypass, route(async (req, res) => {
-    const response = await rail(`/trains/${encodeURIComponent(req.params.number)}/live`, { query: { authoritative: req.query.authoritative || 'true' }, bypassCache: req.query.authoritative === 'true' });
+    const response = await rail(`/trains/${encodeURIComponent(req.params.number)}/live`, { query: { authoritative: req.query.authoritative || 'true', date: req.query.date || req.query.startDate }, bypassCache: req.query.authoritative === 'true' });
     const data = response.data || response;
     const lastUpdatedAt = data.lastUpdatedAt || response.meta?.timestamp || null;
     const updatedMs = lastUpdatedAt ? Date.parse(lastUpdatedAt) : NaN;
-    return res.json({ ...response, data: { ...data, source: 'railradar', providerSource: response.meta?.source || null, lastUpdatedAt, stale: Boolean(data.isLive && Number.isFinite(updatedMs) && Date.now() - updatedMs > 15 * 60 * 1000), cached: Boolean(response._cached), cachedAt: response._cachedAt ? new Date(response._cachedAt).toISOString() : null } });
+    return res.json({ ...response, data: { ...data, source: response.meta?.source || 'ntes', providerSource: response.meta?.source || 'ntes', lastUpdatedAt, stale: Boolean(data.isLive && Number.isFinite(updatedMs) && Date.now() - updatedMs > 15 * 60 * 1000), cached: Boolean(response._cached), cachedAt: response._cachedAt ? new Date(response._cachedAt).toISOString() : null } });
   }));
-  appInstance.get('/api/trains/:number/schedule', validateTrainParam, route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}`))));
-  appInstance.get('/api/trains/:number/route', validateTrainParam, route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/route`))));
-  appInstance.get('/api/trains/:number/coaches', validateTrainParam, route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/coaches`))));
+  appInstance.get('/api/trains/:number/schedule', validateTrainParam, route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}`, { query: { date: req.query.date || req.query.startDate } }))));
+  appInstance.get('/api/trains/:number/route', validateTrainParam, route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/route`, { query: { date: req.query.date || req.query.startDate } }))));
+  appInstance.get('/api/trains/:number/coaches', validateTrainParam, route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/coaches`, { query: req.query }))));
+  appInstance.get('/api/trains/:number/exceptions', validateTrainParam, route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/exceptions`))));
+  appInstance.post('/api/fog/reroute', route(async (req, res) => {
+    const body = req.body || {};
+    const result = await findFogReroute({
+      ntesClient: railClient,
+      currentTrain: body.currentTrain || body.train,
+      destination: body.destination || body.destinationCode,
+      currentStation: body.currentStation || '',
+      delayThresholdMin: body.delayThresholdMin ?? 10,
+      bufferMinutes: body.bufferMinutes ?? 5,
+      maxStationsToCheck: body.maxStationsToCheck ?? 12,
+      maxLiveChecks: body.maxLiveChecks ?? 8,
+      force: Boolean(body.force),
+      bypassCache: Boolean(body.fresh),
+    });
+    return res.json(result);
+  }));
   appInstance.get('/api/stations/:code/live', validateStationCodeParam('code'), route(async (req, res) => res.json(await rail(`/stations/${encodeURIComponent(req.params.code)}/live`, { query: { hours: req.query.hours || 4 } }))));
   appInstance.get('/api/stations/:code/trains', validateStationCodeParam('code'), route(async (req, res) => res.json(await rail(`/stations/${encodeURIComponent(req.params.code)}/trains`))));
   appInstance.post('/api/stations/coordinates', coordsIpRateLimit, requireDeviceAuth, coordsDeviceRateLimit, route(async (req, res) => {
@@ -530,8 +546,8 @@ export function createApp({
         missing.push(st);
       }
     }
-    const hasRailKey = typeof railClient.hasApiKey === 'function' ? railClient.hasApiKey() : Boolean(process.env.RAILRADAR_API_KEY);
-    if (missing.length > 0 && hasRailKey) {
+    const hasStationLookup = typeof railClient.hasApiKey === 'function' ? railClient.hasApiKey() : true;
+    if (missing.length > 0 && hasStationLookup) {
       let abortBatch = false;
       const BATCH = 4;
       for (let i = 0; i < missing.length && !abortBatch; i += BATCH) {
@@ -557,7 +573,7 @@ export function createApp({
       }
     }
     const unresolved = requested.filter(st => !coords[st.code]).map(st => st.code);
-    res.json({ available: Object.keys(coords).length > 0, coords, unresolved, source: hasRailKey ? 'railradar' : 'unconfigured' });
+    res.json({ available: Object.keys(coords).length > 0, coords, unresolved, source: hasStationLookup ? 'ntes' : 'unconfigured' });
   }));
   appInstance.post('/api/journeys/plan', planIpRateLimit, requireDeviceAuth, planDeviceRateLimit, route(async (req, res) => {
     const body = req.body || {};
@@ -657,8 +673,8 @@ export function createApp({
   }
 
   appInstance.get('/api/alternatives', limitFreshBypass, route(async (req, res) => {
-    const hasRailKey = typeof railClient.hasApiKey === 'function' ? railClient.hasApiKey() : Boolean(process.env.RAILRADAR_API_KEY);
-    if (!hasRailKey) return res.json({ available: false, source: 'unconfigured', message: 'RailRadar API key is not configured.', alternatives: [] });
+    const hasRailKey = typeof railClient.hasApiKey === 'function' ? railClient.hasApiKey() : true;
+    if (!hasRailKey) return res.json({ available: false, source: 'unconfigured', message: 'Train status client is not configured.', alternatives: [] });
     const rawFrom = String(req.query.from || '').trim(), rawTo = String(req.query.to || '').trim();
     const excludeTrain = String(req.query.excludeTrain || '').trim();
     const hasExplicitFrom = req.query.fromCode !== undefined && req.query.fromCode !== '';
@@ -715,7 +731,7 @@ export function createApp({
     mapped.sort((a, b) => Number(b.meetsBuffer) - Number(a.meetsBuffer) || (a.waitMinutes ?? 0) - (b.waitMinutes ?? 0) || (a.durationMinutes || 9999) - (b.durationMinutes || 9999));
     res.json({
       available: true,
-      source: 'railradar',
+      source: 'ntes',
       from: data.from || { code: fromCode, name: rawFrom },
       to: data.to || { code: toCode, name: rawTo },
       date: queryDate,
@@ -982,11 +998,8 @@ if (isEntrypoint && !process.env.AWS_LAMBDA_FUNCTION_NAME && process.env.NODE_EN
   const port = Number(process.env.PORT || 4000);
   const storeMode = process.env.DYNAMODB_TABLE ? 'dynamodb' : 'memory';
   const snsReady = Boolean(process.env.SNS_TOPIC_ARN || process.env.SNS_SMS_ENABLED === 'true');
-  const defaultRail = createRailRadarClient();
-  const railReady = typeof defaultRail.hasApiKey === 'function' ? defaultRail.hasApiKey() : Boolean(process.env.RAILRADAR_API_KEY);
-  const railKeys = typeof defaultRail.keyCount === 'function' ? defaultRail.keyCount() : (railReady ? 1 : 0);
   const fcmReady = createFcmClient().configured;
   app.listen(port, () =>
-    console.log(`RailRelay API listening on ${port} (RailRadar: ${railReady ? `ready (${railKeys} key${railKeys === 1 ? '' : 's'})` : 'unconfigured'}, Store: ${storeMode}, SNS: ${snsReady ? 'ready' : 'unconfigured'}, FCM: ${fcmReady ? 'ready' : 'unconfigured'})`)
+    console.log(`RailRelay API listening on ${port} (NTES: ready (no API key required), Store: ${storeMode}, SNS: ${snsReady ? 'ready' : 'unconfigured'}, FCM: ${fcmReady ? 'ready' : 'unconfigured'})`)
   );
 }

@@ -95,7 +95,7 @@ function visibilityKm(meters) {
  return value === null ? null : Math.round((value / 1000) * 10) / 10;
 }
 
-/** Open-Meteo weather client. Station coordinates come only from RailRadar station records. */
+/** Open-Meteo weather client. Station coordinates come from the local station lookup. */
 export function createWeatherClient({
  rail,
  fetchImpl = globalThis.fetch,
@@ -103,7 +103,7 @@ export function createWeatherClient({
  weatherCacheMs = WEATHER_CACHE_MS,
  stationCacheMs = STATION_CACHE_MS,
 } = {}) {
- if (typeof rail !== 'function') throw new TypeError('A RailRadar station lookup function is required.');
+ if (typeof rail !== 'function') throw new TypeError('A station lookup function is required.');
  const stations = new Map();
  const weather = new Map();
 

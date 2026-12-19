@@ -404,7 +404,7 @@ test('monitor cycle dispatches FCM pushes, deduplicates repeats, cleans UNREGIST
   let delayVal = 0;
   const fetchStatus = async ({ train }) => ({
     available: true,
-    source: 'railradar',
+    source: 'ntes',
     isLive: true,
     delayMinutes: train === '12919' ? delayVal : 0,
     platform: '2',
@@ -465,7 +465,7 @@ test('monitor cycle validates RailRadar train identifier formats consistently wi
   const fetchedTrains = [];
   const fetchStatus = async ({ train }) => {
     fetchedTrains.push(train);
-    return { available: true, source: 'railradar', isLive: true, delayMinutes: 0, platform: '1' };
+    return { available: true, source: 'ntes', isLive: true, delayMinutes: 0, platform: '1' };
   };
 
   const today = new Date().toISOString().slice(0, 10);

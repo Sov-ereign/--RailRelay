@@ -1,8 +1,8 @@
 import { createNotifier, createStore } from '../backend/aws.js';
-import { createRailRadarClient } from '../backend/railradar.js';
+import { createNtesClient } from '../backend/ntes.js';
 import { runMonitorCycle } from './monitor.mjs';
 
-const rail = createRailRadarClient();
+const rail = createNtesClient();
 
 try {
   const result = await runMonitorCycle({

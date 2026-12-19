@@ -294,7 +294,19 @@ export function resolveApiPosition({ live = null, route = [] } = {}) {
   const nextCode = String(live?.nextHalt?.stationCode || '').trim().toUpperCase();
   const findIdx = code => (code ? route.findIndex(stop => getStopCode(stop) === code) : -1);
 
-  if (statusText.includes('arrived') || statusText.includes('completed') || statusText.includes('terminated')) {
+  const curIdx = findIdx(currentCode);
+  const prevIdx = findIdx(prevCode);
+  const nextIdx = findIdx(nextCode);
+
+  // Only treat "arrived" as final destination when explicitly terminated/completed
+  // or when currentLocation is actually the last stop on the route.
+  const isFinalArrival =
+    Boolean(live?.arrivedDestination) ||
+    statusText.includes('completed') ||
+    statusText.includes('terminated') ||
+    (statusText.includes('arrived') && (curIdx === -1 || curIdx === route.length - 1));
+
+  if (isFinalArrival) {
     const lastIdx = route.length - 1;
     return {
       source: 'api',
@@ -320,10 +332,6 @@ export function resolveApiPosition({ live = null, route = [] } = {}) {
       label: `Yet to depart ${getStopName(route[0])}`,
     };
   }
-
-  const curIdx = findIdx(currentCode);
-  const prevIdx = findIdx(prevCode);
-  const nextIdx = findIdx(nextCode);
 
   if (curIdx >= 0 && (statusText.includes('halt') || statusText.includes('at ') || statusText.includes('arrived') || statusText.includes('stopped'))) {
     return {

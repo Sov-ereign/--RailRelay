@@ -1,79 +1,399 @@
-import React, { useState } from 'react';
-import { ArrowRight, Plus, Trash2, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowRight, Plus, RefreshCw, TrainFront, Trash2, TriangleAlert, X } from 'lucide-react';
 import { createDraftJourney } from '../domain/journey.js';
+import { apiFetch } from '../services/api.js';
+import { extractStationCode } from '../services/location.js';
+import StationAutocomplete from './StationAutocomplete.jsx';
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+function toIsoDate(raw) {
+  if (!raw) return new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+  const s = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const m = s.match(/^(\d{2})[-/]([A-Za-z]{3})[-/](\d{4})$/);
+  if (m) {
+    const idx = MONTHS.indexOf(m[2].toLowerCase());
+    if (idx >= 0) return `${m[3]}-${String(idx + 1).padStart(2, '0')}-${m[1]}`;
+  }
+  const d = new Date(s);
+  return Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : '';
+}
+
+function toHHMM(raw) {
+  const m = String(raw || '').match(/(\d{1,2}):(\d{2})/);
+  return m ? `${String(m[1]).padStart(2, '0')}:${m[2]}` : '';
+}
+
+function stationDisplay(name, code) {
+  const cleanName = String(name || '').trim();
+  const cleanCode = String(code || '').trim().toUpperCase();
+  if (cleanName.includes(' · ')) return cleanName;
+  if (cleanCode && cleanName) return `${cleanCode} · ${cleanName}`;
+  return cleanName || cleanCode;
+}
 
 export default function JourneyEditor({ journey, onSave, onClose }) {
- const [draft, setDraft] = useState(() => journey ? structuredClone(journey) : createDraftJourney());
+  const [draft, setDraft] = useState(() => {
+    const base = journey ? structuredClone(journey) : createDraftJourney();
+    base.date = toIsoDate(base.date);
+    base.buffer = Math.max(2, Math.min(90, Number(base.buffer) || 8));
+    base.legs = (base.legs || []).map(l => ({
+      ...l,
+      journeyDate: toIsoDate(l.journeyDate || l.travelDate || base.date),
+      from: stationDisplay(l.from, l.stationFromCode || l.fromCode),
+      to: stationDisplay(l.to, l.stationToCode || l.toCode),
+      departure: toHHMM(l.departure) || '08:00',
+      arrival: toHHMM(l.arrival) || '12:00',
+      delay: Math.max(0, Number(l.delay) || 0),
+    }));
+    return base;
+  });
+  const [error, setError] = useState('');
+  const [autofillingId, setAutofillingId] = useState(null);
+  const [saving, setSaving] = useState(false);
 
- const addLeg = () => setDraft(j => ({
-  ...j,
-  legs: [...j.legs, {
-   id: Date.now(),
-   from: j.legs.at(-1)?.to || '',
-   to: '',
-   operator: 'Indian Railways',
-   train: '',
-   departure: '14:00',
-   arrival: '18:00',
-   delay: 0,
-   platform: ''
-  }]
- }));
+  useEffect(() => {
+    const onKey = e => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
- const deleteLeg = id => setDraft(j => ({ ...j, legs: j.legs.filter(l => l.id !== id) }));
+  const updateLeg = (id, patch) => {
+    setError('');
+    setDraft(j => ({
+      ...j,
+      legs: j.legs.map(l => (l.id === id ? { ...l, ...patch } : l)),
+    }));
+  };
 
- const submit = e => {
-  e.preventDefault();
-  onSave?.(draft);
-  onClose();
- };
+  const addLeg = () => {
+    const prev = draft.legs.at(-1);
+    setDraft(j => ({
+      ...j,
+      legs: [
+        ...j.legs,
+        {
+          id: Date.now(),
+          journeyDate: prev?.journeyDate || draft.date,
+          from: prev?.to || '',
+          fromCode: prev?.stationToCode || prev?.toCode || '',
+          stationFromCode: prev?.stationToCode || prev?.toCode || '',
+          to: '',
+          toCode: '',
+          stationToCode: '',
+          operator: 'Indian Railways',
+          train: '',
+          trainName: '',
+          departure: prev?.arrival || '14:00',
+          arrival: '18:00',
+          delay: 0,
+          platform: '',
+        },
+      ],
+    }));
+  };
 
- return (
-  <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose()}>
-   <form className="editor" onSubmit={submit}>
-    <div className="editor-head">
-     <div>
-      <span className="label">TRIP DETAILS</span>
-      <h2>{journey ? 'Edit your journey' : 'Add a journey'}</h2>
-     </div>
-     <button type="button" className="icon-button" onClick={onClose}><X size={17} /></button>
+  const deleteLeg = id => setDraft(j => ({ ...j, legs: j.legs.filter(l => l.id !== id) }));
+
+  const autoFillLeg = async leg => {
+    const trainNo = String(leg.train || '').trim();
+    if (!trainNo) {
+      setError('Enter a train number first to auto-fill its schedule.');
+      return;
+    }
+    setAutofillingId(leg.id);
+    setError('');
+    try {
+      const res = await apiFetch(`/api/trains/${encodeURIComponent(trainNo)}/schedule`);
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.error || `Could not find schedule for ${trainNo}.`);
+      const data = body?.data || body;
+      const route = Array.isArray(data?.route) ? data.route : [];
+      if (!route.length) throw new Error(`No schedule stops returned for train ${trainNo}.`);
+
+      const fromCode = extractStationCode(leg.from) || leg.stationFromCode || leg.fromCode || '';
+      const toCode = extractStationCode(leg.to) || leg.stationToCode || leg.toCode || '';
+      const fromIdx = fromCode ? route.findIndex(s => String(s.stationCode || '').toUpperCase() === fromCode) : -1;
+      const toIdx = toCode ? route.findIndex(s => String(s.stationCode || '').toUpperCase() === toCode) : -1;
+
+      if (fromCode && fromIdx < 0) {
+        throw new Error(`Station ${fromCode} is not on train ${trainNo}'s route.`);
+      }
+      if (toCode && toIdx < 0) {
+        throw new Error(`Station ${toCode} is not on train ${trainNo}'s route.`);
+      }
+      if (fromIdx >= 0 && toIdx >= 0 && fromIdx >= toIdx) {
+        throw new Error(`On train ${trainNo}, ${fromCode} must come before ${toCode}.`);
+      }
+
+      const pickFrom = fromIdx >= 0 ? route[fromIdx] : route[0];
+      const pickTo = toIdx >= 0 ? route[toIdx] : route[route.length - 1];
+
+      updateLeg(leg.id, {
+        trainName: data.trainName || leg.trainName || '',
+        from: stationDisplay(pickFrom.stationName, pickFrom.stationCode),
+        fromCode: pickFrom.stationCode,
+        stationFromCode: pickFrom.stationCode,
+        to: stationDisplay(pickTo.stationName, pickTo.stationCode),
+        toCode: pickTo.stationCode,
+        stationToCode: pickTo.stationCode,
+        departure: toHHMM(pickFrom.scheduledDeparture || pickFrom.departure || pickFrom.scheduledArrival) || leg.departure,
+        arrival: toHHMM(pickTo.scheduledArrival || pickTo.arrival || pickTo.scheduledDeparture) || leg.arrival,
+      });
+    } catch (e) {
+      setError(e.message || `Could not auto-fill train ${trainNo}.`);
+    } finally {
+      setAutofillingId(null);
+    }
+  };
+
+  const submit = async e => {
+    e.preventDefault();
+    setError('');
+
+    const normalizedLegs = draft.legs.map(l => {
+      const fCode = extractStationCode(l.from) || l.stationFromCode || l.fromCode || '';
+      const tCode = extractStationCode(l.to) || l.stationToCode || l.toCode || '';
+      const fName = String(l.from || '').includes(' · ') ? String(l.from).split(' · ').slice(1).join(' · ').trim() : String(l.from || '').trim();
+      const tName = String(l.to || '').includes(' · ') ? String(l.to).split(' · ').slice(1).join(' · ').trim() : String(l.to || '').trim();
+      return {
+        ...l,
+        journeyDate: toIsoDate(l.journeyDate || l.travelDate || draft.date),
+        travelDate: toIsoDate(l.journeyDate || l.travelDate || draft.date),
+        from: fName || fCode,
+        to: tName || tCode,
+        fromCode: fCode,
+        stationFromCode: fCode,
+        toCode: tCode,
+        stationToCode: tCode,
+        train: String(l.train || '').trim(),
+        delay: Math.max(0, Number(l.delay) || 0),
+      };
+    });
+
+    for (let i = 0; i < normalizedLegs.length; i += 1) {
+      const l = normalizedLegs[i];
+      if (!l.from || !l.to) {
+        setError(`Leg ${i + 1}: please choose both From and To stations.`);
+        return;
+      }
+      if (l.fromCode && l.toCode && l.fromCode === l.toCode) {
+        setError(`Leg ${i + 1}: From and To stations cannot be the same.`);
+        return;
+      }
+      if (!l.train) {
+        setError(`Leg ${i + 1}: please enter a train number.`);
+        return;
+      }
+    }
+
+    // Validate that each leg's From and To stations actually lie on that train's NTES route (in order)
+    setSaving(true);
+    try {
+      for (let i = 0; i < normalizedLegs.length; i += 1) {
+        const l = normalizedLegs[i];
+        if (!l.fromCode || !l.toCode || !/^\d{4,5}$/.test(l.train)) continue;
+        const res = await apiFetch(`/api/trains/${encodeURIComponent(l.train)}/schedule`);
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setError(`Leg ${i + 1}: ${body?.error || `Could not verify train ${l.train} schedule.`}`);
+          return;
+        }
+        const data = body?.data || body;
+        const route = Array.isArray(data?.route) ? data.route : [];
+        if (route.length > 0) {
+          const fromIdx = route.findIndex(s => String(s.stationCode || '').toUpperCase() === l.fromCode);
+          const toIdx = route.findIndex(s => String(s.stationCode || '').toUpperCase() === l.toCode);
+          if (fromIdx < 0) {
+            setError(`Leg ${i + 1}: station ${l.fromCode} is not on train ${l.train}'s route.`);
+            return;
+          }
+          if (toIdx < 0) {
+            setError(`Leg ${i + 1}: station ${l.toCode} is not on train ${l.train}'s route.`);
+            return;
+          }
+          if (fromIdx >= toIdx) {
+            setError(`Leg ${i + 1}: on train ${l.train}, ${l.fromCode} must come before ${l.toCode}.`);
+            return;
+          }
+          if (!l.trainName && data.trainName) l.trainName = data.trainName;
+        }
+      }
+    } finally {
+      setSaving(false);
+    }
+
+    const first = normalizedLegs[0];
+    const last = normalizedLegs[normalizedLegs.length - 1];
+    onSave?.({
+      ...draft,
+      source: first.from,
+      destination: last.to,
+      legs: normalizedLegs,
+    });
+    onClose?.();
+  };
+
+  return (
+    <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose?.()}>
+      <form className="editor mj-editor" onSubmit={submit}>
+        <div className="editor-head">
+          <div>
+            <span className="label">TRIP DETAILS</span>
+            <h2>{journey ? 'Edit your journey' : 'Plan a journey'}</h2>
+          </div>
+          <button type="button" className="icon-button" onClick={onClose} aria-label="Close editor">
+            <X size={17} />
+          </button>
+        </div>
+
+        {error && (
+          <div className="mj-editor-error" role="alert">
+            <TriangleAlert size={14} aria-hidden="true" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <div className="mj-editor-meta">
+          <label>
+            JOURNEY DATE
+            <input
+              type="date"
+              value={draft.date}
+              onChange={e => setDraft(j => ({ ...j, date: e.target.value }))}
+              required
+            />
+          </label>
+          <label>
+            TRANSFER BUFFER (MIN)
+            <div className="mj-editor-buffer">
+              <input
+                type="range"
+                min="2"
+                max="30"
+                value={Math.min(30, draft.buffer)}
+                onChange={e => setDraft(j => ({ ...j, buffer: +e.target.value }))}
+              />
+              <b>{draft.buffer} min</b>
+            </div>
+          </label>
+        </div>
+
+        <div className="legs-head">
+          <span className="label">TRAIN LEGS ({draft.legs.length})</span>
+          <button type="button" className="add-leg" onClick={addLeg}>
+            <Plus size={13} /> Add connecting train
+          </button>
+        </div>
+
+        <div className="mj-editor-legs">
+          {draft.legs.map((l, i) => {
+            const fCode = extractStationCode(l.from) || '';
+            const tCode = extractStationCode(l.to) || '';
+            const isFilling = autofillingId === l.id;
+            return (
+              <div className="leg-editor mj-leg-card" key={l.id}>
+                <div className="leg-title">
+                  <span className="mj-leg-badge">
+                    <TrainFront size={13} aria-hidden="true" /> Leg {i + 1}
+                    {l.trainName ? <small>· {l.trainName}</small> : null}
+                  </span>
+                  {draft.legs.length > 1 && (
+                    <button type="button" className="mj-leg-remove" onClick={() => deleteLeg(l.id)} aria-label="Remove leg">
+                      <Trash2 size={13} /> Remove
+                    </button>
+                  )}
+                </div>
+
+                <div className="mj-leg-train-row">
+                  <label>
+                    TRAIN NUMBER
+                    <input
+                      inputMode="numeric"
+                      placeholder="e.g. 22357"
+                      value={l.train}
+                      onChange={e => updateLeg(l.id, { train: e.target.value.replace(/[^0-9A-Za-z\s_/-]/g, '').slice(0, 20) })}
+                      required
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="secondary-button mj-autofill-btn"
+                    disabled={isFilling}
+                    onClick={() => autoFillLeg(l)}
+                    title="Auto-fill route and timings from NTES"
+                  >
+                    <RefreshCw size={13} className={isFilling ? 'spin' : ''} />
+                    {isFilling ? 'Loading…' : 'Auto-fill'}
+                  </button>
+                </div>
+
+                <div className="form-grid leg-fields">
+                  <label>
+                    FROM
+                    <StationAutocomplete
+                      value={l.from}
+                      excludeCode={tCode}
+                      onChange={v => updateLeg(l.id, { from: v, fromCode: extractStationCode(v) || '', stationFromCode: extractStationCode(v) || '' })}
+                      placeholder="Station name or code"
+                      required
+                    />
+                  </label>
+                  <label>
+                    TO
+                    <StationAutocomplete
+                      value={l.to}
+                      excludeCode={fCode}
+                      onChange={v => updateLeg(l.id, { to: v, toCode: extractStationCode(v) || '', stationToCode: extractStationCode(v) || '' })}
+                      placeholder="Station name or code"
+                      required
+                    />
+                  </label>
+                  <label>
+                    LEG DATE
+                    <input
+                      type="date"
+                      value={l.journeyDate || draft.date}
+                      onChange={e => updateLeg(l.id, { journeyDate: e.target.value, travelDate: e.target.value })}
+                      required
+                    />
+                  </label>
+                  <label>
+                    DEPARTURE
+                    <input
+                      type="time"
+                      value={l.departure}
+                      onChange={e => updateLeg(l.id, { departure: e.target.value })}
+                      required
+                    />
+                  </label>
+                  <label>
+                    ARRIVAL
+                    <input
+                      type="time"
+                      value={l.arrival}
+                      onChange={e => updateLeg(l.id, { arrival: e.target.value })}
+                      required
+                    />
+                  </label>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="editor-actions">
+          <button type="button" className="secondary-button" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="primary-button" disabled={saving}>
+            {saving ? 'Verifying route…' : 'Save journey'} <ArrowRight size={14} />
+          </button>
+        </div>
+      </form>
     </div>
-
-    <div className="form-grid">
-     <label>Starting station<input placeholder="e.g. Gwalior Jn" value={draft.source} onChange={e => setDraft(j => ({ ...j, source: e.target.value }))} required /></label>
-     <label>Destination<input placeholder="e.g. New Delhi" value={draft.destination} onChange={e => setDraft(j => ({ ...j, destination: e.target.value }))} required /></label>
-     <label>Journey date<input type="date" value={draft.date} onChange={e => setDraft(j => ({ ...j, date: e.target.value }))} required /></label>
-     <label>Transfer buffer (minutes)<input type="number" min="1" max="90" value={draft.buffer} onChange={e => setDraft(j => ({ ...j, buffer: +e.target.value }))} /></label>
-    </div>
-
-    <div className="legs-head">
-     <span className="label">TRAIN LEGS</span>
-     <button type="button" className="add-leg" onClick={addLeg}><Plus size={13} /> Add train leg</button>
-    </div>
-
-    {draft.legs.map((l, i) => (
-     <div className="leg-editor" key={l.id}>
-      <div className="leg-title">
-       <b>Leg {i + 1}</b>
-       {draft.legs.length > 1 && <button type="button" onClick={() => deleteLeg(l.id)} aria-label="Remove leg"><Trash2 size={13} /></button>}
-      </div>
-      <div className="form-grid leg-fields">
-       <label>From<input placeholder="e.g. Gwalior Jn" value={l.from} onChange={e => setDraft(j => ({ ...j, legs: j.legs.map(x => x.id === l.id ? { ...x, from: e.target.value } : x) }))} required /></label>
-       <label>To<input placeholder="e.g. New Delhi" value={l.to} onChange={e => setDraft(j => ({ ...j, legs: j.legs.map(x => x.id === l.id ? { ...x, to: e.target.value } : x) }))} required /></label>
-       <label>Operator<input placeholder="Indian Railways" value={l.operator} onChange={e => setDraft(j => ({ ...j, legs: j.legs.map(x => x.id === l.id ? { ...x, operator: e.target.value } : x) }))} /></label>
-       <label>Train number<input placeholder="e.g. 12919" value={l.train} onChange={e => setDraft(j => ({ ...j, legs: j.legs.map(x => x.id === l.id ? { ...x, train: e.target.value } : x) }))} required /></label>
-       <label>Departure<input type="time" value={l.departure} onChange={e => setDraft(j => ({ ...j, legs: j.legs.map(x => x.id === l.id ? { ...x, departure: e.target.value } : x) }))} required /></label>
-       <label>Arrival<input type="time" value={l.arrival} onChange={e => setDraft(j => ({ ...j, legs: j.legs.map(x => x.id === l.id ? { ...x, arrival: e.target.value } : x) }))} required /></label>
-       <label>Current delay (min)<input type="number" min="0" max="360" value={l.delay} onChange={e => setDraft(j => ({ ...j, legs: j.legs.map(x => x.id === l.id ? { ...x, delay: +e.target.value } : x) }))} /></label>
-      </div>
-     </div>
-    ))}
-
-    <div className="editor-actions">
-     <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
-     <button className="primary-button">Save journey <ArrowRight size={14} /></button>
-    </div>
-   </form>
-  </div>
- );
+  );
 }

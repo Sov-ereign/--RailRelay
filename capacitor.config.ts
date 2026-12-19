@@ -9,7 +9,7 @@ const config: CapacitorConfig = {
   plugins: {
     LocalNotifications: {
       smallIcon: 'ic_stat_railrelay',
-      iconColor: '#1b286b',
+      iconColor: '#1E88FF',
       sound: 'railrelay_loud_train_alert.wav',
       presentationOptions: ['badge', 'sound', 'banner', 'list'],
     },

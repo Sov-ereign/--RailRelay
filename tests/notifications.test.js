@@ -52,6 +52,9 @@ test('scheduleDeviceNotification routes native channels, attaches extra, and han
   const futurePayload = scheduledCalls[0].notifications[0];
   assert.equal(futurePayload.id, 42);
   assert.equal(futurePayload.channelId, 'railrelay_station_alarms_v2');
+  assert.equal(futurePayload.smallIcon, 'ic_stat_railrelay');
+  assert.equal(futurePayload.largeIcon, 'ic_notification_large');
+  assert.equal(futurePayload.iconColor, '#1E88FF');
   assert.equal(futurePayload.autoCancel, true);
   assert.deepEqual(futurePayload.extra, { kind: 'station-alarm', train: '12919', targetTab: 'explore' });
   assert.equal(futurePayload.schedule.isExactNotification, false);
@@ -99,6 +102,8 @@ test('scheduleDeviceNotification routes native channels, attaches extra, and han
   );
   assert.equal(webFired.length, 1);
   assert.equal(webFired[0].title, 'Immediate web alert');
+  assert.match(webFired[0].options.icon, /railrelay-logo-192\.png$/);
+  assert.match(webFired[0].options.badge, /railrelay-logo-192\.png$/);
   assert.deepEqual(webFired[0].options.data, { kind: 'station-alarm', train: '12919' });
 
   await assert.rejects(

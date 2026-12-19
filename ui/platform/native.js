@@ -12,6 +12,9 @@ export const NOTIFICATION_CHANNELS = {
   STATION_ALARMS: 'railrelay_station_alarms_v2',
 };
 
+const BASE_URL = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.BASE_URL) || '/';
+export const WEB_NOTIFICATION_ICON_URL = `${BASE_URL.endsWith('/') ? BASE_URL : `${BASE_URL}/`}images/railrelay-logo-192.png`;
+
 const ANDROID_NOTIFICATION_CHANNELS = [
   {
     id: NOTIFICATION_CHANNELS.RISK_CRITICAL,
@@ -143,7 +146,7 @@ export async function initializeNativeShell() {
   if (!isNative()) return;
   try {
     await StatusBar.setStyle({ style: Style.Dark });
-    await StatusBar.setBackgroundColor({ color: '#101412' });
+    await StatusBar.setBackgroundColor({ color: '#0B111F' });
     await Keyboard.setResizeMode({ mode: KeyboardResize.Native });
     await ensureNotificationChannels();
   } catch {}
@@ -396,6 +399,9 @@ export async function scheduleDeviceNotification(
       title,
       body,
       channelId: channelId || NOTIFICATION_CHANNELS.RISK_UPDATES,
+      smallIcon: 'ic_stat_railrelay',
+      largeIcon: 'ic_notification_large',
+      iconColor: '#1E88FF',
       autoCancel: true,
       ...(sound ? { sound } : {}),
       ...(extra !== undefined ? { extra } : {}),
@@ -433,7 +439,12 @@ export async function scheduleDeviceNotification(
 
   clearBrowserNotificationTimer(numericId);
 
-  const notifOptions = extra !== undefined ? { body, data: extra } : { body };
+  const notifOptions = {
+    body,
+    icon: WEB_NOTIFICATION_ICON_URL,
+    badge: WEB_NOTIFICATION_ICON_URL,
+    ...(extra !== undefined ? { data: extra } : {}),
+  };
   const fire = () => {
     clearBrowserNotificationTimer(numericId);
     if (hasSystemPermission && NotificationCtor) {

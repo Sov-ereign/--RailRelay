@@ -127,12 +127,25 @@ function stringifyDataPayload(data = {}) {
  * Create a lightweight FCM HTTP v1 client using Google OAuth2 service-account JWTs.
  * Safe when Firebase credentials are unavailable (`configured: false`).
  */
+const DEFAULT_NOTIFICATION_IMAGE_URL = 'https://rail-relay.vercel.app/images/railrelay-logo.png';
+
+function resolveNotificationImageUrl(overrideUrl) {
+  const candidate = String(
+    overrideUrl ??
+      process.env.FCM_NOTIFICATION_IMAGE_URL ??
+      DEFAULT_NOTIFICATION_IMAGE_URL
+  ).trim();
+  return /^https:\/\/.+/i.test(candidate) ? candidate : null;
+}
+
 export function createFcmClient({
   credentials = undefined,
+  imageUrl = undefined,
   fetchImpl = globalThis.fetch,
   now = () => Date.now(),
 } = {}) {
   const resolved = credentials === undefined ? loadFirebaseCredentials() : credentials;
+  const resolvedImageUrl = resolveNotificationImageUrl(imageUrl);
   if (!resolved || typeof fetchImpl !== 'function') {
     return {
       configured: false,
@@ -226,6 +239,7 @@ export function createFcmClient({
         notification: {
           title: String(title || 'RailRelay Alert').slice(0, 120),
           body: String(body || '').slice(0, 500),
+          ...(resolvedImageUrl ? { image: resolvedImageUrl } : {}),
         },
         data: stringifyDataPayload(data),
         android: {
@@ -233,6 +247,9 @@ export function createFcmClient({
           ttl: `${Math.max(60, Number(ttlSeconds || 3600))}s`,
           notification: {
             channel_id: String(channelId || 'railrelay_risk_updates'),
+            icon: 'ic_stat_railrelay',
+            color: '#1E88FF',
+            ...(resolvedImageUrl ? { image: resolvedImageUrl } : {}),
             sound: 'default',
             default_light_settings: true,
           },
@@ -244,6 +261,7 @@ export function createFcmClient({
           payload: {
             aps: { sound: 'default' },
           },
+          ...(resolvedImageUrl ? { fcm_options: { image: resolvedImageUrl } } : {}),
         },
       },
     };

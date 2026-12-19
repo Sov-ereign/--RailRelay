@@ -142,6 +142,9 @@ test('FCM client handles unconfigured credentials safely and sends HTTP v1 paylo
   const payload = JSON.parse(sendCalls[0].init.body);
   assert.equal(payload.message.android.priority, 'HIGH');
   assert.equal(payload.message.android.notification.channel_id, 'railrelay_risk_critical');
+  assert.equal(payload.message.android.notification.icon, 'ic_stat_railrelay');
+  assert.equal(payload.message.android.notification.color, '#1E88FF');
+  assert.match(payload.message.notification.image, /^https:\/\/.+\/railrelay-logo\.png$/);
   assert.equal(payload.message.data.journeyId, 'j1');
 });
 

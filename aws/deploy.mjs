@@ -661,24 +661,92 @@ async function ensureEventBridgeRule(monitorArn) {
  return rule.RuleArn;
 }
 
-async function ensureHttpApi(apiLambdaArn, accountId) {
+export const API_THROTTLE_POLICY = Object.freeze({ rateLimit: 20, burstLimit: 40 });
+
+export function buildDefaultRouteSettings(existingSettings = {}) {
+ return {
+  ...existingSettings,
+  ThrottlingRateLimit: API_THROTTLE_POLICY.rateLimit,
+  ThrottlingBurstLimit: API_THROTTLE_POLICY.burstLimit
+ };
+}
+
+export function buildRouteSettings(existingRouteSettings = {}) {
+ return Object.fromEntries(Object.entries(existingRouteSettings || {}).map(([routeKey, settings]) => [
+  routeKey,
+  {
+   ...settings,
+   ThrottlingRateLimit: API_THROTTLE_POLICY.rateLimit,
+   ThrottlingBurstLimit: API_THROTTLE_POLICY.burstLimit
+  }
+ ]));
+}
+
+function stageHasThrottlePolicy(stage) {
+ const defaults = stage?.DefaultRouteSettings || {};
+ if (defaults.ThrottlingRateLimit !== API_THROTTLE_POLICY.rateLimit ||
+     defaults.ThrottlingBurstLimit !== API_THROTTLE_POLICY.burstLimit) return false;
+ return Object.values(stage?.RouteSettings || {}).every(settings =>
+  settings?.ThrottlingRateLimit === API_THROTTLE_POLICY.rateLimit &&
+  settings?.ThrottlingBurstLimit === API_THROTTLE_POLICY.burstLimit
+ );
+}
+
+async function ensureDefaultStage({ apiId, stages, gateway, commands }) {
+ const defaultStage = (stages.Items || []).find(stage => stage.StageName === '$default');
+ if (defaultStage && stageHasThrottlePolicy(defaultStage)) return defaultStage;
+
+ const defaultRouteSettings = buildDefaultRouteSettings(defaultStage?.DefaultRouteSettings);
+ const routeSettings = buildRouteSettings(defaultStage?.RouteSettings);
+ if (defaultStage?.ApiGatewayManaged) {
+  throw new Error(
+   `Cannot reconcile throttling for API Gateway $default stage on API ${apiId}: this stage is managed by API Gateway and cannot be modified through the API Gateway API. Its current throttle settings differ from the required 20 requests/second and burst 40; update the API through the service that created the managed stage.`
+  );
+ }
+
+ try {
+  if (!defaultStage) {
+   return await gateway.send(new commands.CreateStageCommand({
+    ApiId: apiId,
+    StageName: '$default',
+    AutoDeploy: true,
+    DefaultRouteSettings: defaultRouteSettings
+   }));
+  }
+  return await gateway.send(new commands.UpdateStageCommand({
+   ApiId: apiId,
+   StageName: '$default',
+   DefaultRouteSettings: defaultRouteSettings,
+   RouteSettings: routeSettings
+  }));
+ } catch (cause) {
+  const action = defaultStage ? 'update' : 'create';
+  throw new Error(
+   `Failed to ${action} API Gateway $default stage throttling for API ${apiId}; no API integration, route, or Lambda permission updates were attempted after stage reconciliation failed. Earlier deployment steps or API creation may already have completed.`,
+   { cause }
+  );
+ }
+}
+
+export async function ensureHttpApi(apiLambdaArn, accountId, {
+ gateway = apigw,
+ commands = apigwSdk,
+ addLambdaPermission = ensurePermission
+} = {}) {
  const {
   CreateApiCommand,
   CreateIntegrationCommand,
   CreateRouteCommand,
-  CreateStageCommand,
   GetApisCommand,
   GetIntegrationsCommand,
   GetRoutesCommand,
-  GetStagesCommand,
-  UpdateStageCommand,
   UpdateIntegrationCommand
- } = apigwSdk;
+ } = commands;
  const apiName = 'RailRelayHttpApi';
- const list = await apigw.send(new GetApisCommand({}));
+ const list = await gateway.send(new GetApisCommand({}));
  let api = (list.Items || []).find(a => a.Name === apiName);
  if (!api) {
-  api = await apigw.send(new CreateApiCommand({
+  api = await gateway.send(new CreateApiCommand({
    Name: apiName,
    ProtocolType: 'HTTP',
    Description: 'RailRelay serverless HTTP API'
@@ -686,63 +754,62 @@ async function ensureHttpApi(apiLambdaArn, accountId) {
  }
  const apiId = api.ApiId;
 
- const integrations = await apigw.send(new GetIntegrationsCommand({ ApiId: apiId }));
- let integration = (integrations.Items || [])[0];
- if (!integration) {
-  integration = await apigw.send(new CreateIntegrationCommand({
-   ApiId: apiId,
-   IntegrationType: 'AWS_PROXY',
-   IntegrationUri: apiLambdaArn,
-   PayloadFormatVersion: '2.0'
-  }));
- } else {
-  await apigw.send(new UpdateIntegrationCommand({
-   ApiId: apiId,
-   IntegrationId: integration.IntegrationId,
-   IntegrationType: 'AWS_PROXY',
-   IntegrationUri: apiLambdaArn,
-   PayloadFormatVersion: '2.0'
-  }));
+ // Reconcile stage throttling before changing integrations or routes. A failed
+ // stage update must stop API Gateway mutations instead of leaving a partially
+ // rewired API with the old throttle policy.
+ let stages;
+ try {
+  stages = await gateway.send(new commands.GetStagesCommand({ ApiId: apiId }));
+ } catch (cause) {
+  throw new Error(
+   `Failed to retrieve API Gateway stages for API ${apiId}; no stage reconciliation or API integration, route, or Lambda permission setup was attempted. Earlier deployment steps, including Lambda and EventBridge updates, or API creation may already have completed and were not rolled back.`,
+   { cause }
+  );
  }
+ await ensureDefaultStage({ apiId, stages, gateway, commands });
 
- const routes = await apigw.send(new GetRoutesCommand({ ApiId: apiId }));
- if (!(routes.Items || []).some(r => r.RouteKey === '$default')) {
-  await apigw.send(new CreateRouteCommand({
-   ApiId: apiId,
-   RouteKey: '$default',
-   Target: `integrations/${integration.IntegrationId}`
-  }));
+ try {
+  const integrations = await gateway.send(new GetIntegrationsCommand({ ApiId: apiId }));
+  let integration = (integrations.Items || [])[0];
+  if (!integration) {
+   integration = await gateway.send(new CreateIntegrationCommand({
+    ApiId: apiId,
+    IntegrationType: 'AWS_PROXY',
+    IntegrationUri: apiLambdaArn,
+    PayloadFormatVersion: '2.0'
+   }));
+  } else {
+   await gateway.send(new UpdateIntegrationCommand({
+    ApiId: apiId,
+    IntegrationId: integration.IntegrationId,
+    IntegrationType: 'AWS_PROXY',
+    IntegrationUri: apiLambdaArn,
+    PayloadFormatVersion: '2.0'
+   }));
+  }
+
+  const routes = await gateway.send(new GetRoutesCommand({ ApiId: apiId }));
+  if (!(routes.Items || []).some(r => r.RouteKey === '$default')) {
+   await gateway.send(new CreateRouteCommand({
+    ApiId: apiId,
+    RouteKey: '$default',
+    Target: `integrations/${integration.IntegrationId}`
+   }));
+  }
+
+  await addLambdaPermission({
+   FunctionName: 'RailRelayApi',
+   StatementId: 'AllowApiGatewayInvoke',
+   Action: 'lambda:InvokeFunction',
+   Principal: 'apigateway.amazonaws.com',
+   SourceArn: `arn:aws:execute-api:${region}:${accountId}:${apiId}/*/*`
+  });
+ } catch (cause) {
+  throw new Error(
+   `API Gateway integration, route, or Lambda permission setup failed for API ${apiId} after its $default throttle settings were reconciled; earlier changes remain applied and were not rolled back.`,
+   { cause }
+  );
  }
-
- const stages = await apigw.send(new GetStagesCommand({ ApiId: apiId }));
- const defaultStage = (stages.Items || []).find(s => s.StageName === '$default');
- const defaultRouteSettings = {
-  ...(defaultStage?.DefaultRouteSettings || {}),
-  ThrottlingRateLimit: 20,
-  ThrottlingBurstLimit: 40
- };
- if (!defaultStage) {
-  await apigw.send(new CreateStageCommand({
-   ApiId: apiId,
-   StageName: '$default',
-   AutoDeploy: true,
-   DefaultRouteSettings: defaultRouteSettings
-  }));
- } else {
-  await apigw.send(new UpdateStageCommand({
-   ApiId: apiId,
-   StageName: '$default',
-   DefaultRouteSettings: defaultRouteSettings
-  }));
- }
-
- await ensurePermission({
-  FunctionName: 'RailRelayApi',
-  StatementId: 'AllowApiGatewayInvoke',
-  Action: 'lambda:InvokeFunction',
-  Principal: 'apigateway.amazonaws.com',
-  SourceArn: `arn:aws:execute-api:${region}:${accountId}:${apiId}/*/*`
- });
 
  return api.ApiEndpoint || `https://${apiId}.execute-api.${region}.amazonaws.com`;
 }

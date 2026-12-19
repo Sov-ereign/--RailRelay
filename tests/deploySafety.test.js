@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import {
   inspectFirebaseConfig,
+  buildLambdaRolePolicy,
   maybeInvokeMonitor,
   mergeLambdaEnv,
   shouldInvokeMonitor,
@@ -1370,6 +1371,65 @@ test('SAM template and deploy.mjs default SNS_SMS_ENABLED to false with explicit
     if (prevSms === undefined) delete process.env.SNS_SMS_ENABLED;
     else process.env.SNS_SMS_ENABLED = prevSms;
   }
+});
+
+test('per-function IAM policies separate roles, scope DynamoDB and logs, and gate SMS publishing', () => {
+  const args = { accountId: '123456789012', policyTopicArn: 'arn:aws:sns:ap-south-1:123456789012:RailRelayAlerts' };
+  const api = buildLambdaRolePolicy({ ...args, functionRole: 'api' });
+  const monitor = buildLambdaRolePolicy({ ...args, functionRole: 'monitor' });
+  const tableArn = 'arn:aws:dynamodb:ap-south-1:123456789012:table/RailRelayTable';
+
+  for (const [policy, functionName] of [[api, 'RailRelayApi'], [monitor, 'RailRelayMonitor']]) {
+    const actions = policy.Statement.flatMap(statement => statement.Action);
+    assert.equal(actions.includes('dynamodb:Scan'), false);
+    assert.equal(actions.includes('dynamodb:GetRecords'), false);
+    assert.ok(policy.Statement.some(statement => statement.Action.includes('dynamodb:Query') && statement.Resource.includes(`${tableArn}/index/GSI1`)));
+    assert.equal(policy.Statement.some(statement => statement.Resource.some(resource => resource.includes('/index/*'))), false);
+    const streamStatement = policy.Statement.find(statement => statement.Action.includes('logs:PutLogEvents'));
+    assert.deepEqual(streamStatement.Action, ['logs:CreateLogStream', 'logs:PutLogEvents']);
+    const expectedLogGroupArn = `arn:aws:logs:ap-south-1:123456789012:log-group:/aws/lambda/${functionName}`;
+    assert.deepEqual(streamStatement.Resource, [`${expectedLogGroupArn}:*`]);
+    assert.ok(policy.Statement.some(statement => statement.Action.includes('logs:CreateLogGroup') && statement.Resource[0] === expectedLogGroupArn));
+  }
+  assert.equal(api.Statement.some(s => s.Action.includes('sns:Publish') && s.Resource.includes('*')), false);
+  assert.equal(monitor.Statement.some(s => s.Action.includes('sns:Publish') && s.Resource.includes('*')), false);
+  const apiSms = buildLambdaRolePolicy({ ...args, functionRole: 'api', smsEnabled: true }).Statement.find(s => s.Resource === '*');
+  const monitorSms = buildLambdaRolePolicy({ ...args, functionRole: 'monitor', smsEnabled: true }).Statement.find(s => s.Resource === '*');
+  for (const statement of [apiSms, monitorSms]) {
+    assert.deepEqual(statement.Action, ['sns:Publish']);
+    assert.deepEqual(statement.Condition, { StringEquals: { 'sns:Protocol': 'sms' } });
+  }
+
+  const apiTopicStatement = api.Statement.find(s => s.Action.includes('sns:Publish') && s.Resource[0] === args.policyTopicArn);
+  assert.ok(apiTopicStatement, 'API must retain topic publishing for POST /api/monitor/run');
+  assert.ok(api.Statement.some(s => s.Action.includes('dynamodb:Query') && s.Resource.includes(`${tableArn}/index/GSI1`)));
+});
+
+test('SAM assigns separate least-privilege roles and keeps API-only variables off MonitorFunction', () => {
+  const template = readFileSync(new URL('../aws/template.yaml', import.meta.url), 'utf8');
+  assert.match(template, /RailRelayApiRole:\s*\n\s*Type: AWS::IAM::Role/);
+  assert.match(template, /RailRelayMonitorRole:\s*\n\s*Type: AWS::IAM::Role/);
+  assert.match(template, /MonitorFunction:[\s\S]*?Role: !GetAtt RailRelayMonitorRole\.Arn/);
+  assert.match(template, /ApiFunction:[\s\S]*?Role: !GetAtt RailRelayApiRole\.Arn/);
+  assert.match(template, /MonitorFunction:[\s\S]*?FunctionName: RailRelayMonitor/);
+  assert.match(template, /ApiFunction:[\s\S]*?FunctionName: RailRelayApi/);
+  assert.match(template, /log-group:\/aws\/lambda\/RailRelayMonitor'/);
+  assert.match(template, /log-group:\/aws\/lambda\/RailRelayMonitor:\*'/);
+  assert.match(template, /log-group:\/aws\/lambda\/RailRelayApi'/);
+  assert.match(template, /log-group:\/aws\/lambda\/RailRelayApi:\*'/);
+  assert.doesNotMatch(template, /dynamodb:Scan|index\/\*/);
+  assert.match(template, /SNS_SMS_ENABLED: !Ref SnsSmsEnabled/);
+  assert.match(template, /SmsEnabled: !Equals \[!Ref SnsSmsEnabled, 'true'\]/);
+  assert.match(template, /sns:Protocol:\s*sms/);
+  assert.match(template, /GEMINI_API_KEY: !Ref GeminiApiKey/);
+  assert.match(template, /CORS_ORIGINS: !Ref CorsOrigins/);
+  const monitorStart = template.indexOf('  MonitorFunction:');
+  const apiStart = template.indexOf('  ApiFunction:');
+  const monitorSection = template.slice(monitorStart, apiStart);
+  assert.doesNotMatch(monitorSection, /DEVICE_SECRET_PEPPER|MONITOR_TRIGGER_SECRET|GEMINI_API_KEY|CORS_ORIGINS/);
+  assert.match(template, /Action: logs:CreateLogGroup/);
+  assert.match(template, /Action: \[logs:CreateLogStream, logs:PutLogEvents\]/);
+  assert.doesNotMatch(template, /AWSLambdaBasicExecutionRole|DynamoDBCrudPolicy/);
 });
 
 test('SAM template uses esbuild bundling and .npmignore excludes secrets and mobile projects', () => {

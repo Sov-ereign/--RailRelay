@@ -398,9 +398,50 @@ async function resolveAccountId() {
  return user.User.Arn.split(':')[4];
 }
 
-async function ensureLambdaRole(accountId) {
- const { AttachRolePolicyCommand, CreateRoleCommand, GetRoleCommand, PutRolePolicyCommand } = iamSdk;
- const roleName = 'RailRelayLambdaRole';
+export function buildLambdaRolePolicy({ accountId, functionRole = 'api', smsEnabled = false, policyTopicArn = topicArn } = {}) {
+ const role = normalizeRole(functionRole);
+ const functionName = role === 'api' ? 'RailRelayApi' : 'RailRelayMonitor';
+ const tableArn = `arn:aws:dynamodb:${region}:${accountId}:table/${tableName}`;
+ const logGroupArn = `arn:aws:logs:${region}:${accountId}:log-group:/aws/lambda/${functionName}`;
+ const statements = [
+  {
+   Effect: 'Allow',
+   Action: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem', 'dynamodb:Query'],
+   Resource: [tableArn]
+  },
+  { Effect: 'Allow', Action: ['dynamodb:Query'], Resource: [`${tableArn}/index/GSI1`] },
+  {
+   Effect: 'Allow',
+   Action: ['sns:Publish'],
+   Resource: [policyTopicArn]
+  },
+  {
+   Effect: 'Allow',
+   Action: ['logs:CreateLogGroup'],
+   Resource: [logGroupArn]
+  },
+  {
+   Effect: 'Allow',
+   Action: ['logs:CreateLogStream', 'logs:PutLogEvents'],
+   Resource: [`${logGroupArn}:*`]
+  }
+ ];
+ if (smsEnabled) {
+  statements.push({
+   Effect: 'Allow',
+   Action: ['sns:Publish'],
+   Resource: '*',
+   Condition: { StringEquals: { 'sns:Protocol': 'sms' } }
+  });
+ }
+ return { Version: '2012-10-17', Statement: statements };
+}
+
+export async function ensureLambdaRole(accountId, functionRole = 'api') {
+ const { CreateRoleCommand, GetRoleCommand, PutRolePolicyCommand } = iamSdk;
+ const role = normalizeRole(functionRole);
+ const roleName = role === 'api' ? 'RailRelayApiRole' : 'RailRelayMonitorRole';
+ const functionName = role === 'api' ? 'RailRelayApi' : 'RailRelayMonitor';
  const assumeRolePolicy = JSON.stringify({
   Version: '2012-10-17',
   Statement: [{
@@ -420,50 +461,21 @@ async function ensureLambdaRole(accountId) {
   const res = await iam.send(new CreateRoleCommand({
    RoleName: roleName,
    AssumeRolePolicyDocument: assumeRolePolicy,
-   Description: 'Execution role for RailRelay API and EventBridge Monitor Lambdas'
+   Description: `Execution role for ${functionName}`
   }));
   roleArn = res.Role.Arn;
   created = true;
  }
 
- await iam.send(new AttachRolePolicyCommand({
-  RoleName: roleName,
-  PolicyArn: 'arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+ const inlinePolicy = JSON.stringify(buildLambdaRolePolicy({
+  accountId,
+  functionRole: role,
+  smsEnabled: process.env.SNS_SMS_ENABLED === 'true'
  }));
-
- const tableArn = `arn:aws:dynamodb:${region}:${accountId}:table/${tableName}`;
- const inlinePolicy = JSON.stringify({
-  Version: '2012-10-17',
-  Statement: [
-   {
-    Effect: 'Allow',
-    Action: [
-     'dynamodb:GetItem',
-     'dynamodb:PutItem',
-     'dynamodb:UpdateItem',
-     'dynamodb:DeleteItem',
-     'dynamodb:Query',
-     'dynamodb:Scan'
-    ],
-    Resource: [tableArn, `${tableArn}/index/*`]
-   },
-   {
-    Effect: 'Allow',
-    Action: ['sns:Publish'],
-    Resource: [topicArn]
-   },
-   {
-    Effect: 'Allow',
-    Action: ['sns:Publish'],
-    Resource: '*',
-    Condition: { StringEquals: { 'sns:Protocol': 'sms' } }
-   }
-  ]
- });
 
  await iam.send(new PutRolePolicyCommand({
   RoleName: roleName,
-  PolicyName: 'RailRelayDynamoAndSnsAccess',
+  PolicyName: 'RailRelayLeastPrivilege',
   PolicyDocument: inlinePolicy
  }));
 
@@ -774,8 +786,9 @@ async function main() {
   const accountId = await resolveAccountId();
   console.log(`Deploying to AWS account ${accountId} (${region})...`);
 
-  const roleArn = await ensureLambdaRole(accountId);
-  console.log('IAM Role ready:', roleArn);
+  const monitorRoleArn = await ensureLambdaRole(accountId, 'monitor');
+  const apiRoleArn = await ensureLambdaRole(accountId, 'api');
+  console.log('IAM roles ready:', 'RailRelayMonitorRole', 'RailRelayApiRole');
 
   const monitorEnv = {
    NODE_ENV: 'production',
@@ -807,7 +820,7 @@ async function main() {
    name: 'RailRelayMonitor',
    description: 'EventBridge-triggered Lambda calculating train delays and connection risk',
    zipBuffer: monitorZip,
-   roleArn,
+   roleArn: monitorRoleArn,
    functionRole: 'monitor',
    envVars: monitorEnv,
    defaultEnv: commonDefaults,
@@ -823,7 +836,7 @@ async function main() {
    name: 'RailRelayApi',
    description: 'RailRelay HTTP API Lambda backed by DynamoDB and SNS',
    zipBuffer: apiZip,
-   roleArn,
+   roleArn: apiRoleArn,
    functionRole: 'api',
    envVars: apiEnv,
    defaultEnv: {

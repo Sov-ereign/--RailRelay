@@ -52,6 +52,7 @@ Parameters:
 
 Conditions:
   HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
+  SmsEnabled: !Equals [!Ref SnsSmsEnabled, 'true']
 
 Globals:
   Function:
@@ -65,11 +66,7 @@ Globals:
         SNS_TOPIC_ARN: !Ref RailRelayAlertsTopic
         SNS_SMS_ENABLED: !Ref SnsSmsEnabled
         RAILRADAR_API_KEY: !Ref RailRadarApiKey
-        GEMINI_API_KEY: !Ref GeminiApiKey
-        CORS_ORIGINS: !Ref CorsOrigins
         FIREBASE_SERVICE_ACCOUNT_JSON: !Ref FirebaseServiceAccountJson
-        DEVICE_SECRET_PEPPER: !Ref DeviceSecretPepper
-        MONITOR_TRIGGER_SECRET: !Ref MonitorTriggerSecret
 
 Resources:
   RailRelayTable:
@@ -116,6 +113,86 @@ Resources:
       Protocol: email
       Endpoint: !Ref AlertEmail
 
+  RailRelayMonitorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: RailRelayMonitorLeastPrivilege
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:Query]
+                Resource: !GetAtt RailRelayTable.Arn
+              - Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub '${RailRelayTable.Arn}/index/GSI1'
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref RailRelayAlertsTopic
+              - Effect: Allow
+                Action: logs:CreateLogGroup
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/RailRelayMonitor'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/RailRelayMonitor:*'
+              - !If
+                - SmsEnabled
+                - Effect: Allow
+                  Action: sns:Publish
+                  Resource: '*'
+                  Condition:
+                    StringEquals:
+                      sns:Protocol: sms
+                - !Ref AWS::NoValue
+
+  RailRelayApiRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: RailRelayApiLeastPrivilege
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:Query]
+                Resource: !GetAtt RailRelayTable.Arn
+              - Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub '${RailRelayTable.Arn}/index/GSI1'
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref RailRelayAlertsTopic
+              - Effect: Allow
+                Action: logs:CreateLogGroup
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/RailRelayApi'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/RailRelayApi:*'
+              - !If
+                - SmsEnabled
+                - Effect: Allow
+                  Action: sns:Publish
+                  Resource: '*'
+                  Condition:
+                    StringEquals:
+                      sns:Protocol: sms
+                - !Ref AWS::NoValue
+
   MonitorFunction:
     Type: AWS::Serverless::Function
     Metadata:
@@ -130,22 +207,15 @@ Resources:
         EntryPoints:
           - aws/monitor.mjs
     Properties:
+      Role: !GetAtt RailRelayMonitorRole.Arn
+      FunctionName: RailRelayMonitor
       CodeUri: ../
       Handler: monitor.handler
       Description: Periodic EventBridge Lambda checking train delays, calculating connection risk, updating DynamoDB, and dispatching SNS alerts.
-      Policies:
-        - DynamoDBCrudPolicy:
-            TableName: !Ref RailRelayTable
-        - SNSPublishMessagePolicy:
-            TopicName: !GetAtt RailRelayAlertsTopic.TopicName
-        - Statement:
-            - Effect: Allow
-              Action:
-                - sns:Publish
-              Resource: '*'
-              Condition:
-                StringEquals:
-                  'sns:Protocol': sms
+      Environment:
+        Variables:
+          RAILRADAR_API_KEY: !Ref RailRadarApiKey
+          SNS_SMS_ENABLED: !Ref SnsSmsEnabled
       Events:
         TrainWatchSchedule:
           Type: Schedule
@@ -168,22 +238,19 @@ Resources:
         EntryPoints:
           - aws/api.mjs
     Properties:
+      Role: !GetAtt RailRelayApiRole.Arn
+      FunctionName: RailRelayApi
       CodeUri: ../
       Handler: api.handler
       Description: RailRelay HTTP API backed by DynamoDB and SNS.
-      Policies:
-        - DynamoDBCrudPolicy:
-            TableName: !Ref RailRelayTable
-        - SNSPublishMessagePolicy:
-            TopicName: !GetAtt RailRelayAlertsTopic.TopicName
-        - Statement:
-            - Effect: Allow
-              Action:
-                - sns:Publish
-              Resource: '*'
-              Condition:
-                StringEquals:
-                  'sns:Protocol': sms
+      Environment:
+        Variables:
+          RAILRADAR_API_KEY: !Ref RailRadarApiKey
+          SNS_SMS_ENABLED: !Ref SnsSmsEnabled
+          GEMINI_API_KEY: !Ref GeminiApiKey
+          CORS_ORIGINS: !Ref CorsOrigins
+          DEVICE_SECRET_PEPPER: !Ref DeviceSecretPepper
+          MONITOR_TRIGGER_SECRET: !Ref MonitorTriggerSecret
       Events:
         HttpProxy:
           Type: HttpApi

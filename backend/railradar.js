@@ -1,10 +1,113 @@
 const BASE_URL = 'https://api.railradar.in/v1';
+const BASE_URL_PARSED = new URL(BASE_URL);
+const ALLOWED_PATH_PREFIX = `${BASE_URL_PARSED.pathname.replace(/\/$/, '')}/`;
 const STALE_AFTER_MS = 15 * 60 * 1000;
+const STATION_CODE_RE = /^[A-Z0-9]{1,10}$/;
+const UNSAFE_DECODED_SEGMENT_RE = /[\\?#\x00-\x1f\x7f]/;
 const isRetryableStatus = status => status === 401 || status === 403 || status === 429 || status >= 500;
 
+export function normalizeStationCode(value) {
+ if (typeof value !== 'string') return '';
+ if (/[\x00-\x1f\x7f]/.test(value)) return '';
+ const code = value.trim().toUpperCase();
+ return STATION_CODE_RE.test(code) ? code : '';
+}
+
+export function isValidStationCode(value) {
+ return Boolean(normalizeStationCode(value));
+}
+
 export function isValidTrainIdentifier(value) {
- const train = String(value || '').trim();
- return /^[0-9A-Za-z\s_/-]{1,20}$/.test(train);
+ if (value === null || value === undefined) return false;
+ const raw = String(value);
+ if (/[\x00-\x1f\x7f]/.test(raw)) return false;
+ const train = raw.trim();
+ return /^[0-9A-Za-z _/-]{1,20}$/.test(train);
+}
+
+function rejectInvalidPath() {
+ return createApiError('Invalid RailRadar API path.', { status: 400, code: 'VALIDATION_ERROR' });
+}
+
+function hasUnsafeSegment(rawSegment) {
+ if (/^\.{1,2}$/.test(rawSegment)) return true;
+ if (/%2e|%5c/i.test(rawSegment)) return true;
+
+ let decoded = rawSegment;
+ let fullyDecoded = false;
+ for (let depth = 0; depth < 3; depth += 1) {
+  let next;
+  try {
+   next = decodeURIComponent(decoded);
+  } catch {
+   return true;
+  }
+  if (next === decoded) {
+   fullyDecoded = true;
+   break;
+  }
+  decoded = next;
+  if (/%2e|%5c/i.test(decoded) || UNSAFE_DECODED_SEGMENT_RE.test(decoded)) return true;
+  const parts = decoded.split(/[\\/]/);
+  if (parts.some(p => p === '.' || p === '..')) return true;
+ }
+ if (!fullyDecoded) {
+  // Fail closed if further percent-decoding remains possible after bounded iterations.
+  try {
+   if (decodeURIComponent(decoded) !== decoded) return true;
+  } catch {
+   return true;
+  }
+ }
+ // Reject un-decoded remainder that still contains encoded dots, backslashes, or unsafe chars.
+ if (/%2e|%5c/i.test(decoded) || UNSAFE_DECODED_SEGMENT_RE.test(decoded)) return true;
+ return false;
+}
+
+/**
+ * Validate and build a RailRadar URL strictly pinned to the configured origin and `/v1/` prefix.
+ * Rejects raw or encoded dot-segment traversal, backslashes, malformed percent-encoding,
+ * and query/fragment injection before calling `new URL()`.
+ */
+export function buildSafeRailRadarUrl(path, query = {}) {
+ if (
+  typeof path !== 'string' ||
+  !path.startsWith('/') ||
+  path.startsWith('//') ||
+  path.includes('\\') ||
+  path.includes('?') ||
+  path.includes('#') ||
+  /[\x00-\x1f\x7f]/.test(path)
+ ) {
+  throw rejectInvalidPath();
+ }
+
+ const segments = path.slice(1).split('/');
+ if (segments.some(hasUnsafeSegment)) {
+  throw rejectInvalidPath();
+ }
+
+ let url;
+ try {
+  url = new URL(BASE_URL + path);
+ } catch {
+  throw rejectInvalidPath();
+ }
+
+ if (
+  url.origin !== BASE_URL_PARSED.origin ||
+  url.username !== '' ||
+  url.password !== '' ||
+  !url.pathname.startsWith(ALLOWED_PATH_PREFIX) ||
+  url.pathname.split('/').some(seg => seg === '.' || seg === '..')
+ ) {
+  throw rejectInvalidPath();
+ }
+
+ for (const [key, value] of Object.entries(query || {})) {
+  if (value !== undefined && value !== '') url.searchParams.set(key, String(value));
+ }
+ return url;
 }
 
 function createApiError(message, { status = 502, code = 'RAILRADAR_ERROR', details = null, traceId = null } = {}) {
@@ -115,13 +218,9 @@ export function createRailRadarClient({
  }
 
  async function rail(path, options = {}) {
+  const url = buildSafeRailRadarUrl(path, options.query);
   const keys = orderedKeys(options.apiKey);
   if (!keys.length) throw createApiError('RailRadar API key is not configured.', { status: 503, code: 'UNCONFIGURED' });
-
-  const url = new URL(BASE_URL + path);
-  for (const [key, value] of Object.entries(options.query || {})) {
-   if (value !== undefined && value !== '') url.searchParams.set(key, String(value));
-  }
   const cacheKey = options.body
    ? `${options.method || 'GET'}:${url.toString()}:${JSON.stringify(options.body)}`
    : `${options.method || 'GET'}:${url.toString()}`;

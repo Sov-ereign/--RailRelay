@@ -296,4 +296,83 @@ describe('connectingRoutes hub discovery', () => {
     assert.equal(built[2].transfers[0].delayDependent, true);
     assert.equal(built[2].effectiveArrivalClock, '01:47');
   });
+
+  it('rejects invalid origin/destination, upstream hub codes, and upstream train identifiers before calling rail()', async () => {
+    const calledPaths = [];
+    const trackingRail = async path => {
+      calledPaths.push(path);
+      if (path === '/stations/PDX/trains') {
+        return {
+          data: {
+            station: { code: 'PDX', name: 'Payradanga' },
+            trains: [
+              {
+                train: {
+                  number: '../evil',
+                  source: { code: '..', name: 'Bad Traversal Hub' },
+                  destination: { code: '%2e%2e', name: 'Encoded Bad Hub' },
+                },
+              },
+              {
+                train: {
+                  number: '31912',
+                  source: { code: 'SDAH', name: 'Sealdah' },
+                  destination: { code: 'PDX', name: 'Payradanga' },
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (path === '/stations/BT/trains') {
+        return {
+          data: {
+            station: { code: 'BT', name: 'Barasat' },
+            trains: [
+              {
+                train: {
+                  number: '33812%2e%2e',
+                  source: { code: '..', name: 'Bad Traversal Hub' },
+                  destination: { code: '%2e%2e', name: 'Encoded Bad Hub' },
+                },
+              },
+              {
+                train: {
+                  number: '33812',
+                  source: { code: 'SDAH', name: 'Sealdah' },
+                  destination: { code: 'BT', name: 'Barasat' },
+                },
+              },
+            ],
+          },
+        };
+      }
+      return { data: { trains: [], route: [] } };
+    };
+
+    // 1. Invalid origin / destination produce zero rail() calls
+    for (const [fromCode, toCode] of [
+      ['..', 'BT'],
+      ['PDX', '%2e%2e'],
+      ['%252e%252e', 'BT'],
+      ['PDX', 'a\\b'],
+      ['PDX', 'TOOLONGCODE1'],
+    ]) {
+      const res = await findConnectingRoutes({ rail: trackingRail, fromCode, toCode, date: '2026-12-18' });
+      assert.deepEqual(res.itineraries, []);
+      assert.equal(calledPaths.length, 0, `Expected zero rail calls for ${fromCode} -> ${toCode}`);
+    }
+
+    // 2. Valid origin/destination with malicious upstream hub codes & train IDs:
+    //    only safe station/train paths are requested.
+    await findConnectingRoutes({ rail: trackingRail, fromCode: 'pdx', toCode: 'bt', date: '2026-12-18' });
+    assert.ok(calledPaths.length > 0);
+    for (const p of calledPaths) {
+      assert.doesNotMatch(p, /\.\.|%2e|%252e|\\|evil/i, `Unsafe upstream path requested: ${p}`);
+    }
+    assert.ok(calledPaths.includes('/stations/PDX/trains'));
+    assert.ok(calledPaths.includes('/stations/BT/trains'));
+    assert.ok(calledPaths.includes('/trains/between/PDX/SDAH'));
+    assert.ok(calledPaths.includes('/trains/between/SDAH/BT'));
+  });
 });

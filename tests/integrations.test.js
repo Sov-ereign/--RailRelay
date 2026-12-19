@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
-import { createRailRadarClient, isValidTrainIdentifier } from '../backend/railradar.js';
+import {
+ buildSafeRailRadarUrl,
+ createRailRadarClient,
+ isValidStationCode,
+ isValidTrainIdentifier,
+ normalizeStationCode,
+} from '../backend/railradar.js';
 import { createWeatherClient } from '../backend/weather.js';
 
 const fixedNow = Date.parse('2026-12-18T06:30:00.000Z');
@@ -97,10 +103,29 @@ describe('RailRadar integration', () => {
 
  it('accepts documented train identifiers and rejects invalid input before making a request', async () => {
   assert.equal(isValidTrainIdentifier('12919'), true);
+  assert.equal(isValidTrainIdentifier(12919), true);
+  assert.equal(isValidTrainIdentifier('  12919  '), true);
   assert.equal(isValidTrainIdentifier('7-SPL 1'), true);
   assert.equal(isValidTrainIdentifier('train/1'), true);
-  assert.equal(isValidTrainIdentifier('bad$number'), false);
-  assert.equal(isValidTrainIdentifier('123456789012345678901'), false);
+  assert.equal(isValidTrainIdentifier('01234/B'), true);
+  for (const badTrain of [
+   'bad$number',
+   '123456789012345678901',
+   '12\n34',
+   '12\r34',
+   '12\t34',
+   '12\v34',
+   '12\f34',
+   '12919\n',
+   '\r12919',
+   '12919\t',
+   '12919\x00',
+   '   ',
+   null,
+   undefined,
+  ]) {
+   assert.equal(isValidTrainIdentifier(badTrain), false, `Expected invalid train id: ${JSON.stringify(badTrain)}`);
+  }
   let calls = 0;
   const client = createRailRadarClient({ apiKey: 'test-key', fetchImpl: async () => { calls += 1; return jsonResponse(railLiveBody()); } });
   await assert.rejects(client.fetchTrainLiveStatus({ train: 'bad$number' }), error => error.status === 400 && error.code === 'VALIDATION_ERROR');
@@ -258,5 +283,88 @@ describe('Open-Meteo station weather integration', () => {
   } finally {
    await vite.close();
   }
+ });
+});
+
+describe('RailRadar station-code validation and URL traversal guard', () => {
+ it('normalizes valid station codes and rejects traversal or malformed inputs', () => {
+  for (const valid of ['NDLS', 'MMCT', 'PDX', 'BT', 'DDJ', 'SDAH', 'ndls', '  mmct  ', 'A1B2C3D4E5']) {
+   assert.equal(isValidStationCode(valid), true, `Expected valid: ${valid}`);
+   assert.equal(normalizeStationCode(valid), valid.trim().toUpperCase());
+  }
+  for (const invalid of [
+   '', '   ', '..', '.', '%2e%2e', '%252e%252e', 'a/b', 'a\\b', 'ND LS',
+   'ABCDEFGHIJK', '..%5c', '.%2e', 'NDLS\n', 'NDLS?x=1', null, undefined, 12345, ['NDLS'],
+  ]) {
+   assert.equal(isValidStationCode(invalid), false, `Expected invalid: ${String(invalid)}`);
+   assert.equal(normalizeStationCode(invalid), '', `Expected empty normalization for: ${String(invalid)}`);
+  }
+ });
+
+ it('blocks raw, encoded, malformed, and out-of-prefix paths before invoking fetchImpl', async () => {
+  let fetchCalls = 0;
+  const client = createRailRadarClient({
+   apiKey: 'test-key',
+   fetchImpl: async () => {
+    fetchCalls += 1;
+    return jsonResponse({ success: true, data: {} });
+   },
+  });
+
+  const unsafePaths = [
+   '',
+   'stations/NDLS/live',
+   '//evil.example/v1/stations/NDLS/live',
+   '/stations/../live',
+   '/stations/./live',
+   '/../v2/admin',
+   '/stations/%2e%2e/live',
+   '/stations/%2E%2E/trains',
+   '/stations/%252e%252e/live',
+   '/stations/..%5clive',
+   '/stations/a\\b/live',
+   '/stations/.%2e/live',
+   '/stations/%2e%2f../live',
+   '/stations/%ZZ/live',
+   '/stations/NDLS/live?foo=bar',
+   '/stations/NDLS/live#frag',
+   '/stations/NDLS\r\n/live',
+   '/stations/NDLS%00/live',
+   '/stations/NDLS%0A/live',
+   '/stations/NDLS%0D%0A/live',
+   '/stations/NDLS%3Ffoo=bar/live',
+   '/stations/NDLS%23frag/live',
+   '/stations/NDLS%2500/live',
+   '/stations/NDLS%250A/live',
+   '/stations/NDLS%253F/live',
+   '/stations/NDLS%2523/live',
+   '/stations/%252525252e%252525252e/live',
+   '/stations/%252525255c/live',
+   '/stations/%25252525252e%25252525252e/live',
+   '/trains/12%0A34/live',
+   '/trains/01234%2F../live',
+  ];
+
+  for (const badPath of unsafePaths) {
+   assert.throws(
+    () => buildSafeRailRadarUrl(badPath),
+    err => err.status === 400 && err.code === 'VALIDATION_ERROR',
+    `buildSafeRailRadarUrl should reject ${JSON.stringify(badPath)}`
+   );
+   await assert.rejects(
+    () => client.rail(badPath),
+    err => err.status === 400 && err.code === 'VALIDATION_ERROR',
+    `rail() should reject ${JSON.stringify(badPath)}`
+   );
+  }
+  assert.equal(fetchCalls, 0, 'Rejected paths must never call fetchImpl');
+
+  // Legitimate paths (including slash-containing train ID encoded as %2F) continue to work
+  const okUrl = buildSafeRailRadarUrl('/trains/01234%2FB/live', { authoritative: 'true' });
+  assert.equal(okUrl.origin, 'https://api.railradar.in');
+  assert.equal(okUrl.pathname, '/v1/trains/01234%2FB/live');
+  assert.equal(okUrl.searchParams.get('authoritative'), 'true');
+  await client.rail('/stations/NDLS/live', { query: { hours: 4 } });
+  assert.equal(fetchCalls, 1);
  });
 });

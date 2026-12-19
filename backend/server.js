@@ -17,7 +17,7 @@ import {
 } from './auth.js';
 import { createNotifier, createStore, getAwsStatus } from './aws.js';
 import { createFcmClient } from './fcm.js';
-import { createRailRadarClient, isValidTrainIdentifier } from './railradar.js';
+import { createRailRadarClient, isValidTrainIdentifier, normalizeStationCode } from './railradar.js';
 import { createWeatherClient } from './weather.js';
 import {
   filterUpcomingItineraries,
@@ -414,6 +414,20 @@ export function createApp({
           source: 'railradar',
         });
 
+  const invalidStationCode = res =>
+    res.status(400).json({
+      error: 'Enter a valid station code (1–10 letters or numbers).',
+      code: 'VALIDATION_ERROR',
+      source: 'railradar',
+    });
+
+  const validateStationCodeParam = paramName => (req, res, next) => {
+    const code = normalizeStationCode(req.params[paramName]);
+    if (!code) return invalidStationCode(res);
+    req.params[paramName] = code;
+    return next();
+  };
+
   appInstance.get('/api/status', limitFreshBypass, route(async (req, res) => res.json(await fetchTrainLiveStatus({ train: req.query.train, fromCode: req.query.fromCode, toCode: req.query.toCode, bypassCache: req.query.fresh === '1' }))));
   appInstance.get('/api/stations', route(async (req, res) => res.json(await rail('/lookup/search/stations', { query: { q: String(req.query.q || '').slice(0, 100), limit: 10 } }))));
   appInstance.get('/api/stations/nearby', nearbyIpRateLimit, requireDeviceAuth, nearbyDeviceRateLimit, route(async (req, res) => {
@@ -462,7 +476,7 @@ export function createApp({
     res.set('Cache-Control', 'public, max-age=300');
     return res.json(result);
   }, 'openstreetmap'));
-  appInstance.get('/api/trains/between/:from/:to', route(async (req, res) => {
+  appInstance.get('/api/trains/between/:from/:to', validateStationCodeParam('from'), validateStationCodeParam('to'), route(async (req, res) => {
     const response = await rail(`/trains/between/${encodeURIComponent(req.params.from)}/${encodeURIComponent(req.params.to)}`, { query: { date: req.query.date, live: req.query.live || 'true', byCity: req.query.byCity } });
     const onlyUpcoming = req.query.onlyUpcoming === 'true' || req.query.onlyUpcoming === '1';
     const cutoffMins = resolveMinDepartureMinutes({ date: req.query.date, onlyUpcoming, minDepartureMinutes: req.query.minDepartureMinutes });
@@ -484,16 +498,16 @@ export function createApp({
   appInstance.get('/api/trains/:number/schedule', validateTrainParam, route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}`))));
   appInstance.get('/api/trains/:number/route', validateTrainParam, route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/route`))));
   appInstance.get('/api/trains/:number/coaches', validateTrainParam, route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/coaches`))));
-  appInstance.get('/api/stations/:code/live', route(async (req, res) => res.json(await rail(`/stations/${encodeURIComponent(req.params.code)}/live`, { query: { hours: req.query.hours || 4 } }))));
-  appInstance.get('/api/stations/:code/trains', route(async (req, res) => res.json(await rail(`/stations/${encodeURIComponent(req.params.code)}/trains`))));
+  appInstance.get('/api/stations/:code/live', validateStationCodeParam('code'), route(async (req, res) => res.json(await rail(`/stations/${encodeURIComponent(req.params.code)}/live`, { query: { hours: req.query.hours || 4 } }))));
+  appInstance.get('/api/stations/:code/trains', validateStationCodeParam('code'), route(async (req, res) => res.json(await rail(`/stations/${encodeURIComponent(req.params.code)}/trains`))));
   appInstance.post('/api/stations/coordinates', coordsIpRateLimit, requireDeviceAuth, coordsDeviceRateLimit, route(async (req, res) => {
     const rawStations = Array.isArray(req.body?.stations) ? req.body.stations : [];
     const seen = new Set();
     const requested = [];
     for (const item of rawStations) {
-      const code = String(item?.code || item?.stationCode || '').trim().toUpperCase().slice(0, 10);
+      const code = normalizeStationCode(item?.code ? item.code : item?.stationCode);
       const name = String(item?.name || item?.stationName || '').trim().slice(0, 100);
-      if (!code || !/^[A-Z0-9]{1,10}$/.test(code) || seen.has(code)) continue;
+      if (!code || seen.has(code)) continue;
       seen.add(code);
       requested.push({ code, name });
       if (requested.length >= 40) break;
@@ -540,14 +554,25 @@ export function createApp({
   }));
   appInstance.post('/api/journeys/plan', planIpRateLimit, requireDeviceAuth, planDeviceRateLimit, route(async (req, res) => {
     const body = req.body || {};
+    let normalizedStops = null;
+    if (body.stops !== undefined) {
+      if (!Array.isArray(body.stops)) return invalidStationCode(res);
+      normalizedStops = [];
+      for (const stop of body.stops) {
+        const code = normalizeStationCode(stop);
+        if (!code) return invalidStationCode(res);
+        normalizedStops.push(code);
+      }
+    }
+    const planPayload = normalizedStops ? { ...body, stops: normalizedStops } : body;
     let response = null, planError = null;
     try {
-      response = await rail('/journeys/plan', { method: 'POST', body });
+      response = await rail('/journeys/plan', { method: 'POST', body: planPayload });
     } catch (err) {
       if ([401, 403, 429, 503].includes(Number(err?.status))) throw err;
       planError = err;
     }
-    const stops = Array.isArray(body.stops) ? body.stops : [];
+    const stops = normalizedStops || [];
     const maxTransfers = Number(body.maxTransfers ?? 1);
     const limit = Math.min(20, Math.max(4, Number(body.maxItineraries || 12)));
     const planDate = body.date || getIstNow().date;
@@ -609,12 +634,19 @@ export function createApp({
   async function resolveStationCode(raw) {
     const s = String(raw || '').trim();
     if (!s) return null;
-    if (s.includes(' · ')) { const code = s.split(' · ')[0].trim().toUpperCase(); if (/^[A-Z0-9]{1,5}$/.test(code)) return code; }
-    if (/^[A-Z0-9]{1,5}$/i.test(s) && !s.includes(' ')) return s.toUpperCase();
+    if (s.includes(' · ')) {
+      const code = normalizeStationCode(s.split(' · ')[0]);
+      if (code && code.length <= 5) return code;
+    }
+    const direct = normalizeStationCode(s);
+    if (direct && direct.length <= 5 && !s.includes(' ')) return direct;
     const res = await rail('/lookup/search/stations', { query: { q: s.slice(0, 100), limit: 5 }, cacheMsOverride: 1800000 });
-    const list = res.data || [];
-    const exact = list.find(x => x.code?.toUpperCase() === s.toUpperCase() || x.name?.toLowerCase() === s.toLowerCase());
-    return (exact || list[0])?.code || null;
+    const list = Array.isArray(res.data) ? res.data : [];
+    const exact = list.find(x =>
+      (typeof x?.code === 'string' && x.code.toUpperCase() === s.toUpperCase()) ||
+      (typeof x?.name === 'string' && x.name.toLowerCase() === s.toLowerCase())
+    );
+    return normalizeStationCode((exact || list[0])?.code) || null;
   }
 
   appInstance.get('/api/alternatives', limitFreshBypass, route(async (req, res) => {
@@ -622,12 +654,16 @@ export function createApp({
     if (!hasRailKey) return res.json({ available: false, source: 'unconfigured', message: 'RailRadar API key is not configured.', alternatives: [] });
     const rawFrom = String(req.query.from || '').trim(), rawTo = String(req.query.to || '').trim();
     const excludeTrain = String(req.query.excludeTrain || '').trim();
-    const hasExplicitCodes = Boolean(req.query.fromCode && req.query.toCode);
+    const hasExplicitFrom = req.query.fromCode !== undefined && req.query.fromCode !== '';
+    const hasExplicitTo = req.query.toCode !== undefined && req.query.toCode !== '';
+    if (hasExplicitFrom && !normalizeStationCode(req.query.fromCode)) return invalidStationCode(res);
+    if (hasExplicitTo && !normalizeStationCode(req.query.toCode)) return invalidStationCode(res);
+    const hasExplicitCodes = hasExplicitFrom && hasExplicitTo;
     if (!hasExplicitCodes && excludeTrain && !/^\d{5}$/.test(excludeTrain)) {
       return res.json({ available: false, source: 'demo', message: 'Alternative search works with Indian Railways routes. Plan a route in Find & track trains to see live backups.', alternatives: [] });
     }
-    const fromCode = req.query.fromCode ? String(req.query.fromCode).trim().toUpperCase() : await resolveStationCode(rawFrom);
-    const toCode = req.query.toCode ? String(req.query.toCode).trim().toUpperCase() : await resolveStationCode(rawTo);
+    const fromCode = hasExplicitFrom ? normalizeStationCode(req.query.fromCode) : await resolveStationCode(rawFrom);
+    const toCode = hasExplicitTo ? normalizeStationCode(req.query.toCode) : await resolveStationCode(rawTo);
     if (!fromCode || !toCode) {
       return res.json({ available: false, source: 'unmatched', message: 'Could not match both stations to Indian Railways station codes.', alternatives: [] });
     }

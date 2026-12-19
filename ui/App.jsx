@@ -269,15 +269,8 @@ export default function App(){
    else localTapCleanupRef.current=reg.cleanup||(()=>{});
   }).catch(()=>{});
   apiFetch('/api/health').then(r=>r.json()).then(h=>{if(!disposed&&(h?.aws||h?.fcmConfigured!==undefined))setAwsInfo({...(h.aws||{}),fcmConfigured:Boolean(h.fcmConfigured),storeMode:h.storeMode});}).catch(()=>{});
-  if(!activeJourney){
-   authenticatedApiFetch('/api/journeys').then(r=>r.ok?r.json():null).then(d=>{
-    if(disposed)return;
-    const saved=d?.journeys?.find(j=>j?.id!=='demo'&&Array.isArray(j?.legs)&&j.legs.length>0);
-    if(saved)setJourney(saved);
-   }).catch(()=>{});
-  }else{
-   syncJourneyAndAlerts(activeJourney.id);
-  }
+  // Only resume an explicitly active journey. Cloud history survives Clear.
+  if(activeJourney)syncJourneyAndAlerts(activeJourney.id);
   return()=>{disposed=true;pushCleanupRef.current?.();localTapCleanupRef.current?.();};
  },[syncNativeNotificationPermission,handleNotificationNavigation,syncJourneyAndAlerts]);
  const syncJourneyCloud=useCallback(async(phoneOverride=passengerPhone)=>{
@@ -316,7 +309,7 @@ export default function App(){
  const quickTrackTrain=async(trainNo)=>{
   setQuickTracking(true);
   try{
-   const [lr,sr]=await Promise.all([apiFetch(`/api/trains/${encodeURIComponent(trainNo)}/live?authoritative=true`),apiFetch(`/api/trains/${encodeURIComponent(trainNo)}/schedule`)]);
+   const [lr,sr]=await Promise.all([apiFetch(`/api/trains/${encodeURIComponent(trainNo)}/live`),apiFetch(`/api/trains/${encodeURIComponent(trainNo)}/schedule`)]);
    const [lj,sj]=await Promise.all([lr.json().catch(()=>({})),sr.json().catch(()=>({}))]);
     if(!lr.ok&&!sr.ok)throw new Error(apiErrorMessage(lj,lr.status)||apiErrorMessage(sj,sr.status));
    const live=lj.data??lj,sched=sj.data??sj;

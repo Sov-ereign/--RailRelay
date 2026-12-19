@@ -19,10 +19,11 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 
 export function isValidTrainIdentifier(value) {
   const train = String(value || '').trim();
-  return /^[0-9A-Za-z\s_/-]{1,20}$/.test(train);
+  return !/[^0-9A-Za-z _/-]/.test(String(value || '')) && train.length >= 1 && train.length <= 20;
 }
 
 export function normalizeStationCode(value) {
+  if (typeof value !== 'string' || /[^a-zA-Z0-9 ]/.test(value)) return '';
   const code = String(value || '').trim().toUpperCase();
   return /^[A-Z0-9]{1,10}$/.test(code) ? code : '';
 }

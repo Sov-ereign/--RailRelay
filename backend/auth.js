@@ -399,7 +399,7 @@ export function createRateLimiter({
 
     if (!result.allowed) {
       res.setHeader('Retry-After', String(result.retryAfterSeconds));
-      return res.status(429).json({ error: 'Rate limit exceeded. Please try again later.' });
+      return res.status(429).json({ error: 'Rate limit exceeded. Please try again later.', retryAfterSeconds: result.retryAfterSeconds });
     }
     return next();
   }

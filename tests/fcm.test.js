@@ -521,7 +521,7 @@ test('POST /api/alerts blocks caller-triggered SNS SMS and shared topic broadcas
     rail: async () => ({}),
     fetchTrainLiveStatus: async ({ train }) => ({
       available: true,
-      source: 'railradar',
+      source: 'ntes',
       isLive: true,
       delayMinutes: train === '12919' ? delayVal : 0,
       platform: '2',

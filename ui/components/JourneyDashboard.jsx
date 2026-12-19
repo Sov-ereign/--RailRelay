@@ -102,15 +102,14 @@ export default function JourneyDashboard({journey,setJourney,risk,lastUpdate,sta
     <div className="timeline">{timeline.map(item=><div className="timeline-item" key={item.id}><span className="timeline-time">{item.time}</span><i className={item.tone}/><div className={item.tone==='missed'?'timeline-missed':item.tone==='expected'?'timeline-expected':''}><b>{item.title}</b><small>{item.detail}</small></div></div>)}</div>
    </section>
    <WeatherDashboard weather={weather} journey={journey}/>
+   <section className="mj-settings-bar">
+    <div className="mj-buffer-wrap">
+     <span className="label"><Settings2 size={13} aria-hidden="true"/> TRANSFER BUFFER</span>
+     <input aria-label="Transfer buffer in minutes" type="range" min="2" max="25" value={journey.buffer} onChange={e=>setJourney(j=>({...j,buffer:+e.target.value}))}/>
+     <b>{journey.buffer} min</b>
+    </div>
+    <button className="secondary-button" onClick={saveHistory}><History size={14}/> Save to history</button>
+   </section>
   </div>
-
-  <section className="mj-settings-bar">
-   <div className="mj-buffer-wrap">
-    <span className="label"><Settings2 size={13} aria-hidden="true"/> TRANSFER BUFFER</span>
-    <input type="range" min="2" max="25" value={journey.buffer} onChange={e=>setJourney(j=>({...j,buffer:+e.target.value}))}/>
-    <b>{journey.buffer} min</b>
-   </div>
-   <button className="secondary-button" onClick={saveHistory}><History size={14}/> Save to history</button>
-  </section>
  </div>
 }

@@ -87,7 +87,7 @@ export default function NearbyStations({
             <span>
               {coords
                 ? `Stations near ${locationLabel || 'your current location'} · within ${searchRadiusKm} km`
-                : 'Find real railway stations near your current location, sorted nearest first.'}
+                : 'Find railway stations within 25 km.'}
             </span>
           </div>
         </div>
@@ -125,14 +125,6 @@ export default function NearbyStations({
           </button>
         </div>
       </div>
-
-      {!expanded && (
-        <p className="nearby-hint">
-          {supported
-            ? 'Searches named passenger railway stations within 25 km and sorts them by distance. Location is requested only when you tap the button.'
-            : 'Location access requires HTTPS or the RailRelay mobile app. Tap the button to search for nearby passenger railway stations.'}
-        </p>
-      )}
 
       {expanded && (
         <div className="nearby-body">
@@ -181,7 +173,7 @@ export default function NearbyStations({
           )}
 
           {!loading && stations.length > 0 && (
-            <div className="nearby-list">
+            <div className="nearby-list" role="region" aria-label="Nearby station results" tabIndex={0}>
               {stations.map(station => {
                 const stationKey = getStationSelectionKey(station);
                 const isSelected = Boolean(selectedStationKey && selectedStationKey === stationKey);

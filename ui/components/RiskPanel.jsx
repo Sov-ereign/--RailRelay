@@ -1,6 +1,7 @@
 import React from 'react';
 import { Check, TrainFront, TriangleAlert } from 'lucide-react';
-import { levelClass } from '../domain/journey.js';
+import { levelClass, minutesOfDay, formatMinutes } from '../domain/journey.js';
+import ConnectionIllustration from './ConnectionIllustration.jsx';
 
 /**
  * Smart Connection Risk panel:
@@ -13,6 +14,9 @@ export default function RiskPanel({ risk, journey, onOpenLiveStatus }) {
   const next = legs[connIndex + 1] || legs[1] || null;
   const requiredBuffer = risk?.requiredBuffer ?? journey?.buffer ?? 8;
   const margin = risk?.margin !== undefined ? risk.margin : risk?.slack ?? null;
+  const visualTone = risk.level==='MISSED'?'missed':risk.level==='LOW'?'safe':'tight';
+  const incoming=legs[connIndex];
+  const arrival=minutesOfDay(incoming?.arrival,null);
   const transferWindow =
     risk?.transferWindow !== undefined
       ? risk.transferWindow
@@ -23,13 +27,6 @@ export default function RiskPanel({ risk, journey, onOpenLiveStatus }) {
     transferWindow === null
       ? 100
       : Math.min(100, Math.max(3, (Math.max(0, transferWindow) / (requiredBuffer + 12)) * 100));
-  const marginLabel =
-    margin === null
-      ? risk?.connectionCount > 0 || legs.length > 1
-        ? 'Timing unverified'
-        : 'Direct journey'
-      : `Buffer margin ${margin >= 0 ? `+${margin}` : margin} min`;
-
   // Slim banner for single-leg journeys
   if (legs.length <= 1) {
     const leg = legs[0];
@@ -52,65 +49,21 @@ export default function RiskPanel({ risk, journey, onOpenLiveStatus }) {
 
   return (
     <div className="risk-grid is-single">
-      <section className={`risk-card level-${levelClass(risk.level)}`}>
-        <div className="risk-top">
-          <span className="risk-symbol">
-            {risk.level === 'LOW' ? <Check size={15} /> : <TriangleAlert size={15} />}
-          </span>
-          <b>{risk.level}</b>
-          <span className="confidence">CONNECTION RISK · LIVE + BUFFER</span>
-        </div>
-        <h3>
-          {risk.level === 'LOW'
-            ? 'Your connection looks manageable.'
-            : risk.level === 'MISSED'
-              ? 'Your connection is likely missed.'
-              : 'Your connection needs attention.'}
-        </h3>
-        <p>{risk.text}</p>
-
-        {next && (
-          <div className="backup-service">
-            <div>
-              <b>{next.departure}</b>
-              <small>BOOKED{next.boardingDate && ` · ${next.boardingDate}`}</small>
-            </div>
-            <i />
-            <div>
-              <b>
-                {next.train ? `${next.train} · ` : ''}
-                {next.trainName || next.operator || 'Onward train'}
-              </b>
-              <small>
-                {next.from} → {next.to}
-                {next.platform ? ` · PF ${next.platform}` : ''}
-              </small>
-            </div>
-            {next.train && typeof onOpenLiveStatus === 'function' && (
-              <button
-                type="button"
-                className="secondary-button risk-live-btn"
-                onClick={() => onOpenLiveStatus(next.train)}
-              >
-                <TrainFront size={13} aria-hidden="true" /> Live status
-              </button>
-            )}
+      <section className={`risk-card level-${levelClass(risk.level)} connection-card`} data-connection-state={visualTone}>
+        <div className="connection-hero">
+          <ConnectionIllustration tone={visualTone} />
+          <div className="connection-message">
+           <span className="rr-pill">● {margin===null?'Timing unverified':visualTone==='safe'?'Safe connection':visualTone==='missed'?'Missed connection':risk.level==='HIGH RISK'?'High risk':'Tight connection'}</span>
+           <h3>{margin===null?'Check your train times':visualTone==='safe'?'You have time to transfer':visualTone==='missed'?'Connection likely missed':'Your transfer is tight'}</h3>
+           <p>{margin===null?risk.text:<><strong>{Math.abs(margin)} min</strong> {margin<0?'short of your buffer':'buffer remaining'} · {Math.max(0,transferWindow)} min between trains</>}</p>
           </div>
-        )}
-
-        <div className="meter">
-          <span>TRANSFER WINDOW</span>
-          <b>{transferWindow === null ? '—' : `${Math.max(0, transferWindow)} min`}</b>
         </div>
-        <div className="meter-line">
-          <i style={{ width: `${pct}%` }} />
-        </div>
-        <div className="risk-foot">
-          <span>
-            Required buffer <b>{requiredBuffer} min</b>
-          </span>
-          <span>{marginLabel}</span>
-        </div>
+        <div className="meter-line"><i style={{width:margin===null?'0%':pct+'%'}}/></div>
+        <dl>
+         <div><dt>Leg {connIndex+1} ETA</dt><dd>{arrival===null?'—':formatMinutes(arrival+Number(incoming.delay||0))}</dd><small>{incoming.train}</small></div>
+         <div><dt>Platform transfer</dt><dd>{risk.station||incoming.to}</dd><small>{requiredBuffer} min buffer</small></div>
+         <div><dt>Leg {connIndex+2} booked</dt><dd>{next.departure}</dd><small>{next.train}{next.platform&&' · PF '+next.platform}</small></div>
+        </dl>
       </section>
     </div>
   );

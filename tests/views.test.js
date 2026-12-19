@@ -28,8 +28,8 @@ describe('UI shell, HomeView, and HistoryView rendering', () => {
           onQuickTrack: () => {},
         })
       );
-      assert.match(homeHtml, /Live Monitoring/);
-      assert.match(homeHtml, /Barasat to Payradanga/);
+      assert.match(homeHtml, /Resume journey/);
+      assert.match(homeHtml, /Barasat → Payradanga/);
 
       const emptyHistoryHtml = renderToStaticMarkup(React.createElement(HistoryView, { journeys: [] }));
       assert.match(emptyHistoryHtml, /No saved journeys yet/);

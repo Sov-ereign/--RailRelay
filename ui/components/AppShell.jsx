@@ -1,24 +1,24 @@
 import React, { useEffect } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { Activity, ArrowLeft, Bell, ChevronRight, History, Home, LocateFixed, Menu, Search, Sparkles, TrainFront, X } from 'lucide-react';
+import { Activity, ArrowLeft, Bell, ChevronRight, History, Map, LocateFixed, Menu, Search, Sparkles, TrainFront, X } from 'lucide-react';
 
 const BASE_URL = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.BASE_URL) || '/';
 const BRAND_LOGO_URL = `${BASE_URL.endsWith('/') ? BASE_URL : `${BASE_URL}/`}images/railrelay-logo-192.png`;
 
-const navItems=[['home',Home,'Home'],['explore',Search,'Search'],['journey',TrainFront,'My Journey'],['history',History,'History']];
+const navItems=[['home',Map,'Journey Planner'],['explore',Search,'Search'],['journey',TrainFront,'My Journey'],['history',History,'History']];
 const menuItems=[
- ['home',Home,'Home','Overview & quick search'],
+ ['home',Map,'Journey Planner','Direct trains and connections'],
  ['spot',LocateFixed,'Spot Train','Live GPS & route view'],
- ['explore',Search,'Find & Track','Trains, planner & station boards'],
+ ['explore',Search,'Search','Spot a train or view a station board'],
  ['journey',TrainFront,'My Journey','Active route & risk alerts'],
  ['history',History,'Journey History','Saved trips & outcomes'],
 ];
-const titles={explore:'Find & Track',journey:'My Journey',history:'Journey History'};
+const titles={explore:'Search',journey:'My Journey',history:'Journey History'};
 
 export default function AppShell({activeTab,onNavigate,hasRisk,unreadCount=0,hasCriticalAlert=false,notificationsOpen=false,assistantOpen=false,profileOpen=false,setProfileOpen=()=>{},menuOpen=false,setMenuOpen=()=>{},monitoringEnabled=true,onToggleMonitoring,onNotifications,onHelp,children}){
  const nativeClass=Capacitor.isNativePlatform()?` native-shell native-${Capacitor.getPlatform()}`:'';
  const isSpot=activeTab==='spot';
- const modeClass=activeTab==='home'?' layout-home':isSpot?' layout-spot':'';
+ const modeClass=isSpot?' layout-spot':'';
  useEffect(()=>{
   if(!menuOpen)return undefined;
   const onKey=e=>{if(e.key==='Escape')setMenuOpen(false);};
@@ -28,8 +28,8 @@ export default function AppShell({activeTab,onNavigate,hasRisk,unreadCount=0,has
  const go=id=>{setMenuOpen(false);setProfileOpen(false);onNavigate(id);};
  return <div className={`layout${modeClass}${nativeClass}`}>
   <main className="main">
-   {!isSpot&&<header className={`topbar ${activeTab==='home'?'topbar-home':''}`}>
-    {activeTab==='home'?<a className="brand" href="#home" onClick={e=>{e.preventDefault();go('home')}}><span className="brand-mark brand-mark-logo"><img src={BRAND_LOGO_URL} alt="RailRelay logo"/></span><span>RailRelay</span></a>:<div className="screen-title"><button type="button" className="header-back" onClick={()=>go('home')} aria-label="Back to home"><ArrowLeft size={18}/></button><h1>{titles[activeTab]||'RailRelay'}</h1></div>}
+   {!isSpot&&<header className="topbar">
+    {activeTab==='home'?<a className="brand" href="#home" onClick={e=>{e.preventDefault();go('home')}}><span className="brand-mark brand-mark-logo"><img src={BRAND_LOGO_URL} alt="RailRelay logo"/></span><span>RailRelay</span></a>:<div className="screen-title"><button type="button" className="header-back" onClick={()=>go('home')} aria-label="Back to Journey Planner"><ArrowLeft size={18}/></button><h1>{titles[activeTab]||'RailRelay'}</h1></div>}
     <div className="top-actions">
      <button type="button" className={`icon-button monitor-toggle ${monitoringEnabled?'enabled':'paused'}`} onClick={onToggleMonitoring} aria-pressed={monitoringEnabled} title={monitoringEnabled?'Pause automatic journey monitoring':'Resume automatic journey monitoring'} aria-label={monitoringEnabled?'Pause live monitoring':'Resume live monitoring'}><Activity size={17}/></button>
      <button type="button" className={`icon-button notify-trigger ${notificationsOpen?'active':''}`} title="Smart notifications" aria-label="Smart notifications" onClick={onNotifications}><Bell size={17}/>{unreadCount>0&&<span className={`notify-count ${hasCriticalAlert?'critical':''}`}>{unreadCount>9?'9+':unreadCount}</span>}</button>
@@ -38,7 +38,7 @@ export default function AppShell({activeTab,onNavigate,hasRisk,unreadCount=0,has
      <button type="button" className={`icon-button menu-trigger ${menuOpen?'active':''}`} aria-label="Open menu" aria-expanded={menuOpen} onClick={()=>{setProfileOpen(false);setMenuOpen(v=>!v);}}><Menu size={18}/></button>
     </div>
    </header>}
-   <div className={`screen screen-${activeTab}`}>{children}</div>
+   <div className={`screen screen-${activeTab==='home'?'planner':activeTab}`}>{children}</div>
    {!isSpot&&<nav className="bottom-nav" aria-label="Main navigation">
     {navItems.map(([id,Icon,label])=><button type="button" key={id} className={`bottom-nav-item ${activeTab===id?'active':''}`} aria-current={activeTab===id?'page':undefined} onClick={()=>go(id)}><Icon size={19}/><span>{label}</span>{id==='journey'&&hasRisk&&<i className="nav-risk-dot"/>}</button>)}
    </nav>}

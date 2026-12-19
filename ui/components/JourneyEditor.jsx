@@ -35,7 +35,7 @@ function stationDisplay(name, code) {
   return cleanName || cleanCode;
 }
 
-export default function JourneyEditor({ journey, onSave, onClose }) {
+export default function JourneyEditor({ journey, onSave, onClose, inline = false, monitoringEnabled = true, onToggleMonitoring }) {
   const [draft, setDraft] = useState(() => {
     const base = journey ? structuredClone(journey) : createDraftJourney();
     base.date = toIsoDate(base.date);
@@ -240,18 +240,157 @@ export default function JourneyEditor({ journey, onSave, onClose }) {
     onClose?.();
   };
 
+  if (inline) {
+    const leg1 = draft.legs[0];
+    const leg2 = draft.legs[1] || null;
+    const isMulti = Boolean(leg2);
+    const l1FromCode = extractStationCode(leg1?.from) || '';
+    const l1ToCode = extractStationCode(leg1?.to) || '';
+    const l2ToCode = extractStationCode(leg2?.to) || '';
+    const isFillingAny = autofillingId !== null;
+    return (
+      <form className="rr-fg-form" onSubmit={submit}>
+        {error && (
+          <div className="mj-editor-error" role="alert">
+            <TriangleAlert size={14} aria-hidden="true" />
+            <span>{error}</span>
+          </div>
+        )}
+        <div className="rr-fg-grid">
+          <label className="rr-fg-label">
+            Leg 1 train
+            <TrainInput
+              placeholder="Train name or number"
+              value={leg1?.train || ''}
+              onValue={train => leg1 && updateLeg(leg1.id, { train })}
+              required
+            />
+          </label>
+          <label className="rr-fg-label">
+            Boarding station
+            <StationAutocomplete
+              value={leg1?.from || ''}
+              excludeCode={l1ToCode}
+              onChange={v => leg1 && updateLeg(leg1.id, { from: v, fromCode: extractStationCode(v) || '', stationFromCode: extractStationCode(v) || '' })}
+              placeholder="Station name or code"
+              required
+            />
+          </label>
+          <label className="rr-fg-label">
+            {isMulti ? 'Interchange station' : 'Destination'}
+            <StationAutocomplete
+              value={leg1?.to || ''}
+              excludeCode={l1FromCode}
+              onChange={v => {
+                if (!leg1) return;
+                const code = extractStationCode(v) || '';
+                updateLeg(leg1.id, { to: v, toCode: code, stationToCode: code });
+                if (leg2) updateLeg(leg2.id, { from: v, fromCode: code, stationFromCode: code });
+              }}
+              placeholder="Station name or code"
+              required
+            />
+          </label>
+          {isMulti ? (
+            <>
+              <label className="rr-fg-label">
+                Leg 2 train
+                <TrainInput
+                  placeholder="Train name or number"
+                  value={leg2.train || ''}
+                  onValue={train => updateLeg(leg2.id, { train })}
+                  required
+                />
+              </label>
+              <label className="rr-fg-label">
+                Destination
+                <StationAutocomplete
+                  value={leg2.to || ''}
+                  excludeCode={l1ToCode}
+                  onChange={v => updateLeg(leg2.id, { to: v, toCode: extractStationCode(v) || '', stationToCode: extractStationCode(v) || '' })}
+                  placeholder="Station name or code"
+                  required
+                />
+              </label>
+            </>
+          ) : (
+            <>
+              <label className="rr-fg-label">
+                Journey date
+                <input
+                  className="rr-fg-field"
+                  type="date"
+                  value={draft.date}
+                  onChange={e => setDraft(j => ({ ...j, date: e.target.value }))}
+                  required
+                />
+              </label>
+              <div className="rr-fg-label">
+                <span>Add leg</span>
+                <button type="button" className="secondary-button rr-fg-add-btn" onClick={addLeg}>
+                  <Plus size={14} /> Add connecting train
+                </button>
+              </div>
+            </>
+          )}
+          <label className="rr-fg-label rr-buffer-field">
+            <span>Transfer buffer <output className="rr-buffer-output">{draft.buffer} min</output></span>
+            <input
+              aria-label="Transfer buffer"
+              type="range"
+              min="5"
+              max="30"
+              value={Math.max(5, Math.min(30, draft.buffer))}
+              onChange={e => setDraft(j => ({ ...j, buffer: +e.target.value }))}
+              className="rr-buffer-range"
+            />
+          </label>
+          {typeof onToggleMonitoring === 'function' && (
+            <button type="button" role="switch" aria-checked={monitoringEnabled} className="rr-setup-switch rr-fg-span-all" onClick={onToggleMonitoring}>
+              <span className="rr-setup-switch-text"><strong>Proactive alerts</strong><span className="rr-setup-switch-meta">{monitoringEnabled ? 'Live monitoring · Auto-check every 5 min' : 'Live monitoring · Paused'}</span></span>
+              <span aria-hidden="true" className={'rr-switch-track' + (monitoringEnabled ? ' is-on' : '')}><span className="rr-switch-knob"/></span>
+            </button>
+          )}
+        </div>
+        <div className="rr-fg-footer">
+          <div className="rr-fg-footer-left">
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={isFillingAny}
+              onClick={() => leg1 && autoFillLeg(leg1)}
+            >
+              <RefreshCw size={13} className={isFillingAny ? 'spin' : ''} />
+              {isFillingAny ? 'Loading…' : 'Auto-fill'}
+            </button>
+            {isMulti && (
+              <button type="button" className="secondary-button" onClick={() => deleteLeg(leg2.id)}>
+                <Trash2 size={13} /> Remove leg 2
+              </button>
+            )}
+          </div>
+          <button className="primary-button" disabled={saving}>
+            {saving ? 'Verifying route…' : 'Save journey'} <ArrowRight size={14} />
+          </button>
+        </div>
+      </form>
+    );
+  }
+
   return (
     <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose?.()}>
       <form className="editor mj-editor" onSubmit={submit}>
-        <div className="editor-head">
-          <div>
-            <span className="label">TRIP DETAILS</span>
-            <h2>{journey ? 'Edit your journey' : 'Plan a journey'}</h2>
+        {!inline && (
+          <div className="editor-head">
+            <div>
+              <span className="label">TRIP DETAILS</span>
+              <h2>{journey ? 'Edit your journey' : 'Plan a journey'}</h2>
+            </div>
+            <button type="button" className="icon-button" onClick={onClose} aria-label="Close editor">
+              <X size={17} />
+            </button>
           </div>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="Close editor">
-            <X size={17} />
-          </button>
-        </div>
+        )}
 
         {error && (
           <div className="mj-editor-error" role="alert">
@@ -270,19 +409,37 @@ export default function JourneyEditor({ journey, onSave, onClose }) {
               required
             />
           </label>
-          <label>
-            TRANSFER BUFFER (MIN)
-            <div className="mj-editor-buffer">
+          <label className="rr-buffer-field">
+            <span>{inline ? 'Transfer buffer' : 'TRANSFER BUFFER (MIN)'} <output className="rr-buffer-output">{draft.buffer} min</output></span>
+            {inline ? (
               <input
+                aria-label="Transfer buffer"
                 type="range"
                 min="2"
                 max="30"
                 value={Math.min(30, draft.buffer)}
                 onChange={e => setDraft(j => ({ ...j, buffer: +e.target.value }))}
+                className="rr-buffer-range"
               />
-              <b>{draft.buffer} min</b>
-            </div>
+            ) : (
+              <div className="mj-editor-buffer">
+                <input
+                  type="range"
+                  min="2"
+                  max="30"
+                  value={Math.min(30, draft.buffer)}
+                  onChange={e => setDraft(j => ({ ...j, buffer: +e.target.value }))}
+                />
+                <b>{draft.buffer} min</b>
+              </div>
+            )}
           </label>
+          {inline && typeof onToggleMonitoring === 'function' && (
+            <button type="button" role="switch" aria-checked={monitoringEnabled} className="rr-setup-switch" onClick={onToggleMonitoring}>
+              <span className="rr-setup-switch-text"><strong>Proactive alerts</strong><span className="rr-setup-switch-meta">Live monitoring · Auto-check every 5 min</span></span>
+              <span aria-hidden="true" className={'rr-switch-track' + (monitoringEnabled ? ' is-on' : '')}><span className="rr-switch-knob"/></span>
+            </button>
+          )}
         </div>
 
         <div className="legs-head">
@@ -385,9 +542,11 @@ export default function JourneyEditor({ journey, onSave, onClose }) {
         </div>
 
         <div className="editor-actions">
-          <button type="button" className="secondary-button" onClick={onClose}>
-            Cancel
-          </button>
+          {!inline && (
+            <button type="button" className="secondary-button" onClick={onClose}>
+              Cancel
+            </button>
+          )}
           <button className="primary-button" disabled={saving}>
             {saving ? 'Verifying route…' : 'Save journey'} <ArrowRight size={14} />
           </button>

@@ -400,18 +400,34 @@ export default function LiveTrackView({
             </div>
           )}
 
+          <div className="wimt-header-layout">
           <div className="wimt-header-top">
             <div className="wimt-title-group">
               <span className="wimt-train-no">{selected}</span>
               <h2>{trainName}</h2>
               <p>
                 {originName && destName ? `${originName} → ${destName}` : detail?.train?.type || 'Indian Railways'}
-                {destEtaRaw && formatClock12(destEtaRaw) !== '---' ? ` · Arrive ${destName || 'destination'} ${formatClock12(destEtaRaw)}` : ''}
+                {destEtaRaw && formatClock12(destEtaRaw) !== '---' ? ` · Arrive ${destName || 'destination'} ${formatClock12(destEtaRaw).replace(' ', '\u00a0')}` : ''}
               </p>
             </div>
-            <span className={`wimt-status-pill ${chipTone}`}>{chipLabel}</span>
+            <div className="wimt-header-controls">
+              <span className={`wimt-status-pill ${chipTone}`}>{chipLabel}</span>
+              {onDateChange && <button type="button" className="wimt-pill" onClick={onRefresh}
+                disabled={refreshing} aria-label="Refresh live train status">
+                <RefreshCw size={16} className={refreshing ? 'spin' : ''} aria-hidden="true" />
+              </button>}
+            </div>
           </div>
 
+          {onDateChange && live?.isLive && !completed && (
+            <div className="wimt-position-summary">
+              <LocateFixed size={17} aria-hidden="true" />
+              <div><b>{statusHeadline}</b>
+              {(live.nextStoppage?.stationName || live.nextHalt?.stationName) &&
+                <small>Next stop · {live.nextStoppage?.stationName || live.nextHalt?.stationName}</small>}</div>
+            </div>
+          )}
+          <div className="wimt-header-actions">
           {onDateChange && <RunDatePicker date={date} onChange={onDateChange} busy={dateLoading} error={dateError}/>}
           <div className="wimt-actions" role="toolbar" aria-label="Train actions">
             <span className="wimt-pill is-date">
@@ -454,6 +470,9 @@ export default function LiveTrackView({
                 Coaches
               </button>
             )}
+          </div>
+
+          </div>
           </div>
 
           {alarmOpen && (() => {
@@ -621,6 +640,8 @@ export default function LiveTrackView({
 
             const passedByStatus = String(stop.status || '').toLowerCase() === 'departed' || String(stop.status || '').toLowerCase() === 'passed';
             const passedByPos = activePos.stopIndex >= 0 && idx < activePos.stopIndex;
+            const isUpcoming = !completed && !usingGps && Boolean(code) &&
+              code === (live?.nextStoppage?.stationCode || live?.nextHalt?.stationCode);
             const isPassed = passedByPos || (!usingGps && passedByStatus);
             const isCurrentDot = activePos.stopIndex === idx && !markerBetween;
             const hasMarkerHere = markerRowIndex === idx;
@@ -681,6 +702,7 @@ export default function LiveTrackView({
                   <div className="wimt-station-meta">
                     {distanceText && <span>{distanceText}</span>}
                     {stop.platform && <span className="wimt-platform">PF {stop.platform}</span>}
+                    {isUpcoming && !isCurrentDot && <span className="wimt-badge-api">NEXT STOP</span>}
                     {isCurrentDot && usingGps && <span className="wimt-badge-gps">YOU ARE HERE</span>}
                     {isCurrentDot && !usingGps && !completed && live?.isLive && <span className="wimt-badge-api">LIVE</span>}
                     {arrDelay > 0 && !isFirst && <span className="wimt-delay-tag">{arrDelay}m late</span>}
@@ -814,7 +836,7 @@ export default function LiveTrackView({
           </label>
         </div>
 
-        <div className="wimt-footer">
+        {!onDateChange && <div className="wimt-footer">
           <div className="wimt-footer-copy">
             <div className="wimt-footer-headline">
               <span className={`wimt-source-badge ${usingGps ? 'is-gps' : live ? 'is-api' : 'is-sched'}`}>
@@ -834,7 +856,7 @@ export default function LiveTrackView({
           >
             <RefreshCw size={18} className={refreshing ? 'spin' : ''} aria-hidden="true" />
           </button>
-        </div>
+        </div>}
       </div>
     </section>
   );

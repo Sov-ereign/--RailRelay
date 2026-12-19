@@ -3,14 +3,16 @@ import TrainInput from './TrainInput.jsx';
 import React, { useState } from 'react';
 import { ChevronRight, Search, SlidersHorizontal, TrainFront } from 'lucide-react';
 
-export default function HomeView({journey,statusData,monitoringEnabled,onOpenSearch,onOpenJourney,onSave,onNotify}){
+export default function HomeView({journey,statusData,monitoringEnabled,onOpenSearch,onOpenJourney,onOpenSpot,onSave,onNotify}){
  const [train,onQuickTrack]=useState('');
  const [query,setQuery]=useState('');
- const tracked=statusData?.available
-  ?`${statusData.trainNumber||journey?.legs?.[0]?.train||'Train'} \u00b7 ${statusData.status||'running'}`
-  :journey?.legs?.length
-   ?`${journey.source} to ${journey.destination}`
-   :'Track a train or plan your next journey';
+ const hasJourney=Boolean(journey?.legs?.length);
+ const live=statusData?.available&&String(statusData.trainNumber)===String(journey?.legs?.[0]?.train);
+ const next=live&&(statusData.nextStoppage?.stationName||statusData.nextHalt?.stationName);
+ const delay=live&&statusData.delayMinutes!=null
+  ? (statusData.delayMinutes>0?`${statusData.delayMinutes} min late`:'On time') : '';
+ const tracked=[journey?.source&&journey?.destination?`${journey.source} → ${journey.destination}`:'',
+  next?`Next: ${next}`:'',delay].filter(Boolean).join(' · ');
  const submit=e=>{
   e.preventDefault();
   const value=query.trim();
@@ -33,12 +35,12 @@ export default function HomeView({journey,statusData,monitoringEnabled,onOpenSea
     <SpotTrainView inline key={train} initialTrain={train} activeJourney={journey} onSave={onSave} onNotify={onNotify}/>
    </div>}
    <div className="hero-bottom">
-    <button type="button" className="monitor-card" onClick={onOpenJourney} aria-label={`${monitoringEnabled?'Live Monitoring':'Monitoring paused'}: ${tracked}`}>
+    {hasJourney&&<button type="button" className="monitor-card" onClick={onOpenJourney} aria-label={`Resume journey · ${tracked}`}>
      <span className={`monitor-dot ${monitoringEnabled?'is-on':'is-off'}`}/>
-     <span className="monitor-copy"><b>{monitoringEnabled?'Live Monitoring':'Monitoring paused'}</b><small>{tracked}</small></span>
+     <span className="monitor-copy"><b>Resume journey{!monitoringEnabled?' · Monitoring paused':''}</b><small>{tracked}</small></span>
      <ChevronRight size={21}/>
-    </button>
-    {!journey?.legs?.length&&<button type="button" className="home-plan-link" onClick={()=>onOpenSearch('')}><TrainFront size={16}/> Plan a multi-stop journey <ChevronRight size={16}/></button>}
+    </button>}
+    <div className="home-quick-actions"><button type="button" className="home-plan-link" onClick={()=>onOpenSearch('')}><TrainFront size={16}/> Plan a journey <ChevronRight size={16}/></button><button type="button" className="home-plan-link" onClick={onOpenSpot}><TrainFront size={16}/> Spot a train <ChevronRight size={16}/></button></div>
    </div>
   </section>
  </div>

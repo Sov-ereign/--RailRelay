@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import {
   createRateLimiter,
   generateDeviceId,
@@ -587,5 +588,221 @@ test('TRUST_PROXY_HOPS controls X-Forwarded-For trust and RL_* env vars configur
     else process.env.RL_ASSISTANT_DEVICE_MAX = prevEnv.RL_ASSISTANT_DEVICE_MAX;
     if (prevEnv.RL_ASSISTANT_IP_MAX === undefined) delete process.env.RL_ASSISTANT_IP_MAX;
     else process.env.RL_ASSISTANT_IP_MAX = prevEnv.RL_ASSISTANT_IP_MAX;
+  }
+});
+
+async function rawGetJson(baseUrl, path) {
+  const url = new URL(baseUrl);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: url.hostname, port: url.port, method: 'GET', path },
+      res => {
+        let data = '';
+        res.on('data', chunk => {
+          data += chunk;
+        });
+        res.on('end', () => {
+          try {
+            resolve({ status: res.statusCode, body: JSON.parse(data) });
+          } catch {
+            resolve({ status: res.statusCode, body: data });
+          }
+        });
+      }
+    );
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+test('all five station-code route groups reject traversal and malformed inputs with 400 and zero upstream calls', async () => {
+  const railClient = makeFakeRailClient();
+  const app = createApp({
+    store: createStore(),
+    fcm: createFcmClient({ credentials: null }),
+    railClient,
+    devicePepper: 'pepper-p03',
+    getMonitorSecret: () => 'monitor-secret-p03',
+    rateLimits: {
+      planIpMax: 50,
+      planDeviceMax: 50,
+    },
+  });
+  const srv = await startTestServer(app);
+
+  try {
+    const dev = await registerDevice(srv.baseUrl);
+    const badCodes = ['..', '.', '%2e%2e', '%252e%252e', 'a/b', 'a\\b', 'ND LS', 'ABCDEFGHIJK', '..%5c', '.%2e'];
+
+    for (const bad of badCodes) {
+      const pathVariants = [...new Set([
+        encodeURIComponent(bad),
+        ...(bad.includes('%') ? [bad] : []),
+      ])];
+
+      for (const enc of pathVariants) {
+        // 1. GET /api/stations/:code/live (use raw HTTP so dot-segments reach Express unnormalized)
+        const liveRes = await rawGetJson(srv.baseUrl, `/api/stations/${enc}/live`);
+        assert.equal(liveRes.status, 400, `/api/stations/${enc}/live should return 400`);
+        assert.equal(liveRes.body.code, 'VALIDATION_ERROR');
+
+        // 2. GET /api/stations/:code/trains
+        const trainsRes = await rawGetJson(srv.baseUrl, `/api/stations/${enc}/trains`);
+        assert.equal(trainsRes.status, 400, `/api/stations/${enc}/trains should return 400`);
+        assert.equal(trainsRes.body.code, 'VALIDATION_ERROR');
+
+        // 3. GET /api/trains/between/:from/:to (both positions)
+        const betweenFrom = await rawGetJson(srv.baseUrl, `/api/trains/between/${enc}/NDLS`);
+        assert.equal(betweenFrom.status, 400, `/api/trains/between/${enc}/NDLS should return 400`);
+        const betweenTo = await rawGetJson(srv.baseUrl, `/api/trains/between/NDLS/${enc}`);
+        assert.equal(betweenTo.status, 400, `/api/trains/between/NDLS/${enc} should return 400`);
+
+        // 4. GET /api/alternatives explicit query params
+        const altFrom = await rawGetJson(srv.baseUrl, `/api/alternatives?fromCode=${enc}&toCode=MMCT`);
+        assert.equal(altFrom.status, 400, `/api/alternatives fromCode=${enc} should return 400`);
+        const altTo = await rawGetJson(srv.baseUrl, `/api/alternatives?fromCode=NDLS&toCode=${enc}`);
+        assert.equal(altTo.status, 400, `/api/alternatives toCode=${enc} should return 400`);
+      }
+
+      // 5. POST /api/journeys/plan stops array
+      const planBad = await fetch(`${srv.baseUrl}/api/journeys/plan`, {
+        method: 'POST',
+        headers: dev.headers,
+        body: JSON.stringify({ stops: [bad, 'MMCT'], maxTransfers: 1 }),
+      });
+      assert.equal(planBad.status, 400, `/api/journeys/plan stops[0]=${bad} should return 400`);
+      const planBadDest = await fetch(`${srv.baseUrl}/api/journeys/plan`, {
+        method: 'POST',
+        headers: dev.headers,
+        body: JSON.stringify({ stops: ['NDLS', bad], maxTransfers: 1 }),
+      });
+      assert.equal(planBadDest.status, 400, `/api/journeys/plan stops[1]=${bad} should return 400`);
+    }
+
+    assert.equal(railClient.calls.length, 0, 'Malformed station codes must trigger zero upstream calls');
+
+    // Non-array stops on POST /api/journeys/plan must return 400 VALIDATION_ERROR
+    for (const badStops of ['../evil', null, 123, { 0: 'NDLS' }]) {
+      const res = await fetch(`${srv.baseUrl}/api/journeys/plan`, {
+        method: 'POST',
+        headers: dev.headers,
+        body: JSON.stringify({ stops: badStops, maxTransfers: 1 }),
+      });
+      assert.equal(res.status, 400, `/api/journeys/plan stops=${JSON.stringify(badStops)} should return 400`);
+      assert.equal((await res.json()).code, 'VALIDATION_ERROR');
+    }
+
+    // Train identifiers containing control whitespace (%0A, %0D, %09) must be rejected before rail()
+    for (const badTrainEnc of ['12%0A34', '12%0D34', '12%0934', '12919%0A']) {
+      const res = await rawGetJson(srv.baseUrl, `/api/trains/${badTrainEnc}/live`);
+      assert.equal(res.status, 400, `/api/trains/${badTrainEnc}/live should return 400`);
+      assert.equal(res.body.code, 'VALIDATION_ERROR');
+    }
+
+    // Overlong/invalid codes in POST /api/stations/coordinates must not truncate into valid codes
+    const coordsBadRes = await fetch(`${srv.baseUrl}/api/stations/coordinates`, {
+      method: 'POST',
+      headers: dev.headers,
+      body: JSON.stringify({
+        stations: [
+          { code: 'ABCDEFGHIJK' },
+          { code: '12345678901' },
+          { code: '..' },
+          { code: 'NDLS\n' },
+          { code: 12345, stationCode: 'MMCT' },
+        ],
+      }),
+    });
+    assert.equal(coordsBadRes.status, 200);
+    const coordsBadBody = await coordsBadRes.json();
+    assert.deepEqual(coordsBadBody.unresolved, []);
+    assert.equal(railClient.calls.length, 0, 'Rejected non-array stops, control train IDs, and invalid coords must trigger zero upstream calls');
+
+    // Upstream fallback returning a traversal or non-string station code in resolveStationCode must fail closed
+    const poisonRail = {
+      ...makeFakeRailClient(),
+      rail: async path => {
+        if (path.startsWith('/lookup/search/stations')) {
+          return { data: [{ code: '..', name: 'Poison Station' }] };
+        }
+        throw new Error(`Unsafe upstream path must not be called: ${path}`);
+      },
+    };
+    const nonStringRail = {
+      ...makeFakeRailClient(),
+      rail: async path => {
+        if (path.startsWith('/lookup/search/stations')) {
+          return { data: [null, { code: 12345, name: 67890 }] };
+        }
+        throw new Error(`Unsafe upstream path must not be called: ${path}`);
+      },
+    };
+    const poisonApp = createApp({
+      store: createStore(),
+      fcm: createFcmClient({ credentials: null }),
+      railClient: poisonRail,
+    });
+    const poisonSrv = await startTestServer(poisonApp);
+    const nonStringApp = createApp({
+      store: createStore(),
+      fcm: createFcmClient({ credentials: null }),
+      railClient: nonStringRail,
+    });
+    const nonStringSrv = await startTestServer(nonStringApp);
+    try {
+      const altPoison = await fetch(`${poisonSrv.baseUrl}/api/alternatives?from=Poison+Station&to=New+Delhi`);
+      assert.equal(altPoison.status, 200);
+      const altPoisonBody = await altPoison.json();
+      assert.equal(altPoisonBody.available, false);
+      assert.equal(altPoisonBody.source, 'unmatched');
+
+      const altNonString = await fetch(`${nonStringSrv.baseUrl}/api/alternatives?from=NumericCodeStation&to=New+Delhi`);
+      assert.equal(altNonString.status, 200);
+      const altNonStringBody = await altNonString.json();
+      assert.equal(altNonStringBody.available, false);
+      assert.equal(altNonStringBody.source, 'unmatched');
+    } finally {
+      await poisonSrv.close();
+      await nonStringSrv.close();
+    }
+
+    // Valid existing codes (including lowercase, stationCode fallback, and omitted stops) continue to work
+    assert.equal((await fetch(`${srv.baseUrl}/api/stations/ndls/live`)).status, 200);
+    assert.equal((await fetch(`${srv.baseUrl}/api/stations/DDJ/trains`)).status, 200);
+    assert.equal((await fetch(`${srv.baseUrl}/api/trains/between/PDX/BT`)).status, 200);
+    assert.equal((await fetch(`${srv.baseUrl}/api/alternatives?fromCode=sdah&toCode=mmct`)).status, 200);
+    const validPlan = await fetch(`${srv.baseUrl}/api/journeys/plan`, {
+      method: 'POST',
+      headers: dev.headers,
+      body: JSON.stringify({ stops: ['ndls', 'mmct'], maxTransfers: 1 }),
+    });
+    assert.equal(validPlan.status, 200);
+    const omittedStopsPlan = await fetch(`${srv.baseUrl}/api/journeys/plan`, {
+      method: 'POST',
+      headers: dev.headers,
+      body: JSON.stringify({ maxTransfers: 1 }),
+    });
+    assert.equal(omittedStopsPlan.status, 200);
+    const validCoords = await fetch(`${srv.baseUrl}/api/stations/coordinates`, {
+      method: 'POST',
+      headers: dev.headers,
+      body: JSON.stringify({ stations: [{ code: '', stationCode: 'ndls' }, { code: 'A1B2C3D4E5' }] }),
+    });
+    assert.equal(validCoords.status, 200);
+
+    // Assert normalized uppercase codes reached upstream
+    const calledPaths = railClient.calls.map(c => c.path);
+    assert.ok(calledPaths.includes('/stations/NDLS/live'));
+    assert.ok(calledPaths.includes('/stations/DDJ/trains'));
+    assert.ok(calledPaths.includes('/trains/between/PDX/BT'));
+    assert.ok(calledPaths.includes('/trains/between/SDAH/MMCT'));
+    const planCall = railClient.calls.find(c => c.path === '/journeys/plan' && Array.isArray(c.options?.body?.stops));
+    assert.deepEqual(planCall?.options?.body?.stops, ['NDLS', 'MMCT']);
+    const coordQueries = railClient.calls.filter(c => c.path === '/lookup/search/stations').map(c => c.options?.query?.q);
+    assert.ok(coordQueries.includes('NDLS'));
+    assert.ok(coordQueries.includes('A1B2C3D4E5'));
+    assert.ok(!coordQueries.includes('ABCDEFGHIJ'));
+  } finally {
+    await srv.close();
   }
 });

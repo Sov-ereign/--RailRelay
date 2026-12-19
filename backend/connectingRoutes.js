@@ -1,3 +1,5 @@
+import { isValidTrainIdentifier, normalizeStationCode } from './railradar.js';
+
 const STATION_TRAINS_CACHE_MS = 30 * 60 * 1000;
 const ROUTE_CACHE_MS = 24 * 60 * 60 * 1000;
 const BETWEEN_CACHE_MS = 10 * 60 * 1000;
@@ -86,7 +88,7 @@ function addMinutesToClock(clock, deltaMinutes) {
 }
 
 function normalizeCode(value) {
-  return String(value || '').trim().toUpperCase();
+  return normalizeStationCode(value);
 }
 
 function stopCode(stop) {
@@ -491,9 +493,15 @@ export async function findConnectingRoutes({
     || destTrains.find(t => t?.train?.number);
 
   if (sampleOrigin?.train?.number && sampleDest?.train?.number) {
+    const originNum = String(sampleOrigin.train.number).trim();
+    const destNum = String(sampleDest.train.number).trim();
     const [r1, r2] = await Promise.all([
-      rail(`/trains/${encodeURIComponent(sampleOrigin.train.number)}`, { cacheMsOverride: ROUTE_CACHE_MS }).catch(() => null),
-      rail(`/trains/${encodeURIComponent(sampleDest.train.number)}`, { cacheMsOverride: ROUTE_CACHE_MS }).catch(() => null),
+      isValidTrainIdentifier(originNum)
+        ? rail(`/trains/${encodeURIComponent(originNum)}`, { cacheMsOverride: ROUTE_CACHE_MS }).catch(() => null)
+        : Promise.resolve(null),
+      isValidTrainIdentifier(destNum)
+        ? rail(`/trains/${encodeURIComponent(destNum)}`, { cacheMsOverride: ROUTE_CACHE_MS }).catch(() => null)
+        : Promise.resolve(null),
     ]);
     const route1 = Array.isArray(r1?.data?.route) ? r1.data.route : [];
     const route2 = Array.isArray(r2?.data?.route) ? r2.data.route : [];
@@ -546,14 +554,16 @@ export async function findConnectingRoutes({
   const hubsChecked = [];
 
   for (const hub of candidates) {
-    hubsChecked.push({ code: hub.code, name: hub.name, estimatedDistanceKm: hub.estimatedDistanceKm ?? null });
+    const hubCode = normalizeCode(hub?.code);
+    if (!hubCode) continue;
+    hubsChecked.push({ code: hubCode, name: hub.name, estimatedDistanceKm: hub.estimatedDistanceKm ?? null });
     try {
       const [leg1Resp, leg2Resp] = await Promise.all([
-        rail(`/trains/between/${encodeURIComponent(from)}/${encodeURIComponent(hub.code)}`, {
+        rail(`/trains/between/${encodeURIComponent(from)}/${encodeURIComponent(hubCode)}`, {
           query: { date, live: 'true' },
           cacheMsOverride: BETWEEN_CACHE_MS,
         }),
-        rail(`/trains/between/${encodeURIComponent(hub.code)}/${encodeURIComponent(to)}`, {
+        rail(`/trains/between/${encodeURIComponent(hubCode)}/${encodeURIComponent(to)}`, {
           query: { date, live: 'true' },
           cacheMsOverride: BETWEEN_CACHE_MS,
         }),

@@ -42,6 +42,13 @@ Parameters:
     NoEcho: true
     Default: ''
     Description: Secret required to authorize HTTP POST /api/monitor/run requests.
+  SnsSmsEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues:
+      - 'true'
+      - 'false'
+    Description: Explicit opt-in for transactional SNS SMS delivery (defaults to false).
 
 Conditions:
   HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
@@ -55,7 +62,7 @@ Globals:
       Variables:
         DYNAMODB_TABLE: !Ref RailRelayTable
         SNS_TOPIC_ARN: !Ref RailRelayAlertsTopic
-        SNS_SMS_ENABLED: 'true'
+        SNS_SMS_ENABLED: !Ref SnsSmsEnabled
         RAILRADAR_API_KEY: !Ref RailRadarApiKey
         GEMINI_API_KEY: !Ref GeminiApiKey
         CORS_ORIGINS: !Ref CorsOrigins

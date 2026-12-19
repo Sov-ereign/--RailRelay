@@ -1,6 +1,6 @@
 import { Geolocation } from '@capacitor/geolocation';
 import { isNative } from '../platform/native.js';
-import { apiFetch } from './api.js';
+import { authenticatedApiFetch } from './api.js';
 
 const EARTH_RADIUS_KM = 6371;
 const DEFAULT_TIMEOUT_MS = 12000;
@@ -831,7 +831,7 @@ export async function findNearbyStations({
   longitude,
   radiusKm = DEFAULT_RADIUS_KM,
   limit = 8,
-  apiFetchImpl = apiFetch,
+  apiFetchImpl = authenticatedApiFetch,
 } = {}) {
   const validCoords = parseCoordinatePair(latitude, longitude);
   if (!validCoords) {

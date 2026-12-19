@@ -278,3 +278,325 @@ describe('LiveTrackView markup', () => {
     }
   });
 });
+
+describe('LiveTrackView station coordinate loader', () => {
+  it('retries after 401, 429, and network failures, caches successes, and prevents duplicate concurrent requests', async () => {
+    const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+    try {
+      const { createStationCoordsState, loadMissingStationCoords } = await server.ssrLoadModule('/ui/components/LiveTrackView.jsx');
+      const state = createStationCoordsState();
+      const stations = [{ code: 'NDLS', name: 'New Delhi' }];
+      const fetchedCoords = [];
+      let finishCount = 0;
+
+      // 1. 401 failure does not cache fetchedFor and allows retry
+      const r401 = await loadMissingStationCoords({
+        train: '12919',
+        stations,
+        state,
+        fetchImpl: async () => ({ ok: false, status: 401, json: async () => ({}) }),
+        onSuccess: c => fetchedCoords.push(c),
+        onFinish: () => { finishCount += 1; },
+      });
+      assert.equal(r401.status, 'error');
+      assert.equal(r401.httpStatus, 401);
+      assert.equal(state.fetchedFor, '');
+      assert.equal(state.inFlightFor, '');
+
+      // 2. 429 failure does not cache fetchedFor and allows retry
+      const r429 = await loadMissingStationCoords({
+        train: '12919',
+        stations,
+        state,
+        fetchImpl: async () => ({ ok: false, status: 429, json: async () => ({}) }),
+        onSuccess: c => fetchedCoords.push(c),
+        onFinish: () => { finishCount += 1; },
+      });
+      assert.equal(r429.status, 'error');
+      assert.equal(r429.httpStatus, 429);
+      assert.equal(state.fetchedFor, '');
+      assert.equal(state.inFlightFor, '');
+
+      // 3. Network error does not cache fetchedFor and allows retry
+      const rNet = await loadMissingStationCoords({
+        train: '12919',
+        stations,
+        state,
+        fetchImpl: async () => { throw new Error('Network down'); },
+        onSuccess: c => fetchedCoords.push(c),
+        onFinish: () => { finishCount += 1; },
+      });
+      assert.equal(rNet.status, 'error');
+      assert.equal(rNet.httpStatus, 0);
+      assert.equal(state.fetchedFor, '');
+      assert.equal(state.inFlightFor, '');
+
+      // 3.5. Invalid JSON payload does not cache fetchedFor, resets loading, and allows retry
+      const rBadJson = await loadMissingStationCoords({
+        train: '12919',
+        stations,
+        state,
+        fetchImpl: async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('Bad JSON'); } }),
+        onSuccess: c => fetchedCoords.push(c),
+        onFinish: () => { finishCount += 1; },
+      });
+      assert.equal(rBadJson.status, 'error');
+      assert.equal(state.fetchedFor, '');
+      assert.equal(state.inFlightFor, '');
+
+      // 4. Duplicate concurrent call is suppressed while first call is in flight
+      let resolveFetch;
+      let fetchCalls = 0;
+      const pendingFetch = () => new Promise(resolve => {
+        fetchCalls += 1;
+        resolveFetch = resolve;
+      });
+      const p1 = loadMissingStationCoords({
+        train: '12919',
+        stations,
+        state,
+        fetchImpl: pendingFetch,
+        onSuccess: c => fetchedCoords.push(c),
+        onFinish: () => { finishCount += 1; },
+      });
+      const p2 = await loadMissingStationCoords({
+        train: '12919',
+        stations,
+        state,
+        fetchImpl: pendingFetch,
+        onSuccess: c => fetchedCoords.push(c),
+        onFinish: () => { finishCount += 1; },
+      });
+      assert.equal(p2.status, 'in-flight');
+      assert.equal(fetchCalls, 1);
+
+      resolveFetch({
+        ok: true,
+        status: 200,
+        json: async () => ({ coords: { NDLS: { lat: 28.6417, lng: 77.2202 } } }),
+      });
+      const rOk = await p1;
+      assert.equal(rOk.status, 'success');
+      assert.equal(state.fetchedFor, '12919');
+      assert.equal(state.inFlightFor, '');
+      assert.equal(fetchedCoords.length, 1);
+      assert.deepEqual(fetchedCoords[0], { NDLS: { lat: 28.6417, lng: 77.2202 } });
+
+      // 5. Subsequent call for the same train hits cache without refetching
+      const rCached = await loadMissingStationCoords({
+        train: '12919',
+        stations,
+        state,
+        fetchImpl: async () => { throw new Error('Should not refetch cached train'); },
+        onSuccess: c => fetchedCoords.push(c),
+      });
+      assert.equal(rCached.status, 'cached');
+      assert.equal(finishCount, 5);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('completes cleanly across StrictMode re-invocation and route.length changes without dropping response or sticking loading', async () => {
+    const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+    try {
+      const { createStationCoordsState, loadMissingStationCoords } = await server.ssrLoadModule('/ui/components/LiveTrackView.jsx');
+
+      // Scenario A: React StrictMode mount -> cleanup -> remount while request is active
+      const strictState = createStationCoordsState('33812');
+      let strictLoading = false;
+      let strictFetchCalls = 0;
+      let resolveStrict;
+      const appliedStrict = [];
+
+      const firstRun = loadMissingStationCoords({
+        train: '33812',
+        stations: [{ code: 'BNJ', name: 'Bangaon' }],
+        state: strictState,
+        fetchImpl: () => new Promise(resolve => {
+          strictFetchCalls += 1;
+          resolveStrict = resolve;
+        }),
+        onStart: () => { strictLoading = true; },
+        onSuccess: c => appliedStrict.push(c),
+        onFinish: () => { strictLoading = false; },
+      });
+      assert.equal(strictLoading, true);
+      assert.equal(strictState.inFlightFor, '33812');
+
+      // Simulated StrictMode unmount then immediate remount
+      strictState.mounted = false;
+      strictState.mounted = true;
+
+      // Second effect run sees active in-flight request (no duplicate fetch)
+      const secondRun = await loadMissingStationCoords({
+        train: '33812',
+        stations: [{ code: 'BNJ', name: 'Bangaon' }, { code: 'SDAH', name: 'Sealdah' }],
+        state: strictState,
+        fetchImpl: async () => {
+          strictFetchCalls += 1;
+          throw new Error('Must not duplicate in-flight request');
+        },
+        onStart: () => { strictLoading = true; },
+        onSuccess: c => appliedStrict.push(c),
+        onFinish: () => { strictLoading = false; },
+      });
+      assert.equal(secondRun.status, 'in-flight');
+      assert.equal(strictFetchCalls, 1);
+
+      resolveStrict({
+        ok: true,
+        status: 200,
+        json: async () => ({ coords: { BNJ: { lat: 23.043, lng: 88.831 } } }),
+      });
+      const firstResult = await firstRun;
+      assert.equal(firstResult.status, 'success');
+      assert.equal(strictLoading, false);
+      assert.equal(strictState.inFlightFor, '');
+      assert.equal(strictState.fetchedFor, '33812');
+      assert.deepEqual(appliedStrict, [{ BNJ: { lat: 23.043, lng: 88.831 } }]);
+
+      // Scenario B: route.length changes while request is in flight (no unmount)
+      const routeState = createStationCoordsState('12952');
+      let routeLoading = false;
+      let routeFetchCalls = 0;
+      let resolveRoute;
+      const appliedRoute = [];
+
+      const routeRun1 = loadMissingStationCoords({
+        train: '12952',
+        stations: [{ code: 'MMCT', name: 'Mumbai Central' }],
+        state: routeState,
+        fetchImpl: () => new Promise(resolve => {
+          routeFetchCalls += 1;
+          resolveRoute = resolve;
+        }),
+        onStart: () => { routeLoading = true; },
+        onSuccess: c => appliedRoute.push(c),
+        onFinish: () => { routeLoading = false; },
+      });
+      const routeRun2 = await loadMissingStationCoords({
+        train: '12952',
+        stations: [{ code: 'MMCT', name: 'Mumbai Central' }, { code: 'NDLS', name: 'New Delhi' }],
+        state: routeState,
+        fetchImpl: async () => {
+          routeFetchCalls += 1;
+          throw new Error('Must not duplicate during route.length update');
+        },
+        onStart: () => { routeLoading = true; },
+        onSuccess: c => appliedRoute.push(c),
+        onFinish: () => { routeLoading = false; },
+      });
+      assert.equal(routeRun2.status, 'in-flight');
+      assert.equal(routeFetchCalls, 1);
+
+      resolveRoute({
+        ok: true,
+        status: 200,
+        json: async () => ({ coords: { MMCT: { lat: 18.969, lng: 72.819 } } }),
+      });
+      assert.equal((await routeRun1).status, 'success');
+      assert.equal(routeLoading, false);
+      assert.equal(routeState.inFlightFor, '');
+      assert.equal(routeState.fetchedFor, '12952');
+      assert.equal(appliedRoute.length, 1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('ignores stale responses after train switch or component unmount and resets inFlightFor cleanly', async () => {
+    const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+    try {
+      const { createStationCoordsState, loadMissingStationCoords } = await server.ssrLoadModule('/ui/components/LiveTrackView.jsx');
+
+      // Scenario A: selected train changes from A -> B while A is in flight
+      let stateA = createStationCoordsState('12919');
+      let resolveA;
+      let finishA = 0;
+      const appliedA = [];
+      let loading = false;
+
+      const reqA = loadMissingStationCoords({
+        train: '12919',
+        stations: [{ code: 'NDLS', name: 'New Delhi' }],
+        state: stateA,
+        fetchImpl: () => new Promise(resolve => { resolveA = resolve; }),
+        onStart: () => { loading = true; },
+        onSuccess: c => appliedA.push(c),
+        onFinish: () => { finishA += 1; loading = false; },
+      });
+
+      // Mirror LiveTrackView train-switch effect
+      stateA.mounted = false;
+      stateA.activeTrain = '';
+      const stateB = createStationCoordsState('12952');
+      loading = false;
+
+      let resolveB;
+      const appliedB = [];
+      const reqB = loadMissingStationCoords({
+        train: '12952',
+        stations: [{ code: 'MMCT', name: 'Mumbai Central' }],
+        state: stateB,
+        fetchImpl: () => new Promise(resolve => { resolveB = resolve; }),
+        onStart: () => { loading = true; },
+        onSuccess: c => appliedB.push(c),
+        onFinish: () => { loading = false; },
+      });
+
+      // Stale A resolves AFTER switch to B
+      resolveA({
+        ok: true,
+        status: 200,
+        json: async () => ({ coords: { NDLS: { lat: 28.6417, lng: 77.2202 } } }),
+      });
+      assert.equal((await reqA).status, 'cancelled');
+      assert.equal(stateA.inFlightFor, '');
+      assert.equal(stateA.fetchedFor, '');
+      assert.equal(appliedA.length, 0);
+      assert.equal(finishA, 0);
+      assert.equal(loading, true, 'Stale A response must not clear active B loading state');
+
+      resolveB({
+        ok: true,
+        status: 200,
+        json: async () => ({ coords: { MMCT: { lat: 18.969, lng: 72.819 } } }),
+      });
+      assert.equal((await reqB).status, 'success');
+      assert.equal(stateB.inFlightFor, '');
+      assert.equal(stateB.fetchedFor, '12952');
+      assert.equal(loading, false);
+      assert.deepEqual(appliedB, [{ MMCT: { lat: 18.969, lng: 72.819 } }]);
+
+      // Scenario B: actual component unmount while request is in flight
+      const unmountState = createStationCoordsState('33432');
+      let resolveUnmount;
+      let unmountSuccess = 0;
+      let unmountFinish = 0;
+
+      const reqUnmount = loadMissingStationCoords({
+        train: '33432',
+        stations: [{ code: 'BNJ', name: 'Bangaon' }],
+        state: unmountState,
+        fetchImpl: () => new Promise(resolve => { resolveUnmount = resolve; }),
+        onSuccess: () => { unmountSuccess += 1; },
+        onFinish: () => { unmountFinish += 1; },
+      });
+      unmountState.mounted = false;
+
+      resolveUnmount({
+        ok: true,
+        status: 200,
+        json: async () => ({ coords: { BNJ: { lat: 23.043, lng: 88.831 } } }),
+      });
+      assert.equal((await reqUnmount).status, 'cancelled');
+      assert.equal(unmountState.inFlightFor, '');
+      assert.equal(unmountState.fetchedFor, '');
+      assert.equal(unmountSuccess, 0);
+      assert.equal(unmountFinish, 0);
+    } finally {
+      await server.close();
+    }
+  });
+});

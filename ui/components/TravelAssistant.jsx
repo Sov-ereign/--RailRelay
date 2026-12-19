@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, Bell, RefreshCw, Send, Sparkles, X } from 'lucide-react';
-import { apiFetch } from '../services/api.js';
+import { authenticatedApiFetch } from '../services/api.js';
 import { summarizeAlerts } from '../domain/journey.js';
 
 const QUICK_PROMPTS = [
@@ -31,7 +31,7 @@ export default function TravelAssistant({
   setBusy(true);
   setError('');
   try {
-   const r = await apiFetch('/api/assistant', {
+   const r = await authenticatedApiFetch('/api/assistant', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

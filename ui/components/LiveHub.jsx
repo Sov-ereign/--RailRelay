@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, Clock3, TriangleAlert } from 'lucide-react';
 import JourneyPlanner from './JourneyPlanner.jsx';
 import NearbyStations from './NearbyStations.jsx';
 import LiveTrackView from './LiveTrackView.jsx';
-import { apiErrorMessage, apiFetch } from '../services/api.js';
+import { apiErrorMessage, apiFetch, authenticatedApiFetch } from '../services/api.js';
 import { extractStationCode, getStationSelectionKey } from '../services/location.js';
 import { shareContent } from '../platform/native.js';
 import {
@@ -129,7 +129,7 @@ export default function LiveHub({onSave,onOpenSpotTrain,initialSearch='',onIniti
     return;
    }
    setSearchNote(applyUpcoming?`Searching catchable connecting routes after ${istClock} IST…`:'No direct trains found — searching fastest connecting routes…');
-   const pr=await apiFetch('/api/journeys/plan',{
+   const pr=await authenticatedApiFetch('/api/journeys/plan',{
     method:'POST',
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify({stops:[a,b],date,maxTransfers:2,minTransfers:0,minTransferMinutes:15,maxItineraries:12,onlyUpcoming:applyUpcoming})

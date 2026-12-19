@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
 import { promisify } from 'node:util';
 
 const scryptAsync = promisify(scrypt);
@@ -209,54 +210,192 @@ export function createMonitorAuthMiddleware({ getSecret = () => process.env.MONI
 }
 
 /**
+ * Resolve the client IP without trusting spoofable forwarding headers by default.
+ * On AWS API Gateway (via serverless-http), `requestContext.http.sourceIp` comes
+ * from API Gateway's connection metadata rather than caller-supplied headers.
+ */
+export function resolveClientIp(req) {
+  const apiGwIp =
+    req?.apiGateway?.event?.requestContext?.http?.sourceIp ||
+    req?.apiGateway?.event?.requestContext?.identity?.sourceIp ||
+    req?.requestContext?.http?.sourceIp ||
+    '';
+  if (typeof apiGwIp === 'string' && apiGwIp.trim()) return apiGwIp.trim();
+  const ip = req?.ip || req?.socket?.remoteAddress || '';
+  return typeof ip === 'string' && ip.trim() ? ip.trim() : 'unknown';
+}
+
+export const DEFAULT_MAX_LOCAL_BUCKETS = 2000;
+const LOCAL_BUCKET_EXPIRY_SWEEP_LIMIT = 64;
+
+/**
+ * Expand a valid IPv6 address (including IPv4-embedded forms like `::ffff:192.0.2.1`)
+ * into 8 lowercase 4-hex-digit groups.
+ */
+function expandIpv6Groups(address) {
+  let addr = address.toLowerCase();
+  // Convert trailing dotted-quad IPv4 suffix into two 16-bit hex groups.
+  const lastColon = addr.lastIndexOf(':');
+  if (lastColon !== -1 && addr.includes('.')) {
+    const tail = addr.slice(lastColon + 1);
+    if (isIP(tail) !== 4) return null;
+    const octets = tail.split('.').map(Number);
+    const g6 = ((octets[0] << 8) | octets[1]).toString(16).padStart(4, '0');
+    const g7 = ((octets[2] << 8) | octets[3]).toString(16).padStart(4, '0');
+    addr = `${addr.slice(0, lastColon + 1)}${g6}:${g7}`;
+  }
+
+  const halves = addr.split('::');
+  if (halves.length > 2) return null;
+
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = halves.length === 2 ? 8 - left.length - right.length : 0;
+  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
+
+  const full = halves.length === 2
+    ? [...left, ...Array(missing).fill('0'), ...right]
+    : left;
+  if (full.length !== 8) return null;
+
+  const normalized = [];
+  for (const part of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    normalized.push(part.padStart(4, '0'));
+  }
+  return normalized;
+}
+
+/**
+ * Normalize an IP address strictly for rate-limit bucketing:
+ * - IPv4 addresses are preserved as-is.
+ * - IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d` or hex form) map to their IPv4 address.
+ * - Other IPv6 addresses are normalized to their `/64` network prefix.
+ * - Missing or malformed values map to `'unknown'`.
+ */
+export function normalizeIpForRateLimit(rawIp) {
+  if (typeof rawIp !== 'string') return 'unknown';
+  let cleaned = rawIp.trim();
+  if (!cleaned) return 'unknown';
+
+  // Unwrap bracketed IPv6 literals and strip optional interface zone IDs (e.g. %eth0).
+  if (cleaned.startsWith('[') && cleaned.endsWith(']')) {
+    cleaned = cleaned.slice(1, -1);
+  }
+  const zoneIdx = cleaned.indexOf('%');
+  if (zoneIdx !== -1) cleaned = cleaned.slice(0, zoneIdx);
+
+  const family = isIP(cleaned);
+  if (family === 4) return cleaned;
+  if (family !== 6) return 'unknown';
+
+  const groups = expandIpv6Groups(cleaned);
+  if (!groups) return 'unknown';
+
+  const isIpv4Mapped =
+    groups[0] === '0000' &&
+    groups[1] === '0000' &&
+    groups[2] === '0000' &&
+    groups[3] === '0000' &&
+    groups[4] === '0000' &&
+    groups[5] === 'ffff';
+  if (isIpv4Mapped) {
+    const hi = parseInt(groups[6], 16);
+    const lo = parseInt(groups[7], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+
+  return `${groups[0]}:${groups[1]}:${groups[2]}:${groups[3]}::/64`;
+}
+
+function consumeLocalBucket(localBuckets, bucketId, windowMs, maxRequests, maxBuckets = DEFAULT_MAX_LOCAL_BUCKETS) {
+  const now = Date.now();
+  const windowStart = Math.floor(now / windowMs) * windowMs;
+  const expiresAt = windowStart + windowMs;
+  const key = `${bucketId}|${windowStart}`;
+
+  const existing = localBuckets.get(key);
+  if (existing && existing.expiresAt > now) {
+    const count = existing.count + 1;
+    existing.count = count;
+    return {
+      allowed: count <= maxRequests,
+      remaining: Math.max(0, maxRequests - count),
+      retryAfterSeconds: Math.max(1, Math.ceil((existing.expiresAt - now) / 1000)),
+    };
+  }
+  if (existing) {
+    localBuckets.delete(key);
+  }
+
+  if (localBuckets.size >= maxBuckets) {
+    // Remove expired entries first using a bounded sweep (never an unbounded O(N) scan).
+    let checked = 0;
+    for (const [entryKey, entryVal] of localBuckets) {
+      if (entryVal.expiresAt <= now) {
+        localBuckets.delete(entryKey);
+      }
+      checked += 1;
+      if (checked >= LOCAL_BUCKET_EXPIRY_SWEEP_LIMIT) break;
+    }
+    // If still at capacity, evict the oldest insertion-ordered entries.
+    while (localBuckets.size >= maxBuckets) {
+      const oldestKey = localBuckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      localBuckets.delete(oldestKey);
+    }
+  }
+
+  localBuckets.set(key, { count: 1, expiresAt });
+  return {
+    allowed: 1 <= maxRequests,
+    remaining: Math.max(0, maxRequests - 1),
+    retryAfterSeconds: Math.max(1, Math.ceil((expiresAt - now) / 1000)),
+  };
+}
+
+/**
  * Rate-limiting middleware backed by store (DynamoDB or in-memory).
+ * Falls back to bounded local in-memory limiting instead of failing open if the store errors.
  */
 export function createRateLimiter({
   store = null,
   windowMs = 60000,
   maxRequests = 30,
+  maxBuckets = DEFAULT_MAX_LOCAL_BUCKETS,
   keyPrefix = 'rl',
-  keyFn = req => req.deviceAuth?.deviceId || req.ip || 'unknown',
+  keyFn = req => req.deviceAuth?.deviceId || normalizeIpForRateLimit(resolveClientIp(req)),
 } = {}) {
   const localBuckets = new Map();
+  const effectiveMaxBuckets = Number.isInteger(maxBuckets) && maxBuckets >= 1
+    ? maxBuckets
+    : DEFAULT_MAX_LOCAL_BUCKETS;
 
-  return async function rateLimit(req, res, next) {
-    try {
-      const subject = String(keyFn(req) || 'unknown').slice(0, 128);
-      const bucketId = `${keyPrefix}:${subject}`;
-      let result;
+  async function rateLimit(req, res, next) {
+    const subject = String(keyFn(req) || 'unknown').trim().slice(0, 128) || 'unknown';
+    const bucketId = `${keyPrefix}:${subject}`;
+    let result;
 
-      if (store?.consumeRateLimit) {
+    if (store?.consumeRateLimit) {
+      try {
         result = await store.consumeRateLimit(bucketId, { windowMs, maxRequests });
-      } else {
-        const now = Date.now();
-        const windowStart = Math.floor(now / windowMs) * windowMs;
-        const key = `${bucketId}:${windowStart}`;
-        const count = (localBuckets.get(key) || 0) + 1;
-        localBuckets.set(key, count);
-        if (localBuckets.size > 2000) {
-          for (const k of localBuckets.keys()) {
-            const ts = Number(k.split(':').at(-1));
-            if (Number.isFinite(ts) && now - ts > windowMs * 2) localBuckets.delete(k);
-          }
-        }
-        result = {
-          allowed: count <= maxRequests,
-          remaining: Math.max(0, maxRequests - count),
-          retryAfterSeconds: Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000)),
-        };
+      } catch {
+        result = consumeLocalBucket(localBuckets, bucketId, windowMs, maxRequests, effectiveMaxBuckets);
       }
-
-      res.setHeader('X-RateLimit-Limit', String(maxRequests));
-      res.setHeader('X-RateLimit-Remaining', String(result.remaining));
-
-      if (!result.allowed) {
-        res.setHeader('Retry-After', String(result.retryAfterSeconds));
-        return res.status(429).json({ error: 'Rate limit exceeded. Please try again later.' });
-      }
-      return next();
-    } catch {
-      return next();
+    } else {
+      result = consumeLocalBucket(localBuckets, bucketId, windowMs, maxRequests, effectiveMaxBuckets);
     }
-  };
+
+    res.setHeader('X-RateLimit-Limit', String(maxRequests));
+    res.setHeader('X-RateLimit-Remaining', String(result.remaining));
+
+    if (!result.allowed) {
+      res.setHeader('Retry-After', String(result.retryAfterSeconds));
+      return res.status(429).json({ error: 'Rate limit exceeded. Please try again later.' });
+    }
+    return next();
+  }
+
+  rateLimit._getLocalBucketCount = () => localBuckets.size;
+  return rateLimit;
 }

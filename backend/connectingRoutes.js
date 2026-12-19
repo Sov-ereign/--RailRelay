@@ -1,4 +1,4 @@
-import { isValidTrainIdentifier, normalizeStationCode } from './railradar.js';
+import { isValidTrainIdentifier, normalizeStationCode } from './ntes.js';
 
 const STATION_TRAINS_CACHE_MS = 30 * 60 * 1000;
 const ROUTE_CACHE_MS = 24 * 60 * 60 * 1000;

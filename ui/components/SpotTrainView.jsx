@@ -135,7 +135,7 @@ export default function SpotTrainView({
     const id = setInterval(async () => {
       if (document.visibilityState !== 'visible') return;
       try {
-        const r = await apiFetch(`/api/trains/${encodeURIComponent(selected)}/live?authoritative=true`);
+        const r = await apiFetch(`/api/trains/${encodeURIComponent(selected)}/live`);
         const j = await r.json().catch(() => ({}));
         if (r.ok) setLive(j.data ?? j);
       } catch {}

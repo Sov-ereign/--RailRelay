@@ -524,7 +524,7 @@ test('monitor cycle does not clear or unbind a refreshed token when FCM rejects 
   let delayVal = 0;
   const fetchStatus = async ({ train }) => ({
     available: true,
-    source: 'railradar',
+    source: 'ntes',
     isLive: true,
     delayMinutes: train === '12919' ? delayVal : 0,
     platform: '2',

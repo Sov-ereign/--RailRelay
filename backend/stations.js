@@ -1,9 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const STATIONS_FILE = join(__dirname, 'stations.json');
+import raw from './stations.json' with { type: 'json' };
 
 function toTitleCase(name) {
   const raw = String(name || '').trim();
@@ -22,27 +17,21 @@ function toTitleCase(name) {
 }
 
 function loadStations() {
-  try {
-    const raw = JSON.parse(readFileSync(STATIONS_FILE, 'utf8'));
-    if (!Array.isArray(raw)) return [];
-    return raw.map(s => {
-      const name = toTitleCase(s.name);
-      return {
-        code: String(s.code || '').trim().toUpperCase(),
-        name,
-        nameLower: name.toLowerCase(),
-        codeLower: String(s.code || '').trim().toLowerCase(),
-        state: s.state ? String(s.state).trim() : '',
-        stateLower: s.state ? String(s.state).trim().toLowerCase() : '',
-        zone: s.zone ? String(s.zone).trim().toUpperCase() : '',
-        lat: Number.isFinite(Number(s.lat)) ? Number(s.lat) : null,
-        lng: Number.isFinite(Number(s.lng)) ? Number(s.lng) : null,
-        isCabin: /\bcabin\b|\byard\b/i.test(name),
-      };
-    });
-  } catch {
-    return [];
-  }
+  return raw.map(s => {
+    const name = toTitleCase(s.name);
+    return {
+      code: String(s.code || '').trim().toUpperCase(),
+      name,
+      nameLower: name.toLowerCase(),
+      codeLower: String(s.code || '').trim().toLowerCase(),
+      state: s.state ? String(s.state).trim() : '',
+      stateLower: s.state ? String(s.state).trim().toLowerCase() : '',
+      zone: s.zone ? String(s.zone).trim().toUpperCase() : '',
+      lat: Number.isFinite(Number(s.lat)) ? Number(s.lat) : null,
+      lng: Number.isFinite(Number(s.lng)) ? Number(s.lng) : null,
+      isCabin: /\bcabin\b|\byard\b/i.test(name),
+    };
+  });
 }
 
 export const INDIAN_STATIONS = loadStations();

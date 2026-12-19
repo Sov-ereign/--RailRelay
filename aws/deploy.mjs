@@ -583,21 +583,37 @@ export async function upsertLambda({
    continue;
   }
 
-  try {
-   const configRes = await lambdaClient.send(new UpdateFunctionConfigurationCommand({
-    FunctionName: name,
-    Description: description,
-    Role: roleArn,
-    Handler: 'index.handler',
-    Runtime: 'nodejs22.x',
-    Timeout: 20,
-    MemorySize: 256,
-    Environment: { Variables: merged },
-    ...(configRevisionId ? { RevisionId: configRevisionId } : {})
-   }));
-   await updatedWait({ client: lambdaClient, maxWaitTime: 120 }, { FunctionName: name });
+  const envUnchanged =
+   updatedKeys.length === 0 &&
+   removedKeys.length === 0 &&
+   defaultedKeys.length === 0;
+  const needsConfigUpdate =
+   !envUnchanged ||
+   existing.Configuration.Description !== description ||
+   existing.Configuration.Role !== roleArn ||
+   existing.Configuration.Handler !== 'index.handler' ||
+   existing.Configuration.Runtime !== 'nodejs22.x' ||
+   existing.Configuration.Timeout !== 20 ||
+   existing.Configuration.MemorySize !== 256;
 
-   const codeRevisionId = configRes?.RevisionId ?? configRevisionId;
+  try {
+   let codeRevisionId = configRevisionId;
+   if (needsConfigUpdate) {
+    const configRes = await lambdaClient.send(new UpdateFunctionConfigurationCommand({
+     FunctionName: name,
+     Description: description,
+     Role: roleArn,
+     Handler: 'index.handler',
+     Runtime: 'nodejs22.x',
+     Timeout: 20,
+     MemorySize: 256,
+     Environment: { Variables: merged },
+     ...(configRevisionId ? { RevisionId: configRevisionId } : {})
+    }));
+    await updatedWait({ client: lambdaClient, maxWaitTime: 120 }, { FunctionName: name });
+    codeRevisionId = configRes?.RevisionId ?? configRevisionId;
+   }
+
    await lambdaClient.send(new UpdateFunctionCodeCommand({
     FunctionName: name,
     ZipFile: zipBuffer,

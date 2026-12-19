@@ -9,6 +9,12 @@ import {
   upsertLambda,
   validateLambdaEnv,
 } from '../aws/deploy.mjs';
+import {
+  isApiOnlyMode,
+  resolveUpdateTargets,
+  runPairedCodeUpdate,
+  updateLambdaCodeSafe,
+} from '../aws/update-api.mjs';
 import { createNotifier, getAwsStatus } from '../backend/aws.js';
 
 const BASE_EXISTING = {
@@ -607,6 +613,572 @@ test('maybeInvokeMonitor skips by default, invokes once on opt-in with warning, 
   );
 });
 
+test('update-api target selection defaults to both Lambdas and enables API-only only for exact --api-only with warning', () => {
+  assert.equal(isApiOnlyMode([]), false);
+  assert.equal(isApiOnlyMode(['--api-only=true']), false);
+  assert.equal(isApiOnlyMode(['--api']), false);
+  assert.equal(isApiOnlyMode(['--invoke-monitor']), false);
+  assert.equal(isApiOnlyMode(['--api-only']), true);
+
+  const warns = [];
+  const logger = { warn: (...args) => warns.push(args.join(' ')), log: () => {} };
+
+  const defaultTargets = resolveUpdateTargets({ argv: [], env: {}, logger });
+  assert.deepEqual(defaultTargets.map(t => t.name), ['RailRelayMonitor', 'RailRelayApi']);
+  assert.equal(warns.length, 0);
+
+  const customTargets = resolveUpdateTargets({
+    argv: ['--api-only=true', '--other'],
+    env: { MONITOR_LAMBDA_NAME: 'CustomMon', API_LAMBDA_NAME: 'CustomApi' },
+    logger,
+  });
+  assert.deepEqual(customTargets.map(t => t.name), ['CustomMon', 'CustomApi']);
+  assert.equal(warns.length, 0);
+
+  const apiOnlyTargets = resolveUpdateTargets({
+    argv: ['--api-only'],
+    env: { MONITOR_LAMBDA_NAME: 'CustomMon', API_LAMBDA_NAME: 'CustomApi' },
+    logger,
+  });
+  assert.deepEqual(apiOnlyTargets.map(t => t.name), ['CustomApi']);
+  assert.equal(warns.length, 1);
+  assert.match(warns[0], /--api-only/);
+  assert.match(warns[0], /incompatible code|shares/);
+});
+
+test('runPairedCodeUpdate validates all bundles before any upload and aborts all uploads on bundle failure', async () => {
+  const timeline = [];
+  const fakeLambda = {
+    async send(cmd) {
+      timeline.push(`aws:${cmd.constructor.name}:${cmd.input.FunctionName}`);
+      if (cmd.constructor.name === 'GetFunctionCommand') {
+        return {
+          Configuration: {
+            Handler: 'index.handler',
+            RevisionId: 'rev-1',
+            State: 'Active',
+            LastUpdateStatus: 'Successful',
+          },
+        };
+      }
+      return { Version: '5', RevisionId: 'rev-2' };
+    },
+  };
+
+  const results = await runPairedCodeUpdate({
+    argv: [],
+    env: {},
+    lambdaClient: fakeLambda,
+    commands: FAKE_COMMANDS,
+    waitActive: async () => {},
+    waitUpdated: async () => {},
+    logger: { log: () => {}, warn: () => {} },
+    buildBundle: ({ functionName }) => {
+      timeline.push(`bundle:${functionName}`);
+      return Buffer.from(`zip-${functionName}`);
+    },
+  });
+
+  assert.equal(results.length, 2);
+  // Both bundles must complete BEFORE the first AWS call
+  assert.deepEqual(timeline.slice(0, 2), ['bundle:RailRelayMonitor', 'bundle:RailRelayApi']);
+  assert.equal(timeline.slice(2).every(step => step.startsWith('aws:')), true);
+  assert.equal(timeline.some(step => step.includes('UpdateFunctionConfigurationCommand')), false);
+  assert.equal(timeline.some(step => step.includes('InvokeCommand')), false);
+
+  // If the second bundle fails validation, zero AWS calls occur
+  const failTimeline = [];
+  await assert.rejects(
+    () => runPairedCodeUpdate({
+      argv: [],
+      env: {},
+      lambdaClient: {
+        async send(cmd) {
+          failTimeline.push(`aws:${cmd.constructor.name}`);
+          return {};
+        },
+      },
+      commands: FAKE_COMMANDS,
+      waitActive: async () => {},
+      waitUpdated: async () => {},
+      logger: { log: () => {}, warn: () => {} },
+      buildBundle: ({ functionName }) => {
+        failTimeline.push(`bundle:${functionName}`);
+        if (functionName === 'RailRelayApi') throw new Error('RailRelayApi handler export is missing');
+        return Buffer.from('zip-mon');
+      },
+    }),
+    /handler export is missing/
+  );
+  assert.deepEqual(failTimeline, ['bundle:RailRelayMonitor', 'bundle:RailRelayApi']);
+});
+
+test('updateLambdaCodeSafe aborts on read failure, passes RevisionId, retries with fresh RevisionId, and never updates config or invokes monitor', async () => {
+  // 1. GetFunction failure aborts safely
+  const failCalls = [];
+  await assert.rejects(
+    () => updateLambdaCodeSafe({
+      name: 'RailRelayApi',
+      zipBuffer: Buffer.from('zip'),
+      lambdaClient: {
+        async send(cmd) {
+          failCalls.push(cmd.constructor.name);
+          throw Object.assign(new Error('Access denied'), { name: 'AccessDeniedException' });
+        },
+      },
+      commands: FAKE_COMMANDS,
+      waitActive: async () => {},
+      waitUpdated: async () => {},
+      logger: { log: () => {}, warn: () => {} },
+    }),
+    /Failed to retrieve Lambda configuration/
+  );
+  assert.deepEqual(failCalls, ['GetFunctionCommand']);
+
+  // 2. Conflict re-fetches fresh RevisionId and retries cleanly
+  let getCount = 0;
+  const calls = [];
+  const res = await updateLambdaCodeSafe({
+    name: 'RailRelayMonitor',
+    zipBuffer: Buffer.from('zip-mon'),
+    lambdaClient: {
+      async send(cmd) {
+        const name = cmd.constructor.name;
+        calls.push({ name, input: cmd.input });
+        if (name === 'GetFunctionCommand') {
+          getCount += 1;
+          return {
+            Configuration: {
+              Handler: 'index.handler',
+              RevisionId: `rev-${getCount}`,
+              State: 'Active',
+              LastUpdateStatus: 'Successful',
+            },
+          };
+        }
+        if (name === 'UpdateFunctionCodeCommand') {
+          if (cmd.input.RevisionId === 'rev-1') {
+            throw Object.assign(new Error('Revision mismatch'), { name: 'PreconditionFailedException' });
+          }
+          return { Version: '7', RevisionId: 'rev-3' };
+        }
+        return {};
+      },
+    },
+    commands: FAKE_COMMANDS,
+    waitActive: async () => {},
+    waitUpdated: async () => {},
+    logger: { log: () => {}, warn: () => {} },
+  });
+  assert.equal(getCount, 2);
+  assert.equal(res.version, '7');
+  const codeCalls = calls.filter(c => c.name === 'UpdateFunctionCodeCommand');
+  assert.equal(codeCalls.length, 2);
+  assert.equal(codeCalls[0].input.RevisionId, 'rev-1');
+  assert.equal(codeCalls[1].input.RevisionId, 'rev-2');
+  assert.equal(calls.some(c => c.name === 'UpdateFunctionConfigurationCommand'), false);
+  assert.equal(calls.some(c => c.name === 'InvokeCommand'), false);
+
+  // 3. Persistent conflict aborts cleanly after maxAttempts
+  let exhaustGets = 0;
+  let exhaustCodes = 0;
+  await assert.rejects(
+    () => updateLambdaCodeSafe({
+      name: 'RailRelayApi',
+      zipBuffer: Buffer.from('zip'),
+      maxAttempts: 2,
+      lambdaClient: {
+        async send(cmd) {
+          if (cmd.constructor.name === 'GetFunctionCommand') {
+            exhaustGets += 1;
+            return {
+              Configuration: {
+                Handler: 'index.handler',
+                RevisionId: `rev-${exhaustGets}`,
+                State: 'Active',
+                LastUpdateStatus: 'Successful',
+              },
+            };
+          }
+          if (cmd.constructor.name === 'UpdateFunctionCodeCommand') {
+            exhaustCodes += 1;
+            throw Object.assign(
+              new Error('An update is in progress for this resource.'),
+              { name: 'ResourceConflictException' }
+            );
+          }
+          return {};
+        },
+      },
+      commands: FAKE_COMMANDS,
+      waitActive: async () => {},
+      waitUpdated: async () => {},
+      logger: { log: () => {}, warn: () => {} },
+    }),
+    /Aborted code update after 2 attempt\(s\)/
+  );
+  assert.equal(exhaustGets, 2);
+  assert.equal(exhaustCodes, 2);
+});
+
+test('updateLambdaCodeSafe enforces maxWaitTime: 120 and handles Pending and InProgress with bounded waiting', async () => {
+  const activeWaits = [];
+  const updatedWaits = [];
+  let getCount = 0;
+
+  const res = await updateLambdaCodeSafe({
+    name: 'RailRelayApi',
+    zipBuffer: Buffer.from('zip-api'),
+    maxAttempts: 4,
+    lambdaClient: {
+      async send(cmd) {
+        if (cmd.constructor.name === 'GetFunctionCommand') {
+          getCount += 1;
+          if (getCount === 1) {
+            return { Configuration: { Handler: 'index.handler', RevisionId: 'rev-1', State: 'Pending', LastUpdateStatus: 'Successful' } };
+          }
+          if (getCount === 2) {
+            return { Configuration: { Handler: 'index.handler', RevisionId: 'rev-2', State: 'Active', LastUpdateStatus: 'InProgress' } };
+          }
+          return { Configuration: { Handler: 'index.handler', RevisionId: 'rev-3', State: 'Active', LastUpdateStatus: 'Successful' } };
+        }
+        if (cmd.constructor.name === 'UpdateFunctionCodeCommand') {
+          assert.equal(cmd.input.RevisionId, 'rev-3');
+          return { Version: '9', RevisionId: 'rev-4' };
+        }
+        return {};
+      },
+    },
+    commands: FAKE_COMMANDS,
+    waitActive: async (opts, input) => { activeWaits.push({ opts, input }); },
+    waitUpdated: async (opts, input) => { updatedWaits.push({ opts, input }); },
+    logger: { log: () => {}, warn: () => {} },
+  });
+
+  assert.equal(res.version, '9');
+  assert.equal(res.revisionId, 'rev-4');
+  assert.equal(activeWaits.length, 1);
+  assert.equal(activeWaits[0].opts.maxWaitTime, 120);
+  assert.deepEqual(activeWaits[0].input, { FunctionName: 'RailRelayApi' });
+  assert.equal(updatedWaits.length, 2); // 1 for InProgress, 1 after upload
+  for (const w of updatedWaits) {
+    assert.equal(w.opts.maxWaitTime, 120);
+    assert.deepEqual(w.input, { FunctionName: 'RailRelayApi' });
+  }
+
+  // Stuck Pending state aborts after bounded maxAttempts without uploading
+  let stuckGets = 0;
+  let stuckUploads = 0;
+  let stuckWaits = 0;
+  await assert.rejects(
+    () => updateLambdaCodeSafe({
+      name: 'RailRelayMonitor',
+      zipBuffer: Buffer.from('zip-mon'),
+      maxAttempts: 2,
+      lambdaClient: {
+        async send(cmd) {
+          if (cmd.constructor.name === 'GetFunctionCommand') {
+            stuckGets += 1;
+            return { Configuration: { Handler: 'index.handler', RevisionId: 'rev-1', State: 'Pending' } };
+          }
+          if (cmd.constructor.name === 'UpdateFunctionCodeCommand') stuckUploads += 1;
+          return {};
+        },
+      },
+      commands: FAKE_COMMANDS,
+      waitActive: async opts => {
+        assert.equal(opts.maxWaitTime, 120);
+        stuckWaits += 1;
+      },
+      waitUpdated: async () => {},
+      logger: { log: () => {}, warn: () => {} },
+    }),
+    /Aborted code update after 2 attempt\(s\)/
+  );
+  assert.equal(stuckGets, 2);
+  assert.equal(stuckWaits, 2);
+  assert.equal(stuckUploads, 0);
+});
+
+test('updateLambdaCodeSafe does not retry AccessDeniedException or non-matching ResourceConflictException', async () => {
+  for (const [label, error] of [
+    ['AccessDeniedException', Object.assign(new Error('Not authorized'), { name: 'AccessDeniedException' })],
+    ['non-matching ResourceConflictException', Object.assign(new Error('Statement already exists'), { name: 'ResourceConflictException' })],
+  ]) {
+    let getCount = 0;
+    let codeCount = 0;
+    let waitCount = 0;
+    await assert.rejects(
+      () => updateLambdaCodeSafe({
+        name: 'RailRelayApi',
+        zipBuffer: Buffer.from('zip'),
+        maxAttempts: 3,
+        lambdaClient: {
+          async send(cmd) {
+            if (cmd.constructor.name === 'GetFunctionCommand') {
+              getCount += 1;
+              return { Configuration: { Handler: 'index.handler', RevisionId: 'rev-1', State: 'Active', LastUpdateStatus: 'Successful' } };
+            }
+            if (cmd.constructor.name === 'UpdateFunctionCodeCommand') {
+              codeCount += 1;
+              throw error;
+            }
+            return {};
+          },
+        },
+        commands: FAKE_COMMANDS,
+        waitActive: async () => { waitCount += 1; },
+        waitUpdated: async () => { waitCount += 1; },
+        logger: { log: () => {}, warn: () => {} },
+      }),
+      err => err === error,
+      label
+    );
+    assert.equal(getCount, 1, `${label} should not re-fetch`);
+    assert.equal(codeCount, 1, `${label} should not retry upload`);
+    assert.equal(waitCount, 0, `${label} should not wait after non-retryable error`);
+  }
+});
+
+test('updateLambdaCodeSafe aborts before upload on missing/empty RevisionId or handler mismatch', async () => {
+  for (const badRevision of [undefined, '', '   ']) {
+    let uploads = 0;
+    await assert.rejects(
+      () => updateLambdaCodeSafe({
+        name: 'RailRelayApi',
+        zipBuffer: Buffer.from('zip'),
+        lambdaClient: {
+          async send(cmd) {
+            if (cmd.constructor.name === 'GetFunctionCommand') {
+              return { Configuration: { Handler: 'index.handler', RevisionId: badRevision, State: 'Active', LastUpdateStatus: 'Successful' } };
+            }
+            if (cmd.constructor.name === 'UpdateFunctionCodeCommand') uploads += 1;
+            return {};
+          },
+        },
+        commands: FAKE_COMMANDS,
+        waitActive: async () => {},
+        waitUpdated: async () => {},
+        logger: { log: () => {}, warn: () => {} },
+      }),
+      /Missing or empty Configuration\.RevisionId/
+    );
+    assert.equal(uploads, 0);
+  }
+
+  for (const badHandler of [undefined, 'monitor.handler', 'api.handler', 'index.other']) {
+    const calls = [];
+    await assert.rejects(
+      () => updateLambdaCodeSafe({
+        name: 'RailRelayMonitor',
+        zipBuffer: Buffer.from('zip'),
+        lambdaClient: {
+          async send(cmd) {
+            calls.push(cmd.constructor.name);
+            if (cmd.constructor.name === 'GetFunctionCommand') {
+              return { Configuration: { Handler: badHandler, RevisionId: 'rev-1', State: 'Active', LastUpdateStatus: 'Successful' } };
+            }
+            return {};
+          },
+        },
+        commands: FAKE_COMMANDS,
+        waitActive: async () => {},
+        waitUpdated: async () => {},
+        logger: { log: () => {}, warn: () => {} },
+      }),
+      /Handler mismatch/
+    );
+    assert.deepEqual(calls, ['GetFunctionCommand']);
+  }
+});
+
+test('updateLambdaCodeSafe reports submitted upload when post-upload updatedWait fails and preserves cause', async () => {
+  const timeoutErr = Object.assign(new Error('Waiter timed out after 120s'), { name: 'TimeoutError' });
+  let uploads = 0;
+
+  await assert.rejects(
+    () => updateLambdaCodeSafe({
+      name: 'RailRelayApi',
+      zipBuffer: Buffer.from('zip-api'),
+      maxAttempts: 3,
+      lambdaClient: {
+        async send(cmd) {
+          if (cmd.constructor.name === 'GetFunctionCommand') {
+            return { Configuration: { Handler: 'index.handler', RevisionId: 'rev-1', State: 'Active', LastUpdateStatus: 'Successful' } };
+          }
+          if (cmd.constructor.name === 'UpdateFunctionCodeCommand') {
+            uploads += 1;
+            return { Version: '12', RevisionId: 'rev-2' };
+          }
+          return {};
+        },
+      },
+      commands: FAKE_COMMANDS,
+      waitActive: async () => {},
+      waitUpdated: async opts => {
+        assert.equal(opts.maxWaitTime, 120);
+        throw timeoutErr;
+      },
+      logger: { log: () => {}, warn: () => {} },
+    }),
+    err => {
+      assert.match(err.message, /Code update was submitted/);
+      assert.match(err.message, /version: 12/);
+      assert.match(err.message, /revision: rev-2/);
+      assert.match(err.message, /final completion was not confirmed/);
+      assert.equal(err.cause, timeoutErr);
+      return true;
+    }
+  );
+  assert.equal(uploads, 1);
+});
+
+test('runPairedCodeUpdate reports partial failure with skew warning and rerun guidance, and preserves cause', async () => {
+  const apiErr = Object.assign(new Error('Access denied to API Lambda'), { name: 'AccessDeniedException' });
+
+  await assert.rejects(
+    () => runPairedCodeUpdate({
+      argv: [],
+      env: {},
+      lambdaClient: {
+        async send(cmd) {
+          const fn = cmd.input.FunctionName;
+          if (cmd.constructor.name === 'GetFunctionCommand') {
+            return { Configuration: { Handler: 'index.handler', RevisionId: `${fn}-rev-1`, State: 'Active', LastUpdateStatus: 'Successful' } };
+          }
+          if (cmd.constructor.name === 'UpdateFunctionCodeCommand') {
+            if (fn === 'RailRelayMonitor') return { Version: '4', RevisionId: 'mon-rev-2' };
+            throw apiErr;
+          }
+          return {};
+        },
+      },
+      commands: FAKE_COMMANDS,
+      waitActive: async () => {},
+      waitUpdated: async () => {},
+      buildBundle: ({ functionName }) => Buffer.from(`zip-${functionName}`),
+      logger: { log: () => {}, warn: () => {} },
+    }),
+    err => {
+      assert.match(err.message, /Partial paired Lambda code update failure/);
+      assert.match(err.message, /Succeeded: RailRelayMonitor \(version: 4, revision: mon-rev-2\)/);
+      assert.match(err.message, /Failed: RailRelayApi/);
+      assert.match(err.message, /different code versions/);
+      assert.match(err.message, /node aws\/update-api\.mjs/);
+      assert.equal(err.cause, apiErr);
+      return true;
+    }
+  );
+});
+
+test('runPairedCodeUpdate --api-only updates only API end-to-end and API-only failure omits skew warning', async () => {
+  const built = [];
+  const sent = [];
+  const warns = [];
+
+  const results = await runPairedCodeUpdate({
+    argv: ['--api-only'],
+    env: {},
+    lambdaClient: {
+      async send(cmd) {
+        sent.push(`${cmd.constructor.name}:${cmd.input.FunctionName}`);
+        if (cmd.constructor.name === 'GetFunctionCommand') {
+          return { Configuration: { Handler: 'index.handler', RevisionId: 'api-rev-1', State: 'Active', LastUpdateStatus: 'Successful' } };
+        }
+        return { Version: '8', RevisionId: 'api-rev-2' };
+      },
+    },
+    commands: FAKE_COMMANDS,
+    waitActive: async () => {},
+    waitUpdated: async () => {},
+    buildBundle: ({ functionName }) => {
+      built.push(functionName);
+      return Buffer.from(`zip-${functionName}`);
+    },
+    logger: { log: () => {}, warn: (...args) => warns.push(args.join(' ')) },
+  });
+
+  assert.deepEqual(built, ['RailRelayApi']);
+  assert.deepEqual(sent, ['GetFunctionCommand:RailRelayApi', 'UpdateFunctionCodeCommand:RailRelayApi']);
+  assert.equal(results.length, 1);
+  assert.equal(results[0].name, 'RailRelayApi');
+  assert.equal(warns.length, 1);
+
+  // API-only failure must NOT claim partial paired-update skew
+  const apiFail = Object.assign(new Error('API upload failed'), { name: 'AccessDeniedException' });
+  await assert.rejects(
+    () => runPairedCodeUpdate({
+      argv: ['--api-only'],
+      env: {},
+      lambdaClient: {
+        async send(cmd) {
+          if (cmd.constructor.name === 'GetFunctionCommand') {
+            return { Configuration: { Handler: 'index.handler', RevisionId: 'api-rev-1', State: 'Active', LastUpdateStatus: 'Successful' } };
+          }
+          throw apiFail;
+        },
+      },
+      commands: FAKE_COMMANDS,
+      waitActive: async () => {},
+      waitUpdated: async () => {},
+      buildBundle: ({ functionName }) => Buffer.from(`zip-${functionName}`),
+      logger: { log: () => {}, warn: () => {} },
+    }),
+    err => {
+      assert.equal(err, apiFail);
+      assert.doesNotMatch(err.message, /Partial paired|different code versions/);
+      return true;
+    }
+  );
+});
+
+test('update-api rejects invalid maxAttempts and identical API/Monitor names in paired mode', async () => {
+  for (const badMax of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '3']) {
+    await assert.rejects(
+      () => updateLambdaCodeSafe({
+        name: 'RailRelayApi',
+        zipBuffer: Buffer.from('zip'),
+        maxAttempts: badMax,
+        lambdaClient: { async send() { return {}; } },
+        commands: FAKE_COMMANDS,
+        logger: { log: () => {}, warn: () => {} },
+      }),
+      /maxAttempts must be a positive finite integer/
+    );
+    await assert.rejects(
+      () => runPairedCodeUpdate({
+        argv: [],
+        env: {},
+        maxAttempts: badMax,
+        lambdaClient: { async send() { return {}; } },
+        commands: FAKE_COMMANDS,
+        buildBundle: () => { throw new Error('Should not build with invalid maxAttempts'); },
+        logger: { log: () => {}, warn: () => {} },
+      }),
+      /maxAttempts must be a positive finite integer/
+    );
+  }
+
+  assert.throws(
+    () => resolveUpdateTargets({
+      argv: [],
+      env: { MONITOR_LAMBDA_NAME: 'SameLambda', API_LAMBDA_NAME: 'SameLambda' },
+      logger: { log: () => {}, warn: () => {} },
+    }),
+    /must be distinct in paired update mode/
+  );
+
+  // --api-only is unaffected since only one Lambda is targeted
+  const warns = [];
+  const apiOnlySame = resolveUpdateTargets({
+    argv: ['--api-only'],
+    env: { MONITOR_LAMBDA_NAME: 'SameLambda', API_LAMBDA_NAME: 'SameLambda' },
+    logger: { log: () => {}, warn: (...args) => warns.push(args.join(' ')) },
+  });
+  assert.deepEqual(apiOnlySame.map(t => t.name), ['SameLambda']);
+  assert.equal(warns.length, 1);
+});
+
 test('SNS_SMS_ENABLED=false with valid topic sends topic only and reports smsEnabled=false', async () => {
   const prevTopic = process.env.SNS_TOPIC_ARN;
   const prevSms = process.env.SNS_SMS_ENABLED;
@@ -772,6 +1344,31 @@ test('missing SNS_TOPIC_ARN separates SMS status and respects SNS_SMS_ENABLED', 
   } finally {
     if (prevTopic === undefined) delete process.env.SNS_TOPIC_ARN; else process.env.SNS_TOPIC_ARN = prevTopic;
     if (prevSms === undefined) delete process.env.SNS_SMS_ENABLED; else process.env.SNS_SMS_ENABLED = prevSms;
+  }
+});
+
+test('SAM template and deploy.mjs default SNS_SMS_ENABLED to false with explicit opt-in', () => {
+  const template = readFileSync(new URL('../aws/template.yaml', import.meta.url), 'utf8');
+  assert.match(template, /SnsSmsEnabled:\s*\n\s*Type:\s*String\s*\n\s*Default:\s*'false'/);
+  assert.match(template, /AllowedValues:\s*\n\s*-\s*'true'\s*\n\s*-\s*'false'/);
+  assert.match(template, /SNS_SMS_ENABLED:\s*!Ref\s+SnsSmsEnabled/);
+  assert.doesNotMatch(template, /SNS_SMS_ENABLED:\s*'true'/);
+
+  const deployScript = readFileSync(new URL('../aws/deploy.mjs', import.meta.url), 'utf8');
+  assert.match(deployScript, /const commonDefaults = \{\s*\n\s*SNS_SMS_ENABLED:\s*'false'\s*\n\s*\};/);
+  assert.doesNotMatch(deployScript, /const commonDefaults = \{\s*\n\s*SNS_SMS_ENABLED:\s*'true'/);
+
+  const prevSms = process.env.SNS_SMS_ENABLED;
+  try {
+    for (const val of [undefined, '', 'false', '1', 'yes', 'TRUE']) {
+      if (val === undefined) delete process.env.SNS_SMS_ENABLED;
+      else process.env.SNS_SMS_ENABLED = val;
+      assert.equal(getAwsStatus().smsEnabled, false, `getAwsStatus should disable SMS for ${String(val)}`);
+      assert.equal(createNotifier({ snsClient: { async send() { return {}; } } }).smsEnabled, false, `createNotifier should disable SMS for ${String(val)}`);
+    }
+  } finally {
+    if (prevSms === undefined) delete process.env.SNS_SMS_ENABLED;
+    else process.env.SNS_SMS_ENABLED = prevSms;
   }
 });
 

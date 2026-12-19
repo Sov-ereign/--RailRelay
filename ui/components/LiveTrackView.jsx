@@ -27,7 +27,7 @@ import {
   matchGpsToRoute,
   resolveApiPosition,
 } from '../domain/liveTrack.js';
-import { apiFetch } from '../services/api.js';
+import { authenticatedApiFetch } from '../services/api.js';
 import { formatDistance, watchCoordinates } from '../services/location.js';
 import {
   ALARM_LEADS,
@@ -36,6 +36,77 @@ import {
   playAlarmSound,
   stopAlarmSound,
 } from '../services/trainAlarm.js';
+
+export function createStationCoordsState(activeTrain = '') {
+  return {
+    fetchedFor: '',
+    inFlightFor: '',
+    activeTrain,
+    mounted: true,
+  };
+}
+
+/**
+ * Fetch missing station coordinates once per train while preventing duplicate
+ * concurrent requests, preserving in-flight results across effect re-invocations
+ * for the same train (e.g. StrictMode or route.length updates), ignoring stale
+ * responses after unmount or train changes, and allowing retries after failures.
+ */
+export async function loadMissingStationCoords({
+  train,
+  stations,
+  state,
+  fetchImpl = authenticatedApiFetch,
+  onStart,
+  onSuccess,
+  onFinish,
+  isCancelled = () => false,
+}) {
+  if (!train || !Array.isArray(stations) || !stations.length) return { status: 'skipped' };
+  if (!state?.mounted || isCancelled()) return { status: 'cancelled' };
+  if (state.activeTrain && state.activeTrain !== train) return { status: 'stale' };
+  if (state.fetchedFor === train) return { status: 'cached' };
+  if (state.inFlightFor === train) return { status: 'in-flight' };
+
+  state.activeTrain = train;
+  state.inFlightFor = train;
+
+  const isStillOwner = () =>
+    Boolean(state.mounted) &&
+    state.activeTrain === train &&
+    !isCancelled();
+
+  onStart?.();
+  try {
+    const response = await fetchImpl('/api/stations/coordinates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trainNumber: train, stations }),
+    });
+    if (!response || !response.ok) {
+      if (state.inFlightFor === train) state.inFlightFor = '';
+      return { status: 'error', httpStatus: response?.status ?? 0 };
+    }
+    const body = await response.json().catch(() => null);
+    if (!body || typeof body.coords !== 'object' || body.coords === null) {
+      if (state.inFlightFor === train) state.inFlightFor = '';
+      return { status: 'error', httpStatus: response.status };
+    }
+    const apply = isStillOwner() && state.inFlightFor === train;
+    if (state.inFlightFor === train) state.inFlightFor = '';
+    if (apply) {
+      state.fetchedFor = train;
+      onSuccess?.(body.coords);
+      return { status: 'success', coords: body.coords };
+    }
+    return { status: 'cancelled' };
+  } catch {
+    if (state.inFlightFor === train) state.inFlightFor = '';
+    return { status: 'error', httpStatus: 0 };
+  } finally {
+    if (isStillOwner()) onFinish?.();
+  }
+}
 
 export default function LiveTrackView({
   selected,
@@ -76,7 +147,7 @@ export default function LiveTrackView({
   const stopWatchRef = useRef(null);
   const markerRef = useRef(null);
   const autoScrolledKeyRef = useRef('');
-  const fetchedTrainCoordsRef = useRef('');
+  const coordsLoadStateRef = useRef(createStationCoordsState());
 
   const detail = live || schedule;
   const route = live?.route || schedule?.route || [];
@@ -91,6 +162,15 @@ export default function LiveTrackView({
     return () => clearInterval(id);
   }, []);
 
+  // Track actual mount/unmount lifecycle separately from effect re-invocations
+  // (e.g. StrictMode double-effect or route.length changes for the same train).
+  useEffect(() => {
+    coordsLoadStateRef.current.mounted = true;
+    return () => {
+      coordsLoadStateRef.current.mounted = false;
+    };
+  }, []);
+
   // Reset per-train transient state when switching trains.
   useEffect(() => {
     setGpsPosition(null);
@@ -99,9 +179,15 @@ export default function LiveTrackView({
     setAlarmOpen(false);
     setCoachesOpen(false);
     autoScrolledKeyRef.current = '';
-    if (fetchedTrainCoordsRef.current !== selected) {
+    const prev = coordsLoadStateRef.current;
+    if (prev.fetchedFor !== selected && prev.inFlightFor !== selected) {
+      prev.mounted = false;
+      prev.activeTrain = '';
+      coordsLoadStateRef.current = createStationCoordsState(selected);
       setCoordsByCode({});
-      fetchedTrainCoordsRef.current = '';
+      setCoordsLoading(false);
+    } else {
+      prev.activeTrain = selected;
     }
   }, [selected]);
 
@@ -116,29 +202,19 @@ export default function LiveTrackView({
         missing.push({ code, name: getStopName(stop) });
       }
     }
-    if (!missing.length || fetchedTrainCoordsRef.current === selected) return undefined;
+    if (!missing.length) return undefined;
 
-    let cancelled = false;
-    fetchedTrainCoordsRef.current = selected;
-    setCoordsLoading(true);
-    apiFetch('/api/stations/coordinates', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ trainNumber: selected, stations: missing }),
-    })
-      .then(async r => (r.ok ? r.json() : null))
-      .then(body => {
-        if (cancelled || !body?.coords) return;
-        setCoordsByCode(prev => ({ ...prev, ...body.coords }));
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setCoordsLoading(false);
-      });
+    loadMissingStationCoords({
+      train: selected,
+      stations: missing,
+      state: coordsLoadStateRef.current,
+      fetchImpl: authenticatedApiFetch,
+      onStart: () => setCoordsLoading(true),
+      onSuccess: coords => setCoordsByCode(prev => ({ ...prev, ...coords })),
+      onFinish: () => setCoordsLoading(false),
+    });
 
-    return () => {
-      cancelled = true;
-    };
+    return undefined;
   }, [gpsEnabled, route.length, selected]);
 
   // Manage live GPS watching lifecycle cleanly.

@@ -33,8 +33,8 @@ export default function App(){
  const [tab,setTab]=useState('home'),[previousTab,setPreviousTab]=useState('explore'),[spotTrain,setSpotTrain]=useState(''),[menuOpen,setMenuOpen]=useState(false),[editing,setEditing]=useState(false),[alert,setAlert]=useState(''),[weather,setWeather]=useState(null),[statusData,setStatusData]=useState(null),[alternatives,setAlternatives]=useState(null),[quota,setQuota]=useState(null),[awsInfo,setAwsInfo]=useState(null),[refreshing,setRefreshing]=useState(false),[quickTracking,setQuickTracking]=useState(false),[lastUpdate,setLastUpdate]=useState(new Date()),[assistant,setAssistant]=useState(false),[assistantMode,setAssistantMode]=useState('briefing'),[notificationsOpen,setNotificationsOpen]=useState(false),[profileOpen,setProfileOpen]=useState(false),[searchSeed,setSearchSeed]=useState(''),[trackSeed,setTrackSeed]=useState(''),[permission,setPermission]=useState('default'),[pushStatus,setPushStatus]=useState({supported:isNative(),registered:false,error:''}),[alarmState,setAlarmState]=useState(()=>getTrainAlarmSnapshot());
  useEffect(()=>{const cleanupAlarms=initializeTrainAlarms();const unsub=subscribeTrainAlarms(setAlarmState);return()=>{unsub();cleanupAlarms();};},[]);
  const activeJourney=useMemo(()=>journey?.id==='demo'?null:repairItinerary(journey),[journey]);
- const risk=useMemo(()=>getHighestRiskConnection(activeJourney),[activeJourney]);
- const riskSummary=useMemo(()=>getJourneyRiskSummary(activeJourney),[activeJourney]);
+ const risk=useMemo(()=>getHighestRiskConnection(activeJourney),[activeJourney,lastUpdate]);
+ const riskSummary=useMemo(()=>getJourneyRiskSummary(activeJourney),[activeJourney,lastUpdate]);
  const legsRef=useRef(activeJourney?.legs||[]);
  legsRef.current=activeJourney?.legs||[];
  const baselineRef=useRef(baseline);
@@ -88,7 +88,7 @@ export default function App(){
    const updates=new Map();
    for(const res of statusResults){
     if(res.body?.quota)setQuota(res.body.quota);
-    if(res.ok&&res.body?.available&&res.body?.source==='ntes')updates.set(res.legId,res.body);
+    if(res.ok&&res.body?.available&&res.body?.source==='ntes'&&!res.body?.stale)updates.set(res.legId,res.body);
    }
    if(updates.size>0){
     const parseNtesStopDate=(raw,startDate)=>{
@@ -111,11 +111,14 @@ export default function App(){
       const liveDelay=u.overallDelayMinutes!=null&&Number.isFinite(Number(u.overallDelayMinutes))?Number(u.overallDelayMinutes):Number(u.delayMinutes||0);
       const nextDelay=(u.isLive||u.toStop?.delayArrival!=null)?Math.max(0,liveDelay):l.delay;
       const nextPlatform=u.platform||l.platform;
+      const liveStatusAt=Number.isFinite(Date.parse(u.lastUpdatedAt||''))?u.lastUpdatedAt:new Date().toISOString();
+      const liveExpectedArrival=u.toStop?.expectedArrival||null;
+      const liveExpectedDeparture=u.fromStop?.expectedDeparture||null;
       const nextArrDate=l.boardingDate?l.arrivalDate:parseNtesStopDate(u.toStop?.scheduledArrival||u.toStop?.arrival,u.startDate)||l.arrivalDate||'';
       const nextDepDate=l.boardingDate||parseNtesStopDate(u.fromStop?.scheduledDeparture||u.fromStop?.departure,u.startDate)||l.departureDate||'';
-      if(nextDelay===l.delay&&nextPlatform===l.platform&&nextArrDate===(l.arrivalDate||'')&&nextDepDate===(l.departureDate||''))return l;
+      if(nextDelay===l.delay&&nextPlatform===l.platform&&nextArrDate===(l.arrivalDate||'')&&nextDepDate===(l.departureDate||'')&&liveExpectedArrival===(l.liveExpectedArrival||null)&&liveExpectedDeparture===(l.liveExpectedDeparture||null)&&liveStatusAt===l.liveStatusAt)return l;
       changed=true;
-      return {...l,delay:nextDelay,platform:nextPlatform,...(nextArrDate?{arrivalDate:nextArrDate}:{}),...(nextDepDate?{departureDate:nextDepDate}:{})};
+      return {...l,scheduledDelay:l.scheduledDelay??Number(l.delay||0),delay:nextDelay,liveDelay:nextDelay,liveStatusAt,liveExpectedArrival,liveExpectedDeparture,platform:nextPlatform,...(nextArrDate?{arrivalDate:nextArrDate}:{}),...(nextDepDate?{departureDate:nextDepDate}:{})};
      });
      return changed?{...j,legs:nextLegs}:j;
     });
@@ -379,13 +382,16 @@ export default function App(){
   setAlert(`${sampleAlert.title} — ${sampleAlert.body}`);
   if(p==='granted'){scheduleDeviceNotification({id:Date.now()%2147483647,title:`RailRelay: ${sampleAlert.title}`,body:sampleAlert.body,at:new Date(),channelId:resolveRiskNotificationChannel(sampleAlert.level,sampleAlert.kind),extra:{kind:'test',level:sampleAlert.level,alertId:sampleAlert.id,journeyId:activeJourney?.id||'',targetTab:'journey'}}).catch(()=>{});}
  };
- const fetchAlternatives=useCallback(async({nextDay=false,fresh=false}={})=>{
+ const fetchAlternatives=useCallback(async({nextDay=false,fresh=false,targetIndex:requestedTargetIndex=null}={})=>{
   const legs=legsRef.current;
   if(!legs.length||!activeJourney)return;
   const hasConnection=legs.length>=2;
-  const targetIndex=hasConnection?1:0;
+  const targetIndex=Number.isInteger(requestedTargetIndex)?Math.min(Math.max(requestedTargetIndex,0),legs.length-1):(hasConnection?1:0);
   const targetLeg=legs[targetIndex];
-  const after=hasConnection?fmt(mins(legs[0].arrival||'00:00')+Number(legs[0].delay||0)):(targetLeg.departure||'00:00');
+  const inboundLeg=targetIndex>0?legs[targetIndex-1]:null;
+  const inboundStatusAt=Date.parse(inboundLeg?.liveStatusAt||'');
+  const inboundStatusFresh=Number.isFinite(inboundStatusAt)&&Date.now()>=inboundStatusAt&&Date.now()-inboundStatusAt<=15*60*1000;
+  const after=inboundLeg?(inboundStatusFresh?(inboundLeg.liveExpectedArrival||fmt(mins(inboundLeg.arrival||'00:00')+Number(inboundLeg.delay||0))):fmt(mins(inboundLeg.arrival||'00:00')+Number(inboundLeg.scheduledDelay??inboundLeg.delay??0))):(targetLeg.departure||'00:00');
   setAlternatives(prev=>({...prev,loading:true,error:''}));
   try{
    const params=new URLSearchParams({
@@ -416,17 +422,18 @@ export default function App(){
  useEffect(()=>{
   if(!activeJourney||activeJourney.legs.length<2)return;
   if(!['HIGH RISK','MISSED'].includes(risk.level))return;
-  const leg0=activeJourney.legs[0],leg1=activeJourney.legs[1];
+  const targetIndex=Math.max(0,Math.min(risk.worstIndex||0,activeJourney.legs.length-2));
+  const leg0=activeJourney.legs[targetIndex],leg1=activeJourney.legs[targetIndex+1];
   const canQuery=isIndianTrain(leg0?.train)||isIndianTrain(leg1?.train)||Boolean(leg1?.stationFromCode||leg1?.fromCode);
   if(!canQuery)return;
-  const autoKey=`${trackedKey}:${activeJourney.date}:${risk.level}`;
+  const autoKey=`${trackedKey}:${activeJourney.date}:${targetIndex}:${risk.level}`;
   if(lastAutoAltKeyRef.current===autoKey)return;
   lastAutoAltKeyRef.current=autoKey;
-  fetchAlternatives({nextDay:false,fresh:false});
- },[risk.level,trackedKey,activeJourney?.date,fetchAlternatives]);
+  fetchAlternatives({nextDay:false,fresh:false,targetIndex});
+ },[risk.level,risk.worstIndex,trackedKey,activeJourney?.date,fetchAlternatives]);
  const applyAlternative=alt=>{
   if(!activeJourney)return;
-  const targetIdx=activeJourney.legs.length>=2?1:0;
+  const targetIdx=Number.isInteger(alternatives?.targetIndex)?alternatives.targetIndex:(activeJourney.legs.length>=2?1:0);
   setJourney(j=>({
    ...j,
    legs:j.legs.map((l,i)=>i!==targetIdx?l:{
@@ -443,6 +450,11 @@ export default function App(){
     departure:alt.departure,
     arrival:alt.arrival,
     delay:Number(alt.delayMinutes||0),
+    scheduledDelay:Number(alt.delayMinutes||0),
+    liveDelay:null,
+    liveStatusAt:null,
+    liveExpectedArrival:null,
+    liveExpectedDeparture:null,
     platform:alt.platform||l.platform||''
    })
   }));

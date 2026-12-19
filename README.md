@@ -214,7 +214,7 @@ When monitoring is active (`MONITORING` toggle in the header), the dashboard pol
 ## AWS monitoring and storage details
 
 `aws/template.yaml` defines the production AWS SAM stack:
-- **EventBridge (`TrainWatchSchedule`):** triggers `MonitorFunction` periodically (`rate(15 minutes)` by default, configurable via `MonitorScheduleExpression`).
+- **EventBridge (`TrainWatchSchedule`):** triggers `MonitorFunction` every five minutes by default. SAM deployments can override this with the `MonitorScheduleExpression` parameter; the SDK deploy script (`npm run aws:deploy`) can override it with the `MONITOR_SCHEDULE` environment variable. Actual deployed AWS schedules may differ from these repository defaults if an override was used or the stack was not updated.
 - **Lambda (`MonitorFunction` & `ApiFunction`):** `aws/monitor.mjs` executes `runMonitorCycle` to check active journeys, recalculate delays and connection risk, and store snapshots; `aws/api.mjs` wraps the Express API for API Gateway HTTP API.
 - **DynamoDB (`RailRelayTable`):** single-table store (`PK`/`SK` + `GSI1` + TTL) for journeys (`META`), latest status snapshots (`STATUS#LATEST`), and alerts (`ALERT#...`).
 - **SNS (`RailRelayAlertsTopic` + SMS):** sends transactional SMS to passengers' E.164 phone numbers and/or publishes alerts to topic/email subscribers.
@@ -228,7 +228,7 @@ sam build -t aws/template.yaml
 sam deploy --guided
 ```
 
-Optionally configure `GeminiApiKey`, `AlertEmail`, and `MonitorScheduleExpression`, then point `VITE_API_BASE_URL` to the stack's `ApiUrl` output. Open-Meteo requires no key. To run the local Express server against deployed AWS resources, set `AWS_REGION`, `DYNAMODB_TABLE`, `SNS_TOPIC_ARN`, and `SNS_SMS_ENABLED=true` in `.env`.
+For SAM, optionally configure `GeminiApiKey`, `AlertEmail`, and `MonitorScheduleExpression` (default: `rate(5 minutes)`). The SDK deploy script also defaults to `rate(5 minutes)` and accepts `MONITOR_SCHEDULE` from the shell or `.env`. These are repository defaults; check the deployed EventBridge rule to confirm the schedule currently active in AWS. Then point `VITE_API_BASE_URL` to the stack's `ApiUrl` output. Open-Meteo requires no key. To run the local Express server against deployed AWS resources, set `AWS_REGION`, `DYNAMODB_TABLE`, `SNS_TOPIC_ARN`, and `SNS_SMS_ENABLED=true` in `.env`.
 
 ## Station weather and fog details
 

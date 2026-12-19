@@ -458,6 +458,127 @@ test('monitor cycle dispatches FCM pushes, deduplicates repeats, cleans UNREGIST
   assert.equal(sentTokens.length, 3);
 });
 
+test('monitor refreshes every connection train and notifies LOW to HIGH RISK to MISSED transitions once', async () => {
+  const store = createStore();
+  const deviceId = generateDeviceId();
+  const token = 'risk_transition_token_'.padEnd(40, 'r');
+  const { secretHash, secretSalt } = await hashDeviceSecret(generateDeviceSecret());
+  await store.registerDevice({ deviceId, platform: 'android', fcmToken: token, secretHash, secretSalt });
+  await store.saveJourney({ ...makeTestJourney('trip-risk-transition'), ownerDeviceId: deviceId });
+  await store.bindJourneyDevice('trip-risk-transition', deviceId);
+
+  const sent = [];
+  const fcm = { configured: true, async sendToToken(args) { sent.push(args); return { ok: true, messageId: `risk-${sent.length}` }; } };
+  const notifier = { configured: false, async sendNotification() { return { sent: false, channels: [], messageIds: [] }; } };
+  const requests = [];
+  let delay = 0;
+  let stale = false;
+  let unavailableTrain = '';
+  let cycleNow = Date.now();
+  const fetchStatus = async params => {
+    requests.push(params);
+    if (params.train === unavailableTrain) return { available: false, source: 'error', isLive: false, stale: true };
+    return { available: true, source: 'ntes', isLive: true, stale, delayMinutes: params.train === '12919' ? delay : 0, lastUpdatedAt: new Date(cycleNow - (stale ? 20 * 60000 : 0)).toISOString() };
+  };
+
+  const low = await runMonitorCycle({ store, notifier, fcm, fetchStatus, now: cycleNow });
+  assert.equal(low.results[0].risk, 'LOW');
+  assert.equal(low.alertsEmitted, 0, 'a normal journey should not notify');
+
+  delay = 11;
+  cycleNow += 60000;
+  const high = await runMonitorCycle({ store, notifier, fcm, fetchStatus, now: cycleNow });
+  assert.equal(high.results[0].risk, 'HIGH RISK');
+  assert.equal(high.alertsEmitted, 1);
+  assert.equal(sent.at(-1).data.level, 'HIGH RISK');
+
+  delay = 30;
+  unavailableTrain = '12952';
+  cycleNow += 60000;
+  const missingConnectionStatus = await runMonitorCycle({ store, notifier, fcm, fetchStatus, now: cycleNow });
+  assert.equal(missingConnectionStatus.alertsEmitted, 0, 'do not declare connection risk without a fresh connecting-train status');
+  assert.equal(missingConnectionStatus.results[0].risk, 'HIGH RISK');
+
+  unavailableTrain = '';
+  stale = true;
+  cycleNow += 16 * 60000;
+  const staleCycle = await runMonitorCycle({ store, notifier, fcm, fetchStatus, now: cycleNow });
+  assert.equal(staleCycle.alertsEmitted, 0, 'stale status must not create a false recovery or risk notification');
+  assert.equal(staleCycle.results[0].risk, 'HIGH RISK', 'the last verified risk is retained while train status is stale');
+
+  stale = false;
+  cycleNow += 60000;
+  const missed = await runMonitorCycle({ store, notifier, fcm, fetchStatus, now: cycleNow });
+  assert.equal(missed.results[0].risk, 'MISSED');
+  assert.equal(missed.alertsEmitted, 1);
+  assert.equal(sent.at(-1).data.level, 'MISSED');
+
+  cycleNow += 60000;
+  const repeated = await runMonitorCycle({ store, notifier, fcm, fetchStatus, now: cycleNow });
+  assert.equal(repeated.alertsEmitted, 0, 'repeated polling must not resend an already handled risk state');
+  assert.ok(requests.every(request => request.bypassCache === true), 'both trains are fetched fresh on every risk pass');
+  assert.deepEqual((await store.listAlerts('trip-risk-transition', 10)).map(alert => alert.level), ['MISSED', 'HIGH RISK']);
+});
+
+test('monitor sends one upcoming interchange alert with connecting train details and ignores ordinary polls', async () => {
+  const store = createStore();
+  const deviceId = generateDeviceId();
+  const token = 'upcoming_interchange_token_'.padEnd(40, 'u');
+  const { secretHash, secretSalt } = await hashDeviceSecret(generateDeviceSecret());
+  await store.registerDevice({ deviceId, platform: 'android', fcmToken: token, secretHash, secretSalt });
+  const journey = makeTestJourney('trip-upcoming-interchange');
+  journey.legs[1].trainName = 'Connecting Express';
+  journey.legs.push(
+    { ...journey.legs[0], id: 3, from: 'Mumbai Central', fromCode: 'MMCT', stationFromCode: 'MMCT' },
+    { ...journey.legs[1], id: 4, to: 'Pune Jn', toCode: 'PUNE', stationToCode: 'PUNE' },
+  );
+  journey.notifyPrefs = { enabled: true, mode: 'smart', cooldownMinutes: 10 };
+  await store.saveJourney({ ...journey, ownerDeviceId: deviceId });
+  await store.bindJourneyDevice(journey.id, deviceId);
+  const otherJourney = {
+    ...journey,
+    id: 'trip-upcoming-interchange-other',
+    legs: journey.legs.map(leg => ({ ...leg, id: `other-${leg.id}` })),
+  };
+  await store.saveJourney({ ...otherJourney, ownerDeviceId: deviceId });
+  await store.bindJourneyDevice(otherJourney.id, deviceId);
+
+  const sent = [];
+  const fcm = { configured: true, async sendToToken(args) { sent.push(args); return { ok: true, messageId: 'upcoming' }; } };
+  const notifier = { configured: false, async sendNotification() { return { sent: false, channels: [], messageIds: [] }; } };
+  let approaching = false;
+  let now = Date.now();
+  const fetchStatus = async ({ train }) => ({
+    available: true,
+    source: 'ntes',
+    isLive: true,
+    stale: false,
+    delayMinutes: 0,
+    lastUpdatedAt: new Date(now).toISOString(),
+    ...(train === '12919' && approaching ? { nextHalt: { stationCode: 'NDLS', stationName: 'New Delhi' } } : {}),
+    ...(train === '12952' ? { fromStop: { expectedDeparture: '12:20' } } : {}),
+  });
+
+  const ordinary = await runMonitorCycle({ store, notifier, fcm, fetchStatus, now });
+  assert.equal(ordinary.alertsEmitted, 0);
+  assert.equal(sent.length, 0, 'normal journey status should not generate an alert');
+
+  approaching = true;
+  now += 60000;
+  const upcoming = await runMonitorCycle({ store, notifier, fcm, fetchStatus, now });
+  assert.equal(upcoming.alertsEmitted, 4, 'both connections on both journeys need distinct dedupe identities');
+  assert.equal(sent.length, 4);
+  assert.equal(new Set(sent.map(item => item.data.dedupeKey)).size, 4);
+  assert.match(sent[0].body, /New Delhi/);
+  assert.match(sent[0].body, /12952 \(Connecting Express\)/);
+  assert.match(sent[0].body, /12:20/);
+
+  now += 60000;
+  const duplicate = await runMonitorCycle({ store, notifier, fcm, fetchStatus, now });
+  assert.equal(duplicate.alertsEmitted, 0);
+  assert.equal(sent.length, 4, 'repeated polls must not resend handled interchange events');
+});
+
 test('monitor cycle validates NTES train identifier formats consistently with backend', async () => {
   const store = createStore({ tableName: '' });
   const notifier = { configured: false, async sendNotification() { return { sent: false, channels: [], messageIds: [] }; } };

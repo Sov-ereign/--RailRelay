@@ -1347,6 +1347,31 @@ test('missing SNS_TOPIC_ARN separates SMS status and respects SNS_SMS_ENABLED', 
   }
 });
 
+test('SAM template and deploy.mjs default SNS_SMS_ENABLED to false with explicit opt-in', () => {
+  const template = readFileSync(new URL('../aws/template.yaml', import.meta.url), 'utf8');
+  assert.match(template, /SnsSmsEnabled:\s*\n\s*Type:\s*String\s*\n\s*Default:\s*'false'/);
+  assert.match(template, /AllowedValues:\s*\n\s*-\s*'true'\s*\n\s*-\s*'false'/);
+  assert.match(template, /SNS_SMS_ENABLED:\s*!Ref\s+SnsSmsEnabled/);
+  assert.doesNotMatch(template, /SNS_SMS_ENABLED:\s*'true'/);
+
+  const deployScript = readFileSync(new URL('../aws/deploy.mjs', import.meta.url), 'utf8');
+  assert.match(deployScript, /const commonDefaults = \{\s*\n\s*SNS_SMS_ENABLED:\s*'false'\s*\n\s*\};/);
+  assert.doesNotMatch(deployScript, /const commonDefaults = \{\s*\n\s*SNS_SMS_ENABLED:\s*'true'/);
+
+  const prevSms = process.env.SNS_SMS_ENABLED;
+  try {
+    for (const val of [undefined, '', 'false', '1', 'yes', 'TRUE']) {
+      if (val === undefined) delete process.env.SNS_SMS_ENABLED;
+      else process.env.SNS_SMS_ENABLED = val;
+      assert.equal(getAwsStatus().smsEnabled, false, `getAwsStatus should disable SMS for ${String(val)}`);
+      assert.equal(createNotifier({ snsClient: { async send() { return {}; } } }).smsEnabled, false, `createNotifier should disable SMS for ${String(val)}`);
+    }
+  } finally {
+    if (prevSms === undefined) delete process.env.SNS_SMS_ENABLED;
+    else process.env.SNS_SMS_ENABLED = prevSms;
+  }
+});
+
 test('SAM template uses esbuild bundling and .npmignore excludes secrets and mobile projects', () => {
   const template = readFileSync(new URL('../aws/template.yaml', import.meta.url), 'utf8');
   assert.match(template, /Handler:\s*monitor\.handler/);

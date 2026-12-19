@@ -736,7 +736,7 @@ export function createApp({
   }, 'store'));
 
   appInstance.post('/api/alerts', requireDeviceAuth, alertNotifyRateLimit, requireBodyJourneyOwner, route(async (req, res) => {
-    const { journeyId, status, message, title, kind, notify, phoneNumber } = req.body || {};
+    const { journeyId, status, message, title, kind, notify } = req.body || {};
     if (!journeyId || !status) return res.status(400).json({ error: 'journeyId and status are required' });
     const text = String(message || '').slice(0, 500);
     const saved = await store.saveAlert(journeyId, {
@@ -749,14 +749,17 @@ export function createApp({
       body: text,
       message: text,
     });
-    let sns = null;
-    if (notify) {
-      sns = await notifier.sendNotification({
-        subject: `RailRelay: ${saved.title}`,
-        message: saved.body || saved.title,
-        phoneNumber: phoneNumber || req.existingJourney?.passengerPhone || '',
-      });
-    }
+    // Public API callers must never trigger SNS SMS to arbitrary phone numbers or
+    // broadcast untrusted content to the shared SNS topic. Outbound SNS delivery
+    // is reserved for the trusted server-side monitor cycle (aws/monitor.mjs).
+    const sns = notify
+      ? {
+          sent: false,
+          channels: [],
+          messageIds: [],
+          skippedReason: 'Direct SNS delivery from POST /api/alerts is disabled for security; alerts are saved in-app and outbound SNS alerts are sent only by the server-side monitor.',
+        }
+      : null;
     res.status(201).json({ ...saved, sns });
   }, 'store'));
 

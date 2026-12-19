@@ -11,7 +11,7 @@ import {
   maskSecret,
   verifyDeviceSecret,
 } from '../backend/auth.js';
-import { createStore } from '../backend/aws.js';
+import { createNotifier, createStore } from '../backend/aws.js';
 import { classifyFcmError, createFcmClient, loadFirebaseCredentials } from '../backend/fcm.js';
 import { createApp } from '../backend/server.js';
 import { runMonitorCycle } from '../aws/monitor.mjs';
@@ -490,4 +490,135 @@ test('monitor cycle validates RailRadar train identifier formats consistently wi
   const summary = await runMonitorCycle({ store, notifier, fcm, fetchStatus, now: Date.now() });
   assert.equal(summary.checkedJourneys, 1);
   assert.deepEqual(fetchedTrains, ['12919', '12919-A', '01234/B', 'RAJ_1', 'EXP 42']);
+});
+
+test('POST /api/alerts blocks caller-triggered SNS SMS and shared topic broadcasts while monitor notifications still work', async () => {
+  const store = createStore();
+  const published = [];
+  const fakeSns = {
+    async send(cmd) {
+      published.push(cmd.input);
+      return { MessageId: `sns-msg-${published.length}` };
+    },
+  };
+  const topicArn = 'arn:aws:sns:ap-south-1:123456789012:RailRelayAlerts';
+  const notifier = createNotifier({
+    topicArn,
+    smsEnabled: true,
+    snsClient: fakeSns,
+  });
+  const fcm = createFcmClient({ credentials: null });
+
+  let delayVal = 0;
+  const railClient = {
+    cacheMs: 60000,
+    hasApiKey: () => true,
+    keyCount: () => 1,
+    getQuota: () => ({}),
+    rail: async () => ({}),
+    fetchTrainLiveStatus: async ({ train }) => ({
+      available: true,
+      source: 'railradar',
+      isLive: true,
+      delayMinutes: train === '12919' ? delayVal : 0,
+      platform: '2',
+    }),
+  };
+
+  const app = createApp({
+    store,
+    notifier,
+    fcm,
+    railClient,
+    devicePepper: 'pepper-p01',
+    getMonitorSecret: () => 'monitor-secret-p01',
+  });
+  const srv = await startTestServer(app);
+
+  try {
+    const reg = await fetch(`${srv.baseUrl}/api/devices/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: 'web' }),
+    }).then(r => r.json());
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Device-Id': reg.deviceId,
+      Authorization: `Bearer ${reg.deviceSecret}`,
+    };
+
+    const j = {
+      ...makeTestJourney('trip-p01'),
+      passengerPhone: '+919876543210',
+      notifyPrefs: { enabled: true, mode: 'smart', delaySurge: false, cooldownMinutes: 10 },
+    };
+    const putRes = await fetch(`${srv.baseUrl}/api/journeys/${j.id}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(j),
+    });
+    assert.equal(putRes.status, 200);
+
+    // 1. Public POST /api/alerts with caller-supplied phoneNumber + notify: true
+    //    must NOT invoke SNS SMS or publish untrusted content to the shared topic.
+    const alertRes = await fetch(`${srv.baseUrl}/api/alerts`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        journeyId: j.id,
+        status: 'HIGH RISK',
+        kind: 'test',
+        title: 'Untrusted phishing title',
+        message: 'Untrusted broadcast message https://evil.example',
+        notify: true,
+        phoneNumber: '+15551234567',
+      }),
+    }).then(async r => ({ status: r.status, body: await r.json() }));
+
+    assert.equal(alertRes.status, 201);
+    assert.equal(alertRes.body.sns.sent, false);
+    assert.deepEqual(alertRes.body.sns.channels, []);
+    assert.match(alertRes.body.sns.skippedReason, /disabled for security/);
+    assert.equal(published.length, 0, 'POST /api/alerts must trigger zero SNS PublishCommand calls');
+
+    // In-app alert persistence still works cleanly
+    const alertsList = await fetch(`${srv.baseUrl}/api/alerts/${j.id}`, { headers }).then(r => r.json());
+    assert.equal(alertsList.alerts.length, 1);
+    assert.equal(alertsList.alerts[0].title, 'Untrusted phishing title');
+
+    // 2. Also verify notify: false with caller-supplied phoneNumber triggers zero SNS calls
+    const quietRes = await fetch(`${srv.baseUrl}/api/alerts`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        journeyId: j.id,
+        status: 'LOW',
+        title: 'Quiet alert',
+        message: 'Saved only',
+        notify: false,
+        phoneNumber: '+15559876543',
+      }),
+    }).then(async r => ({ status: r.status, body: await r.json() }));
+    assert.equal(quietRes.status, 201);
+    assert.equal(quietRes.body.sns, null);
+    assert.equal(published.length, 0);
+
+    // 3. Trusted server-side monitor path (authenticated POST /api/monitor/run)
+    //    STILL dispatches legitimate transactional SNS SMS + topic notifications.
+    const monHeaders = { 'X-Monitor-Secret': 'monitor-secret-p01' };
+    const baselineRes = await fetch(`${srv.baseUrl}/api/monitor/run`, { method: 'POST', headers: monHeaders });
+    assert.equal(baselineRes.status, 200);
+    assert.equal(published.length, 0);
+
+    delayVal = 15;
+    const transitionRes = await fetch(`${srv.baseUrl}/api/monitor/run`, { method: 'POST', headers: monHeaders });
+    assert.equal(transitionRes.status, 200);
+    const transitionBody = await transitionRes.json();
+    assert.equal(transitionBody.notificationsSent, 1);
+    assert.equal(published.length, 2);
+    assert.equal(published[0].PhoneNumber, '+919876543210');
+    assert.equal(published[1].TopicArn, topicArn);
+  } finally {
+    await srv.close();
+  }
 });

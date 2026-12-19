@@ -799,7 +799,7 @@ async function main() {
   };
 
   const commonDefaults = {
-   SNS_SMS_ENABLED: 'true'
+   SNS_SMS_ENABLED: 'false'
   };
 
   const monitorArn = await upsertLambda({

@@ -143,6 +143,7 @@ export default function LiveTrackView({
   const [alarmOpen, setAlarmOpen] = useState(false);
   const [coachesOpen, setCoachesOpen] = useState(false);
   const [expandedStopKey, setExpandedStopKey] = useState('');
+  const [expandedIntermediates, setExpandedIntermediates] = useState({});
   const [nowTick, setNowTick] = useState(() => Date.now());
   const stopWatchRef = useRef(null);
   const markerRef = useRef(null);
@@ -176,6 +177,7 @@ export default function LiveTrackView({
     setGpsPosition(null);
     setGpsError('');
     setExpandedStopKey('');
+    setExpandedIntermediates({});
     setAlarmOpen(false);
     setCoachesOpen(false);
     autoScrolledKeyRef.current = '';
@@ -629,10 +631,20 @@ export default function LiveTrackView({
             const filledBelow = activePos.stopIndex >= 0 && (idx < activePos.stopIndex || (idx === markerRowIndex && markerBetween));
             const filledAbove = activePos.stopIndex >= 0 && idx <= activePos.stopIndex;
             const distanceText = stop.distance != null && stop.distance !== '' ? `${stop.distance} km` : isFirst ? '0 km' : '';
+            const intermediates = !isLast && Array.isArray(stop.intermediateStations) ? stop.intermediateStations : [];
+            const nextCodeUpper = String(live?.nextHalt?.stationCode || '').toUpperCase();
+            const currentCodeUpper = String(live?.currentLocation?.stationCode || '').toUpperCase();
+            const currentInterIdx = !usingGps && currentCodeUpper ? intermediates.findIndex(w => w.code === currentCodeUpper) : -1;
+            const nextInterIdx = !usingGps && nextCodeUpper ? intermediates.findIndex(w => w.code === nextCodeUpper) : -1;
+            const activeInterIdx = currentInterIdx >= 0 ? currentInterIdx : nextInterIdx;
+            const hasActiveIntermediate = activeInterIdx >= 0;
+            const interOverride = expandedIntermediates[rowKey];
+            const interOpen = interOverride === undefined ? hasActiveIntermediate : Boolean(interOverride);
+            const showMarkerOnIntermediate = hasActiveIntermediate && interOpen;
 
             return (
+              <React.Fragment key={rowKey}>
               <div
-                key={rowKey}
                 role="listitem"
                 className={`wimt-stop-row ${isPassed ? 'is-passed' : ''} ${isCurrentDot ? 'is-current' : ''} ${hasMarkerHere ? 'has-marker' : ''} ${isExpanded ? 'is-expanded' : ''}`}
                 onClick={() => setExpandedStopKey(prev => (prev === rowKey ? '' : rowKey))}
@@ -651,7 +663,7 @@ export default function LiveTrackView({
                   {!isFirst && <span className={`wimt-rail-line top ${filledAbove ? 'is-filled' : ''}`} />}
                   {!isLast && <span className={`wimt-rail-line bottom ${filledBelow ? 'is-filled' : ''}`} />}
                   <span className={`wimt-dot ${isPassed || isCurrentDot ? 'is-filled' : ''} ${isCurrentDot ? 'is-active' : ''} ${usingGps && isCurrentDot ? 'is-gps' : ''}`} />
-                  {hasMarkerHere && (
+                  {hasMarkerHere && !showMarkerOnIntermediate && (
                     <span
                       ref={markerRef}
                       className={`wimt-train-marker ${usingGps ? 'is-gps' : 'is-api'} ${markerBetween ? 'is-between' : ''}`}
@@ -701,6 +713,80 @@ export default function LiveTrackView({
                   )}
                 </div>
               </div>
+              {intermediates.length > 0 && (
+                <div className="wimt-intermediate-group">
+                  <button
+                    type="button"
+                    className={`wimt-intermediate-toggle ${interOpen ? 'is-open' : ''}`}
+                    onClick={e => {
+                      e.stopPropagation();
+                      setExpandedIntermediates(prev => ({ ...prev, [rowKey]: !interOpen }));
+                    }}
+                  >
+                    <span className="wimt-time-col" />
+                    <span className="wimt-rail-col" aria-hidden="true">
+                      <span className={`wimt-rail-line top ${filledBelow || hasActiveIntermediate ? 'is-filled' : ''}`} />
+                      <span className={`wimt-rail-line bottom ${filledBelow || hasActiveIntermediate ? 'is-filled' : ''}`} />
+                      <span className={`wimt-inter-pill-dot ${filledBelow || hasActiveIntermediate ? 'is-filled' : ''}`} />
+                    </span>
+                    <span className="wimt-inter-label">
+                      {interOpen ? '▾' : '▸'} {intermediates.length} non-stopping station{intermediates.length === 1 ? '' : 's'}
+                      {hasActiveIntermediate && !interOpen
+                        ? ` · ${currentInterIdx >= 0 ? 'at' : 'next'}: ${intermediates[activeInterIdx].name}`
+                        : ''}
+                    </span>
+                    <span className="wimt-time-col" />
+                  </button>
+                  {interOpen && (
+                    <div className="wimt-intermediate-list">
+                      {intermediates.map((w, wi) => {
+                        const isCurrentNonStop = currentInterIdx >= 0 && wi === currentInterIdx;
+                        const isNextNonStop = currentInterIdx < 0 && nextInterIdx >= 0 && wi === nextInterIdx;
+                        const isActiveNonStop = isCurrentNonStop || isNextNonStop;
+                        const isPassedNonStop = isPassed || (hasActiveIntermediate ? wi < activeInterIdx : filledBelow);
+                        const interFillTop = hasActiveIntermediate ? wi <= activeInterIdx : filledBelow;
+                        const interFillBottom = hasActiveIntermediate ? wi < activeInterIdx : filledBelow;
+                        return (
+                          <div
+                            key={`${rowKey}-w-${w.code || wi}`}
+                            className={`wimt-intermediate-row ${isPassedNonStop ? 'is-passed' : ''} ${isActiveNonStop ? 'is-next' : ''}`}
+                          >
+                            <div className="wimt-time-col wimt-arr">
+                              <small>{w.scheduledArrival ? formatClock12(w.scheduledArrival) : ''}</small>
+                            </div>
+                            <div className="wimt-rail-col" aria-hidden="true">
+                              <span className={`wimt-rail-line top ${interFillTop ? 'is-filled' : ''}`} />
+                              <span className={`wimt-rail-line bottom ${interFillBottom ? 'is-filled' : ''}`} />
+                              <span className={`wimt-inter-dot ${isPassedNonStop ? 'is-filled' : ''} ${isActiveNonStop ? 'is-active' : ''}`} />
+                              {isActiveNonStop && (
+                                <span
+                                  ref={markerRef}
+                                  className="wimt-train-marker is-api is-inter"
+                                  title={statusHeadline}
+                                >
+                                  <TrainFront size={11} />
+                                </span>
+                              )}
+                            </div>
+                            <div className="wimt-inter-station">
+                              <span>{w.name}</span>
+                              {w.code && <span className="wimt-code">{w.code}</span>}
+                              {w.distance != null && <small>{w.distance} km</small>}
+                              {isCurrentNonStop && <span className="wimt-badge-api">LIVE</span>}
+                              {isNextNonStop && <span className="wimt-badge-api">PASSING</span>}
+                              {isActiveNonStop && delayMin > 0 && <span className="wimt-delay-tag">{delayMin}m late</span>}
+                            </div>
+                            <div className="wimt-time-col wimt-dep">
+                              <small>{w.scheduledDeparture && w.scheduledDeparture !== w.scheduledArrival ? formatClock12(w.scheduledDeparture) : ''}</small>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+              </React.Fragment>
             );
           })}
         </div>

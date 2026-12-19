@@ -13,10 +13,6 @@ services:
         value: 24.22.1
       - key: NODE_ENV
         value: production
-      - key: RAILRADAR_API_KEY
-        sync: false
-      - key: RAILRADAR_FALLBACK_API_KEY
-        sync: false
       - key: AWS_REGION
         value: ap-south-1
       - key: DYNAMODB_TABLE

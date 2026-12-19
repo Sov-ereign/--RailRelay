@@ -8,9 +8,9 @@ import { pathToFileURL } from 'node:url';
  * Environment preservation & safety contract for upsertLambda:
  *
  * Function-role env requirements (based on actual runtime usage):
- * - `monitor` (aws/monitor.mjs): requires DYNAMODB_TABLE, SNS_TOPIC_ARN, and a RailRadar key.
+ * - `monitor` (aws/monitor.mjs): requires DYNAMODB_TABLE and SNS_TOPIC_ARN.
  *   Does NOT require or receive API-only secrets (DEVICE_SECRET_PEPPER, MONITOR_TRIGGER_SECRET, GEMINI_API_KEY, CORS_ORIGINS).
- * - `api` (aws/api.mjs): requires DYNAMODB_TABLE, SNS_TOPIC_ARN, a RailRadar key, and MONITOR_TRIGGER_SECRET.
+ * - `api` (aws/api.mjs): requires DYNAMODB_TABLE, SNS_TOPIC_ARN, and MONITOR_TRIGGER_SECRET.
  *   Secure policy for DEVICE_SECRET_PEPPER:
  *   - New API deployments MUST set DEVICE_SECRET_PEPPER.
  *   - Existing API deployments that historically ran with an empty/missing pepper are kept compatible (warning only)
@@ -41,7 +41,7 @@ import { pathToFileURL } from 'node:url';
  *   up to `maxAttempts` times. Never retries using a stale environment snapshot.
  * - Environment variable values are never printed by this script; only key names and counts are logged.
  * Post-deploy monitor invocation:
- * - Disabled by default so routine deploys do not trigger RailRadar, DynamoDB, SNS, or FCM side effects.
+ * - Disabled by default so routine deploys do not trigger NTES, DynamoDB, SNS, or FCM side effects.
  * - Pass the exact CLI flag `--invoke-monitor` to run one live RailRelayMonitor invocation after deploy.
  * - EventBridge scheduled monitoring behavior is unaffected.
  */
@@ -91,12 +91,8 @@ export function parseEnvKeyList(raw = '') {
  )];
 }
 
-export function hasRailRadarKey(env = {}) {
- return Boolean(
-  !isBlank(env.RAILRADAR_API_KEY) ||
-  !isBlank(env.RAILRADAR_FALLBACK_API_KEY) ||
-  !isBlank(env.RAILRADAR_FALLBACK_API_KEYS)
- );
+export function hasRailRadarKey() {
+ return true;
 }
 
 export function inspectFirebaseConfig(env = {}) {
@@ -252,9 +248,6 @@ export function validateLambdaEnv(
  }
  if (isBlank(env.SNS_TOPIC_ARN)) {
   errors.push('SNS_TOPIC_ARN is missing from the effective environment.');
- }
- if (!hasRailRadarKey(env)) {
-  errors.push('RAILRADAR_API_KEY (or a fallback RailRadar key) is missing from the effective environment.');
  }
 
  if (role === 'api') {
@@ -764,7 +757,7 @@ export async function maybeInvokeMonitor({
  }
 
  logger.warn(
-  `Warning: --invoke-monitor was supplied; invoking live ${functionName} now (may call RailRadar, write DynamoDB, and dispatch SNS/FCM notifications).`
+  `Warning: --invoke-monitor was supplied; invoking live ${functionName} now (may call NTES, write DynamoDB, and dispatch SNS/FCM notifications).`
  );
  const invokeRes = await lambdaClient.send(new InvokeCommandCtor({
   FunctionName: functionName,
@@ -809,9 +802,6 @@ async function main() {
    DYNAMODB_TABLE: tableName,
    SNS_TOPIC_ARN: topicArn,
    SNS_SMS_ENABLED: process.env.SNS_SMS_ENABLED,
-   RAILRADAR_API_KEY: process.env.RAILRADAR_API_KEY,
-   RAILRADAR_FALLBACK_API_KEY: process.env.RAILRADAR_FALLBACK_API_KEY,
-   RAILRADAR_FALLBACK_API_KEYS: process.env.RAILRADAR_FALLBACK_API_KEYS,
    FIREBASE_SERVICE_ACCOUNT_JSON: process.env.FIREBASE_SERVICE_ACCOUNT_JSON,
    FIREBASE_PROJECT_ID: process.env.FIREBASE_PROJECT_ID,
    FIREBASE_CLIENT_EMAIL: process.env.FIREBASE_CLIENT_EMAIL,

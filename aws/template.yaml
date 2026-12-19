@@ -6,10 +6,6 @@ Description: >
   and SNS SMS & notification delivery.
 
 Parameters:
-  RailRadarApiKey:
-    Type: String
-    NoEcho: true
-    Description: RailRadar API key for live Indian Railways status.
   GeminiApiKey:
     Type: String
     NoEcho: true
@@ -22,7 +18,7 @@ Parameters:
   MonitorScheduleExpression:
     Type: String
     Default: 'rate(15 minutes)'
-    Description: EventBridge schedule (use rate(15 minutes) for RailRadar free tier or rate(5 minutes) on paid tier).
+    Description: EventBridge schedule (e.g. rate(5 minutes) or rate(15 minutes)).
   CorsOrigins:
     Type: String
     Default: 'http://localhost:5173,capacitor://localhost,http://localhost,https://localhost'
@@ -69,7 +65,8 @@ Globals:
         DYNAMODB_TABLE: !Ref RailRelayTable
         SNS_TOPIC_ARN: !Ref RailRelayAlertsTopic
         SNS_SMS_ENABLED: !Ref SnsSmsEnabled
-        RAILRADAR_API_KEY: !Ref RailRadarApiKey
+        GEMINI_API_KEY: !Ref GeminiApiKey
+        CORS_ORIGINS: !Ref CorsOrigins
         FIREBASE_SERVICE_ACCOUNT_JSON: !Ref FirebaseServiceAccountJson
 
 Resources:

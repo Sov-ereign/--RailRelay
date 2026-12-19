@@ -1,6 +1,6 @@
 import { createStore, createNotifier } from '../backend/aws.js';
 import { createFcmClient } from '../backend/fcm.js';
-import { createRailRadarClient, isValidTrainIdentifier } from '../backend/railradar.js';
+import { createNtesClient, isValidTrainIdentifier } from '../backend/ntes.js';
 import { DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, getJourneyRiskSummary } from '../ui/domain/journey.js';
 
 function isWithinTravelWindow(dateStr, nowMs) {
@@ -23,7 +23,7 @@ function resolveAndroidChannel(alert) {
 /**
  * Execute one scheduled monitoring pass across all active journeys:
  * 1. Load active journeys from DynamoDB (or local store).
- * 2. Fetch live RailRadar train status for supported RailRadar train identifiers.
+ * 2. Fetch live NTES train status for supported train identifiers.
  * 3. Recalculate delay & connection risk and store status snapshots.
  * 4. Persist risk-change alerts to DynamoDB and dispatch SNS + FCM notifications with deduplication.
  */
@@ -35,7 +35,7 @@ export async function runMonitorCycle({
   now = Date.now(),
   forceAll = false,
 } = {}) {
-  const rail = fetchStatus ? null : createRailRadarClient();
+  const rail = fetchStatus ? null : createNtesClient();
   const getLiveStatus = fetchStatus || (params => rail.fetchTrainLiveStatus(params));
 
   const activeJourneys = await store.listActiveJourneys();
@@ -71,7 +71,7 @@ export async function runMonitorCycle({
           toCode: leg.stationToCode || leg.toCode || '',
         });
         legStatuses.push({ legId: leg.id, train: leg.train, ...status });
-        if (status?.available && status?.source === 'railradar') {
+        if (status?.available && status?.source === 'ntes') {
           updates.set(leg.id, status);
         }
       } catch (err) {

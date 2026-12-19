@@ -134,6 +134,18 @@ function getScheduledGapMinutes(leg, next) {
     return { valid: false, gap: null, arrMin, depMin };
   }
 
+  // Prefer exact live NTES calendar dates (handles delayed/multi-day trains starting on a different day)
+  const liveArrDay = parseIsoDateDay(leg?.arrivalDate);
+  const liveNextDepDay = parseIsoDateDay(next?.departureDate);
+  if (liveArrDay !== null && liveNextDepDay !== null) {
+    return {
+      valid: true,
+      gap: (liveNextDepDay - liveArrDay) * MINUTES_PER_DAY + (depMin - arrMin),
+      arrMin,
+      depMin,
+    };
+  }
+
   const legDayTo = toFiniteOptionalNumber(leg?.dayTo);
   const nextDayFrom = toFiniteOptionalNumber(next?.dayFrom);
   if (legDayTo !== null && nextDayFrom !== null) {
@@ -147,7 +159,7 @@ function getScheduledGapMinutes(leg, next) {
 
   const legDateDay = parseIsoDateDay(leg?.journeyDate || leg?.travelDate);
   const nextDateDay = parseIsoDateDay(next?.journeyDate || next?.travelDate);
-  if (legDateDay !== null && nextDateDay !== null && legDateDay !== nextDateDay) {
+  if (legDateDay !== null && nextDateDay !== null) {
     const legArrDay = getArrivalDay(legDateDay, leg?.departure, arrMin);
     return {
       valid: true,

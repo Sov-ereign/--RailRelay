@@ -127,7 +127,8 @@ export default function SpotTrainView({
   useEffect(() => {
     const trimmed = String(initialTrain || '').trim();
     if (!trimmed) {
-      if (!loadedTrainRef.current) setShowingPicker(true);
+      loadedTrainRef.current = '';
+      setShowingPicker(true);
       return;
     }
     if (trimmed !== loadedTrainRef.current) {

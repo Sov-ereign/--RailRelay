@@ -1,4 +1,5 @@
 import { dateItinerary } from '../domain/journey.js';
+import { isMobileSpotViewport } from '../domain/liveTrack.js';
 import TrainInput from './TrainInput.jsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Clock3, TriangleAlert } from 'lucide-react';
@@ -21,7 +22,7 @@ function getSharedTrainFromSearch(search) {
   return /^[0-9A-Za-z\s_/-]{1,20}$/.test(trimmed) ? trimmed : '';
 }
 
-export default function LiveHub({onSave,onNotify,activeJourney,initialSearch='',onInitialSearchUsed,initialTrain='',onInitialTrainUsed}){
+export default function LiveHub({onSave,onNotify,onOpenSpotTrain,activeJourney,initialSearch='',onInitialSearchUsed,initialTrain='',onInitialTrainUsed}){
  const [attempt,setAttempt]=useState(0);
  const [mode,setMode]=useState('find'),[resultsMode,setResultsMode]=useState('find'),[from,setFrom]=useState(''),[to,setTo]=useState(''),[date,setDate]=useState(()=>getIstToday()),[onlyUpcoming,setOnlyUpcoming]=useState(true),[emptyUpcoming,setEmptyUpcoming]=useState(false),[trainNo,setTrainNo]=useState(''),[station,setStation]=useState(''),[options,setOptions]=useState([]),[results,setResults]=useState([]),[connections,setConnections]=useState([]),[bestHub,setBestHub]=useState(null),[searchNote,setSearchNote]=useState(''),[error,setErrorMessage]=useState(''),[feedbackVersion,setFeedbackVersion]=useState(0),[busy,setBusy]=useState(false),[selected,setSelected]=useState(''),[selectedNearbyKey,setSelectedNearbyKey]=useState(''),[plannerPicks,setPlannerPicks]=useState({from:null,to:null}),[plannerStations,setPlannerStations]=useState({from:'',to:''}),[unencodedStationInput,setUnencodedStationInput]=useState('');
  const hasSearchedRef=useRef(false);
@@ -131,6 +132,10 @@ export default function LiveHub({onSave,onNotify,activeJourney,initialSearch='',
  const track=n=>{
   const train=String(n||'').trim();
   if(!train)return;
+  if(typeof onOpenSpotTrain==='function'&&isMobileSpotViewport()){
+   onOpenSpotTrain(train);
+   return;
+  }
   setMode('track');
   setTrainNo(train);
   setSelected(train);

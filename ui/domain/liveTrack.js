@@ -552,3 +552,17 @@ export function extractCoachPositionText(payload) {
   }
   return '';
 }
+
+export const MOBILE_SPOT_BREAKPOINT_PX = 760;
+
+/**
+ * Return true when the active viewport matches the mobile layout breakpoint (<= 760px),
+ * where Spot Train opens as a dedicated full-screen anchored page rather than inline.
+ */
+export function isMobileSpotViewport(win = typeof window !== 'undefined' ? window : null) {
+  if (!win) return false;
+  if (typeof win.matchMedia === 'function') {
+    return Boolean(win.matchMedia(`(max-width: ${MOBILE_SPOT_BREAKPOINT_PX}px)`).matches);
+  }
+  return Number.isFinite(win.innerWidth) ? win.innerWidth <= MOBILE_SPOT_BREAKPOINT_PX : false;
+}

@@ -16,6 +16,7 @@ import { usePersistentState } from './hooks/usePersistentState.js';
 import { getNotificationPermission, isNative, listenForNativeResume, refreshNativePushToken, registerLocalNotificationActionHandler, registerNativePush, requestNotificationAccess, resolveNotificationNavigation, resolveRiskNotificationChannel, scheduleDeviceNotification } from './platform/native.js';
 import { dismissRingingAlarm, getTrainAlarmSnapshot, initializeTrainAlarms, subscribeTrainAlarms } from './services/trainAlarm.js';
 import { repairItinerary, DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, formatMinutes as fmt, getHighestRiskConnection, getJourneyRiskSummary, mergeServerAlerts, minutesOfDay as mins } from './domain/journey.js';
+import { isMobileSpotViewport } from './domain/liveTrack.js';
 
 const LIVE_POLL_MS = 5 * 60 * 1000;
 const isIndianTrain = t => /^[0-9A-Za-z\s_/-]{1,20}$/.test(String(t || '').trim());
@@ -167,6 +168,12 @@ export default function App(){
    }
    if(nav.tab==='explore'){
     setNotificationsOpen(false);
+    if(nav.train&&isMobileSpotViewport()){
+     if(tab!=='spot')setPreviousTab(tab);
+     setSpotTrain(nav.train);
+     setTab('spot');
+     return;
+    }
     if(nav.train)setTrackSeed(nav.train);
     setTab('explore');
     return;
@@ -477,7 +484,14 @@ export default function App(){
   setMenuOpen(false);
   setNotificationsOpen(false);
   setAssistant(false);
-  setTrackSeed(String(trainNo).trim() || ':picker');
+  const trimmed=String(trainNo||'').trim();
+  if(isMobileSpotViewport()){
+   if(tab!=='spot')setPreviousTab(tab);
+   setSpotTrain(trimmed);
+   setTab('spot');
+   return;
+  }
+  setTrackSeed(trimmed || ':picker');
   setTab('explore');
  };
  const navigateTab=id=>{
@@ -492,7 +506,7 @@ export default function App(){
  const unreadAlerts=alerts.filter(a=>!a.read);
  const hasCriticalAlert=unreadAlerts.some(a=>a.level==='HIGH RISK'||a.level==='MISSED'||a.kind==='delay-surge');
  return <AppShell activeTab={tab} onNavigate={navigateTab} hasRisk={Boolean(activeJourney&&riskSummary.worst.level!=='LOW')} unreadCount={unreadAlerts.length} hasCriticalAlert={hasCriticalAlert} notificationsOpen={notificationsOpen} assistantOpen={assistant} profileOpen={profileOpen} setProfileOpen={setProfileOpen} menuOpen={menuOpen} setMenuOpen={setMenuOpen} onNotifications={toggleNotifications} onToggleMonitoring={()=>setMonitoringEnabled(v=>!v)} monitoringEnabled={monitoringEnabled} onHelp={()=>{setNotificationsOpen(false);setProfileOpen(false);setMenuOpen(false);setAssistant(v=>!v);}}>
- {tab==='spot'?<SpotTrainView initialTrain={spotTrain} activeJourney={activeJourney} onBack={()=>setTab(previousTab==='spot'?'home':previousTab)} onOpenMenu={()=>{setProfileOpen(false);setNotificationsOpen(false);setAssistant(false);setMenuOpen(true);}} onSave={savePlan} onNotify={setAlert}/>:tab==='home'?<HomeView journey={activeJourney} statusData={statusData} monitoringEnabled={monitoringEnabled} onOpenSearch={openSearch} onOpenJourney={openJourney} onSave={savePlan} onNotify={setAlert}/>:tab==='history'?<HistoryView journeys={history}/>:tab==='explore'?<LiveHub initialSearch={searchSeed} onInitialSearchUsed={()=>setSearchSeed('')} initialTrain={trackSeed} onInitialTrainUsed={()=>setTrackSeed('')} activeJourney={activeJourney} onNotify={setAlert} onSave={savePlan}/>:<JourneyDashboard journey={activeJourney} setJourney={setJourney} risk={risk} lastUpdate={lastUpdate} statusData={statusData} alternatives={alternatives} onFindAlternatives={fetchAlternatives} onSelectAlternative={applyAlternative} onSwitchFogTrain={switchFogTrain} previousFogTrain={previousJourneys.at(-1)?.legs?.[0]||null} onUndoFogSwitch={undoFogSwitch} refreshing={refreshing} refreshStatus={refreshStatus} quota={quota} awsInfo={awsInfo} weather={weather} saveHistory={saveHistory} updateLeg={updateLeg} setEditing={setEditing} onOpenPlanner={()=>openSearch('')} onOpenLiveStatus={openSpotTrain} onQuickTrack={quickTrackTrain} quickTracking={quickTracking} onClearJourney={clearJourney} monitoringEnabled={monitoringEnabled}/>}
+ {tab==='spot'?<SpotTrainView initialTrain={spotTrain} activeJourney={activeJourney} onBack={()=>setTab(previousTab==='spot'?'home':previousTab)} onOpenMenu={()=>{setProfileOpen(false);setNotificationsOpen(false);setAssistant(false);setMenuOpen(true);}} onSave={savePlan} onNotify={setAlert}/>:tab==='home'?<HomeView journey={activeJourney} statusData={statusData} monitoringEnabled={monitoringEnabled} onOpenSearch={openSearch} onOpenJourney={openJourney} onOpenSpotTrain={openSpotTrain} onSave={savePlan} onNotify={setAlert}/>:tab==='history'?<HistoryView journeys={history}/>:tab==='explore'?<LiveHub initialSearch={searchSeed} onInitialSearchUsed={()=>setSearchSeed('')} initialTrain={trackSeed} onInitialTrainUsed={()=>setTrackSeed('')} onOpenSpotTrain={openSpotTrain} activeJourney={activeJourney} onNotify={setAlert} onSave={savePlan}/>:<JourneyDashboard journey={activeJourney} setJourney={setJourney} risk={risk} lastUpdate={lastUpdate} statusData={statusData} alternatives={alternatives} onFindAlternatives={fetchAlternatives} onSelectAlternative={applyAlternative} onSwitchFogTrain={switchFogTrain} previousFogTrain={previousJourneys.at(-1)?.legs?.[0]||null} onUndoFogSwitch={undoFogSwitch} refreshing={refreshing} refreshStatus={refreshStatus} quota={quota} awsInfo={awsInfo} weather={weather} saveHistory={saveHistory} updateLeg={updateLeg} setEditing={setEditing} onOpenPlanner={()=>openSearch('')} onOpenLiveStatus={openSpotTrain} onQuickTrack={quickTrackTrain} quickTracking={quickTracking} onClearJourney={clearJourney} monitoringEnabled={monitoringEnabled}/>}
  {editing&&<JourneyEditor journey={activeJourney} onSave={draft=>setJourney(draft)} onClose={()=>setEditing(false)}/>}{alarmState.ringingAlarm&&<div className="alarm-ringing-banner" role="alertdialog" aria-live="assertive" aria-label="Station approach alarm"><div className="alarm-ringing-info"><BellRing size={18}/><div><b>Train {alarmState.ringingAlarm.train} approaching {alarmState.ringingAlarm.stopName} ({alarmState.ringingAlarm.stopCode})</b><small>{alarmState.ringingAlarm.minutesBefore} min before scheduled arrival · Loud train alert</small></div></div><button type="button" className="alarm-stop-btn" onClick={dismissRingingAlarm}>Stop alarm</button></div>}{alert&&<div className="toast"><Check size={15}/>{alert}<button onClick={()=>setAlert('')}><X size={14}/></button></div>}<NotificationCenter open={notificationsOpen} onClose={()=>setNotificationsOpen(false)} alerts={alerts} onMarkAllRead={()=>setAlerts(prev=>prev.map(a=>a.read?a:{...a,read:true}))} onClear={()=>setAlerts([])} prefs={notifyPrefs} onUpdatePrefs={setNotifyPrefs} permission={permission} pushStatus={pushStatus} onEnablePermission={enableNotifications} onSendTest={sendTestNotification} onOpenSummary={openAlertSummary} awsInfo={awsInfo} passengerPhone={passengerPhone} onSavePhone={saveCloudPhone} onTestSms={sendTestSms}/><TravelAssistant open={assistant} mode={assistantMode} onChangeMode={setAssistantMode} onClose={()=>setAssistant(false)} journey={activeJourney} riskSummary={riskSummary} statusData={statusData} weather={weather} alternatives={alternatives} alerts={alerts} onAction={handleAssistantAction}/></AppShell>
 }
 

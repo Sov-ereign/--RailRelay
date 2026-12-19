@@ -9,6 +9,7 @@ import {
   formatClock12,
   formatJourneyDateChip,
   formatRelativeTime,
+  isMobileSpotViewport,
   matchGpsToRoute,
   projectPointToSegmentKm,
   resolveApiPosition,
@@ -291,6 +292,16 @@ describe('LiveTrackView markup', () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+describe('isMobileSpotViewport responsive routing threshold', () => {
+  it('uses separate Spot Train screen at <= 760px and keeps desktop inline above 760px', () => {
+    assert.equal(isMobileSpotViewport(null), false);
+    assert.equal(isMobileSpotViewport({ matchMedia: q => ({ matches: q === '(max-width: 760px)' }) }), true);
+    assert.equal(isMobileSpotViewport({ matchMedia: () => ({ matches: false }) }), false);
+    assert.equal(isMobileSpotViewport({ innerWidth: 760 }), true);
+    assert.equal(isMobileSpotViewport({ innerWidth: 761 }), false);
   });
 });
 
@@ -613,5 +624,15 @@ describe('LiveTrackView station coordinate loader', () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+describe('isMobileSpotViewport responsive routing threshold', () => {
+  it('uses separate Spot Train screen at <= 760px and keeps desktop inline above 760px', () => {
+    assert.equal(isMobileSpotViewport(null), false);
+    assert.equal(isMobileSpotViewport({ matchMedia: q => ({ matches: q === '(max-width: 760px)' }) }), true);
+    assert.equal(isMobileSpotViewport({ matchMedia: () => ({ matches: false }) }), false);
+    assert.equal(isMobileSpotViewport({ innerWidth: 760 }), true);
+    assert.equal(isMobileSpotViewport({ innerWidth: 761 }), false);
   });
 });

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./public/images/railrelay-logo-full.png" alt="RailRelay — Connecting Transit" width="320" />
+</p>
+
 # 🚆 RailRelay
 
 ### Your journey, with a little more certainty.
@@ -191,7 +195,8 @@ tests/               Node test files for journey, location, and integrations
 
 The dashboard starts with no static demo trip. On **My journey**, you can:
 - **Track a train right now:** enter a supported RailRadar train identifier to pull its live route, stops, platform, delay, next halt, and ETA.
-- **Open journey planner:** search origin and destination stations (`CODE · Station name`), compare direct and multi-leg connecting itineraries, and save one to the dashboard.
+- **Open journey planner:** search origin and destination stations (`CODE · Station name`), toggle **Catchable now** for today's remaining trains (IST), compare direct and delay-aware `X → Y → Z` connecting itineraries (ranked by earliest physical-clock arrival and shortest non-backtracking hub), and save one to the dashboard.
+- **Station arrival alarms:** set persistent arrival reminders (`5m`, `10m`, `15m`, or `30m` before your destination or selected intermediate stop) using RailRelay's loud `.wav` alert across web and Capacitor Android/iOS (`railrelay_station_alarms_v2`).
 - **Enter manually:** build or edit legs with custom station names, times, and transfer buffers.
 
 When monitoring is active (`MONITORING` toggle in the header), the dashboard polls `GET /api/status` every 5 minutes while visible and refreshes on return to the foreground. The backend caches provider responses to conserve API quota. Delays and platforms automatically recalculate connection risk and update the chronological **Journey timeline**.

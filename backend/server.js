@@ -915,6 +915,49 @@ export function createApp({
     }
   }, 'assistant'));
 
+  appInstance.use((err, _req, res, next) => {
+    if (res.headersSent) return next(err);
+
+    if (err instanceof URIError || err?.name === 'URIError') {
+      return res.status(400).json({
+        error: 'Malformed URL or percent-encoding.',
+        code: 'INVALID_URL',
+      });
+    }
+
+    const rawStatus = Number(err?.status ?? err?.statusCode);
+    const httpStatus = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 500;
+
+    if (
+      err?.type === 'entity.parse.failed' ||
+      (err instanceof SyntaxError && httpStatus === 400 && err !== null && 'body' in err)
+    ) {
+      return res.status(400).json({
+        error: 'Invalid JSON request body.',
+        code: 'INVALID_JSON',
+      });
+    }
+
+    if (err?.type === 'entity.too.large' || httpStatus === 413) {
+      return res.status(413).json({
+        error: 'Request payload is too large.',
+        code: 'PAYLOAD_TOO_LARGE',
+      });
+    }
+
+    if (httpStatus >= 400 && httpStatus < 500) {
+      return res.status(httpStatus).json({
+        error: 'Invalid request.',
+        code: 'BAD_REQUEST',
+      });
+    }
+
+    return res.status(httpStatus).json({
+      error: 'Internal server error.',
+      code: 'INTERNAL_ERROR',
+    });
+  });
+
   return appInstance;
 }
 

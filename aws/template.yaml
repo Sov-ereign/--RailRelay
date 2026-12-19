@@ -60,6 +60,7 @@ Globals:
     MemorySize: 256
     Environment:
       Variables:
+        NODE_ENV: 'production'
         DYNAMODB_TABLE: !Ref RailRelayTable
         SNS_TOPIC_ARN: !Ref RailRelayAlertsTopic
         SNS_SMS_ENABLED: !Ref SnsSmsEnabled

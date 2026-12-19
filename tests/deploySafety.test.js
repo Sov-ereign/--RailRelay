@@ -1390,3 +1390,12 @@ test('SAM template uses esbuild bundling and .npmignore excludes secrets and mob
   assert.equal(/^ui\/?\s*$/m.test(npmignore), false, '.npmignore must not exclude ui/domain/journey.js');
   assert.equal(/^ui\/domain\/?/m.test(npmignore), false, '.npmignore must not exclude ui/domain/');
 });
+
+test('SAM template and deploy.mjs configure NODE_ENV=production for AWS Lambdas', () => {
+  const template = readFileSync(new URL('../aws/template.yaml', import.meta.url), 'utf8');
+  assert.match(template, /Globals:[\s\S]*?Environment:[\s\S]*?Variables:[\s\S]*?NODE_ENV:\s*'production'/);
+
+  const deployScript = readFileSync(new URL('../aws/deploy.mjs', import.meta.url), 'utf8');
+  assert.match(deployScript, /const monitorEnv = \{[\s\S]*?NODE_ENV:\s*'production'/);
+  assert.match(deployScript, /const apiEnv = \{\s*\n\s*\.\.\.monitorEnv,/);
+});

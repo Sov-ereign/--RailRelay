@@ -671,6 +671,7 @@ async function ensureHttpApi(apiLambdaArn, accountId) {
   GetIntegrationsCommand,
   GetRoutesCommand,
   GetStagesCommand,
+  UpdateStageCommand,
   UpdateIntegrationCommand
  } = apigwSdk;
  const apiName = 'RailRelayHttpApi';
@@ -714,11 +715,24 @@ async function ensureHttpApi(apiLambdaArn, accountId) {
  }
 
  const stages = await apigw.send(new GetStagesCommand({ ApiId: apiId }));
- if (!(stages.Items || []).some(s => s.StageName === '$default')) {
+ const defaultStage = (stages.Items || []).find(s => s.StageName === '$default');
+ const defaultRouteSettings = {
+  ...(defaultStage?.DefaultRouteSettings || {}),
+  ThrottlingRateLimit: 20,
+  ThrottlingBurstLimit: 40
+ };
+ if (!defaultStage) {
   await apigw.send(new CreateStageCommand({
    ApiId: apiId,
    StageName: '$default',
-   AutoDeploy: true
+   AutoDeploy: true,
+   DefaultRouteSettings: defaultRouteSettings
+  }));
+ } else {
+  await apigw.send(new UpdateStageCommand({
+   ApiId: apiId,
+   StageName: '$default',
+   DefaultRouteSettings: defaultRouteSettings
   }));
  }
 

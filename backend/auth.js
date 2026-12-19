@@ -226,7 +226,6 @@ export function resolveClientIp(req) {
 }
 
 export const DEFAULT_MAX_LOCAL_BUCKETS = 2000;
-const LOCAL_BUCKET_EXPIRY_SWEEP_LIMIT = 64;
 
 /**
  * Expand a valid IPv6 address (including IPv4-embedded forms like `::ffff:192.0.2.1`)
@@ -329,20 +328,24 @@ function consumeLocalBucket(localBuckets, bucketId, windowMs, maxRequests, maxBu
   }
 
   if (localBuckets.size >= maxBuckets) {
-    // Remove expired entries first using a bounded sweep (never an unbounded O(N) scan).
-    let checked = 0;
+    // The map has a hard cap, so a full sweep is bounded by maxBuckets.
+    // Never evict a live bucket: doing so lets callers regain quota by cycling keys.
+    let earliestExpiry = Infinity;
     for (const [entryKey, entryVal] of localBuckets) {
       if (entryVal.expiresAt <= now) {
         localBuckets.delete(entryKey);
+      } else {
+        earliestExpiry = Math.min(earliestExpiry, entryVal.expiresAt);
       }
-      checked += 1;
-      if (checked >= LOCAL_BUCKET_EXPIRY_SWEEP_LIMIT) break;
     }
-    // If still at capacity, evict the oldest insertion-ordered entries.
-    while (localBuckets.size >= maxBuckets) {
-      const oldestKey = localBuckets.keys().next().value;
-      if (oldestKey === undefined) break;
-      localBuckets.delete(oldestKey);
+
+    if (localBuckets.size >= maxBuckets) {
+      return {
+        allowed: false,
+        capacityExceeded: true,
+        remaining: 0,
+        retryAfterSeconds: Math.max(1, Math.ceil((earliestExpiry - now) / 1000)),
+      };
     }
   }
 
@@ -388,6 +391,11 @@ export function createRateLimiter({
 
     res.setHeader('X-RateLimit-Limit', String(maxRequests));
     res.setHeader('X-RateLimit-Remaining', String(result.remaining));
+
+    if (result.capacityExceeded) {
+      res.setHeader('Retry-After', String(result.retryAfterSeconds));
+      return res.status(503).json({ error: 'Rate limiter temporarily at capacity. Please try again later.' });
+    }
 
     if (!result.allowed) {
       res.setHeader('Retry-After', String(result.retryAfterSeconds));

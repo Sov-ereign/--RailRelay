@@ -69,6 +69,45 @@ function openMeteoBody({ code = 45, humidity = 99, visibility = [400, 3600] } = 
 }
 
 describe('RailRadar integration', () => {
+ it('expires old cache entries and cleans them before inserting new results', async () => {
+  let currentMs = fixedNow;
+  let calls = 0;
+  const client = createRailRadarClient({
+   apiKey: 'test-key',
+   cacheMs: 100,
+   cacheMaxEntries: 2,
+   now: () => currentMs,
+   fetchImpl: async () => jsonResponse({ success: true, calls: ++calls }),
+  });
+
+  await client.rail('/cache/a');
+  await client.rail('/cache/b');
+  currentMs += 101;
+  await client.rail('/cache/c');
+  await client.rail('/cache/d');
+  assert.equal((await client.rail('/cache/c'))._cached, true);
+  assert.equal((await client.rail('/cache/d'))._cached, true);
+  assert.equal(calls, 4, 'expired entries should be removed before fresh entries are added');
+ });
+
+ it('bounds cache size and evicts the least recently used entry', async () => {
+  let calls = 0;
+  const client = createRailRadarClient({
+   apiKey: 'test-key',
+   cacheMaxEntries: 2,
+   fetchImpl: async () => jsonResponse({ success: true, calls: ++calls }),
+  });
+
+  await client.rail('/cache/a');
+  await client.rail('/cache/b');
+  assert.equal((await client.rail('/cache/a'))._cached, true, 'access should refresh A recency');
+  await client.rail('/cache/c');
+  assert.equal((await client.rail('/cache/a'))._cached, true, 'frequently accessed A should remain cached');
+  assert.equal((await client.rail('/cache/c'))._cached, true);
+  assert.equal((await client.rail('/cache/b'))._cached, false, 'least recently used B should be evicted');
+  assert.equal(calls, 4, 'three unique requests must not grow a two-entry cache');
+ });
+
  it('sends a backend Bearer key and maps live location, delay, next halt ETA, freshness, and quota', async () => {
   let requestedUrl;
   let authorization;

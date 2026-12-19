@@ -129,9 +129,11 @@ export function createRailRadarClient({
  apiKey = process.env.RAILRADAR_API_KEY,
  fallbackApiKey = process.env.RAILRADAR_FALLBACK_API_KEY,
  cacheMs = Number(process.env.RAILRADAR_CACHE_MS || 180000),
+ cacheMaxEntries = Number(process.env.RAILRADAR_CACHE_MAX_ENTRIES || 500),
  fetchImpl = globalThis.fetch,
  now = Date.now,
 } = {}) {
+ const maxCacheEntries = Number.isInteger(cacheMaxEntries) && cacheMaxEntries > 0 ? cacheMaxEntries : 500;
  const cache = new Map();
  const cooldownUntil = new Map();
  let quota = null;
@@ -221,13 +223,20 @@ export function createRailRadarClient({
   const url = buildSafeRailRadarUrl(path, options.query);
   const keys = orderedKeys(options.apiKey);
   if (!keys.length) throw createApiError('RailRadar API key is not configured.', { status: 503, code: 'UNCONFIGURED' });
+  const currentMs = now();
+  for (const [key, entry] of cache) {
+   if (currentMs >= entry.expiresAt) cache.delete(key);
+  }
   const cacheKey = options.body
    ? `${options.method || 'GET'}:${url.toString()}:${JSON.stringify(options.body)}`
    : `${options.method || 'GET'}:${url.toString()}`;
   const cached = cache.get(cacheKey);
-  if (!options.bypassCache && cached && now() - cached.time < (options.cacheMsOverride || cacheMs)) {
+  if (!options.bypassCache && cached && currentMs < cached.expiresAt) {
+   cache.delete(cacheKey);
+   cache.set(cacheKey, cached);
    return { ...cached.body, _cached: true, _cachedAt: cached.time, _quota: quota };
   }
+  if (cached) cache.delete(cacheKey);
 
   const primaryKey = resolveKeys(options.apiKey)[0];
   let lastError = null;
@@ -237,7 +246,9 @@ export function createRailRadarClient({
     const body = await requestOnce(url, keyToUse, options);
     cooldownUntil.delete(keyToUse);
     const timestamp = now();
-    cache.set(cacheKey, { time: timestamp, body });
+    const ttl = options.cacheMsOverride || cacheMs;
+    while (cache.size >= maxCacheEntries) cache.delete(cache.keys().next().value);
+    cache.set(cacheKey, { time: timestamp, expiresAt: timestamp + ttl, body });
     return { ...body, _cached: false, _cachedAt: timestamp, _quota: quota, _usedFallback: Boolean(primaryKey && keyToUse !== primaryKey) };
    } catch (err) {
     lastError = err;

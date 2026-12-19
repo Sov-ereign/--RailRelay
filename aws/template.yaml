@@ -55,6 +55,10 @@ Conditions:
   SmsEnabled: !Equals [!Ref SnsSmsEnabled, 'true']
 
 Globals:
+  HttpApi:
+    DefaultRouteSettings:
+      ThrottlingRateLimit: 20
+      ThrottlingBurstLimit: 40
   Function:
     Runtime: nodejs22.x
     Timeout: 20

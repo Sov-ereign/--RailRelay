@@ -223,6 +223,14 @@ export function createApp({
       .map(x => x.trim())
       .filter(Boolean)
   );
+  const parseLimit = (override, envValue, fallback) => {
+    const val = override ?? envValue;
+    const n = Number(val);
+    return Number.isInteger(n) && n >= 1 ? n : fallback;
+  };
+  const limitWindowMs = parseLimit(rateLimits.windowMs, process.env.RL_WINDOW_MS, 60000);
+  const ipKeyFn = req => normalizeIpForRateLimit(resolveClientIp(req));
+  const apiIpRateLimit = createRateLimiter({ store, windowMs: limitWindowMs, maxRequests: parseLimit(rateLimits.apiIpMax, process.env.RL_API_IP_MAX, 120), keyPrefix: 'api-ip', keyFn: ipKeyFn });
 
   appInstance.use((req, res, next) => {
     const origin = req.headers.origin;
@@ -235,6 +243,8 @@ export function createApp({
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
   });
+  // Count API traffic before parsing bodies so malformed payloads share the same IP ceiling.
+  appInstance.use('/api', apiIpRateLimit);
   appInstance.use(express.json({ limit: '64kb' }));
 
   const { rail, fetchTrainLiveStatus, cacheMs } = railClient;
@@ -263,15 +273,12 @@ export function createApp({
   const requireBodyJourneyOwner = createJourneyOwnershipMiddleware({ store, allowCreate: false, idSource: 'body' });
   const requireMonitorAuth = createMonitorAuthMiddleware({ getSecret: getMonitorSecret });
 
-  const parseLimit = (override, envValue, fallback) => {
-    const val = override ?? envValue;
-    const n = Number(val);
-    return Number.isInteger(n) && n >= 1 ? n : fallback;
-  };
-  const limitWindowMs = parseLimit(rateLimits.windowMs, process.env.RL_WINDOW_MS, 60000);
-  const ipKeyFn = req => normalizeIpForRateLimit(resolveClientIp(req));
   const when = (predicate, middleware) => (req, res, next) =>
     predicate(req) ? middleware(req, res, next) : next();
+
+  // Shared ceiling across every API route prevents route changes and rotating
+  // device IDs from bypassing aggregate per-client request limits.
+  const alertIpRateLimit = createRateLimiter({ store, windowMs: 3600000, maxRequests: parseLimit(rateLimits.alertIpMax, process.env.RL_ALERT_IP_MAX, 120), keyPrefix: 'alert-ip', keyFn: ipKeyFn });
 
   const registerRateLimit = createRateLimiter({ store, windowMs: limitWindowMs, maxRequests: parseLimit(rateLimits.registerMax, process.env.RL_REGISTER_IP_MAX, 15), keyPrefix: 'dev-reg', keyFn: ipKeyFn });
   const deviceWriteRateLimit = createRateLimiter({ store, windowMs: limitWindowMs, maxRequests: parseLimit(rateLimits.deviceWriteMax, process.env.RL_DEVICE_WRITE_MAX, 40), keyPrefix: 'dev-write' });
@@ -812,7 +819,7 @@ export function createApp({
     res.json({ journeyId: req.params.id, deviceId: req.deviceAuth.deviceId, subscribed: false });
   }, 'store'));
 
-  appInstance.post('/api/alerts', requireDeviceAuth, alertNotifyRateLimit, requireBodyJourneyOwner, route(async (req, res) => {
+  appInstance.post('/api/alerts', alertIpRateLimit, requireDeviceAuth, alertNotifyRateLimit, requireBodyJourneyOwner, route(async (req, res) => {
     const { journeyId, status, message, title, kind, notify } = req.body || {};
     if (!journeyId || !status) return res.status(400).json({ error: 'journeyId and status are required' });
     const text = String(message || '').slice(0, 500);

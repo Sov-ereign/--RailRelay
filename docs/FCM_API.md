@@ -310,7 +310,8 @@ Sent to `https://fcm.googleapis.com/v1/projects/{projectId}/messages:send` using
     "token": "<device_fcm_token>",
     "notification": {
       "title": "RailRelay: High connection risk at New Delhi",
-      "body": "HIGH RISK: only 5 min to change (buffer 8 min)."
+      "body": "HIGH RISK: only 5 min to change (buffer 8 min).",
+      "image": "https://rail-relay.vercel.app/images/railrelay-logo.png"
     },
     "data": {
       "journeyId": "trip-123",
@@ -326,6 +327,9 @@ Sent to `https://fcm.googleapis.com/v1/projects/{projectId}/messages:send` using
       "ttl": "3600s",
       "notification": {
         "channel_id": "railrelay_risk_critical",
+        "icon": "ic_stat_railrelay",
+        "color": "#1E88FF",
+        "image": "https://rail-relay.vercel.app/images/railrelay-logo.png",
         "sound": "default",
         "default_light_settings": true
       }
@@ -338,6 +342,9 @@ Sent to `https://fcm.googleapis.com/v1/projects/{projectId}/messages:send` using
         "aps": {
           "sound": "default"
         }
+      },
+      "fcm_options": {
+        "image": "https://rail-relay.vercel.app/images/railrelay-logo.png"
       }
     }
   }

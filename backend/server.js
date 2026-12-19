@@ -12,6 +12,8 @@ import {
   hashDeviceSecret,
   isValidFcmToken,
   isValidPlatform,
+  normalizeIpForRateLimit,
+  resolveClientIp,
 } from './auth.js';
 import { createNotifier, createStore, getAwsStatus } from './aws.js';
 import { createFcmClient } from './fcm.js';
@@ -208,8 +210,13 @@ export function createApp({
   railClient = createRailRadarClient(),
   devicePepper = process.env.DEVICE_SECRET_PEPPER || '',
   getMonitorSecret = () => process.env.MONITOR_TRIGGER_SECRET || '',
+  trustProxyHops = Number(process.env.TRUST_PROXY_HOPS || 0),
+  rateLimits = {},
 } = {}) {
   const appInstance = express();
+  if (Number.isInteger(trustProxyHops) && trustProxyHops > 0) {
+    appInstance.set('trust proxy', trustProxyHops);
+  }
   const corsOrigins = new Set(
     (process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:8100,capacitor://localhost,http://localhost,https://localhost')
       .split(',')
@@ -256,10 +263,44 @@ export function createApp({
   const requireBodyJourneyOwner = createJourneyOwnershipMiddleware({ store, allowCreate: false, idSource: 'body' });
   const requireMonitorAuth = createMonitorAuthMiddleware({ getSecret: getMonitorSecret });
 
-  const registerRateLimit = createRateLimiter({ store, windowMs: 60000, maxRequests: 15, keyPrefix: 'dev-reg', keyFn: req => req.ip || 'unknown' });
-  const deviceWriteRateLimit = createRateLimiter({ store, windowMs: 60000, maxRequests: 40, keyPrefix: 'dev-write' });
-  const alertNotifyRateLimit = createRateLimiter({ store, windowMs: 3600000, maxRequests: 12, keyPrefix: 'alert-notify' });
-  const monitorRateLimit = createRateLimiter({ store, windowMs: 60000, maxRequests: 6, keyPrefix: 'monitor', keyFn: req => req.ip || 'unknown' });
+  const parseLimit = (override, envValue, fallback) => {
+    const val = override ?? envValue;
+    const n = Number(val);
+    return Number.isInteger(n) && n >= 1 ? n : fallback;
+  };
+  const limitWindowMs = parseLimit(rateLimits.windowMs, process.env.RL_WINDOW_MS, 60000);
+  const ipKeyFn = req => normalizeIpForRateLimit(resolveClientIp(req));
+  const when = (predicate, middleware) => (req, res, next) =>
+    predicate(req) ? middleware(req, res, next) : next();
+
+  const registerRateLimit = createRateLimiter({ store, windowMs: limitWindowMs, maxRequests: parseLimit(rateLimits.registerMax, process.env.RL_REGISTER_IP_MAX, 15), keyPrefix: 'dev-reg', keyFn: ipKeyFn });
+  const deviceWriteRateLimit = createRateLimiter({ store, windowMs: limitWindowMs, maxRequests: parseLimit(rateLimits.deviceWriteMax, process.env.RL_DEVICE_WRITE_MAX, 40), keyPrefix: 'dev-write' });
+  const alertNotifyRateLimit = createRateLimiter({ store, windowMs: 3600000, maxRequests: parseLimit(rateLimits.alertNotifyMax, process.env.RL_ALERT_NOTIFY_MAX, 12), keyPrefix: 'alert-notify' });
+  const monitorRateLimit = createRateLimiter({ store, windowMs: limitWindowMs, maxRequests: parseLimit(rateLimits.monitorMax, process.env.RL_MONITOR_IP_MAX, 6), keyPrefix: 'monitor', keyFn: ipKeyFn });
+
+  // Dual IP + device limits for paid / high-amplification routes.
+  // IP limiter runs BEFORE requireDeviceAuth to block scrypt DoS and rotating-device bypass.
+  const assistantWindowMs = parseLimit(rateLimits.assistantWindowMs, process.env.RL_ASSISTANT_WINDOW_MS, limitWindowMs);
+  const assistantIpRateLimit = createRateLimiter({ store, windowMs: assistantWindowMs, maxRequests: parseLimit(rateLimits.assistantIpMax, process.env.RL_ASSISTANT_IP_MAX, 20), keyPrefix: 'assistant-ip', keyFn: ipKeyFn });
+  const assistantDeviceRateLimit = createRateLimiter({ store, windowMs: assistantWindowMs, maxRequests: parseLimit(rateLimits.assistantDeviceMax, process.env.RL_ASSISTANT_DEVICE_MAX, 10), keyPrefix: 'assistant-dev' });
+
+  const coordsWindowMs = parseLimit(rateLimits.coordsWindowMs, process.env.RL_COORDS_WINDOW_MS, limitWindowMs);
+  const coordsIpRateLimit = createRateLimiter({ store, windowMs: coordsWindowMs, maxRequests: parseLimit(rateLimits.coordsIpMax, process.env.RL_COORDS_IP_MAX, 20), keyPrefix: 'coords-ip', keyFn: ipKeyFn });
+  const coordsDeviceRateLimit = createRateLimiter({ store, windowMs: coordsWindowMs, maxRequests: parseLimit(rateLimits.coordsDeviceMax, process.env.RL_COORDS_DEVICE_MAX, 10), keyPrefix: 'coords-dev' });
+
+  const planWindowMs = parseLimit(rateLimits.planWindowMs, process.env.RL_PLAN_WINDOW_MS, limitWindowMs);
+  const planIpRateLimit = createRateLimiter({ store, windowMs: planWindowMs, maxRequests: parseLimit(rateLimits.planIpMax, process.env.RL_PLAN_IP_MAX, 20), keyPrefix: 'plan-ip', keyFn: ipKeyFn });
+  const planDeviceRateLimit = createRateLimiter({ store, windowMs: planWindowMs, maxRequests: parseLimit(rateLimits.planDeviceMax, process.env.RL_PLAN_DEVICE_MAX, 12), keyPrefix: 'plan-dev' });
+
+  const nearbyWindowMs = parseLimit(rateLimits.nearbyWindowMs, process.env.RL_NEARBY_WINDOW_MS, limitWindowMs);
+  const nearbyIpRateLimit = createRateLimiter({ store, windowMs: nearbyWindowMs, maxRequests: parseLimit(rateLimits.nearbyIpMax, process.env.RL_NEARBY_IP_MAX, 20), keyPrefix: 'nearby-ip', keyFn: ipKeyFn });
+  const nearbyDeviceRateLimit = createRateLimiter({ store, windowMs: nearbyWindowMs, maxRequests: parseLimit(rateLimits.nearbyDeviceMax, process.env.RL_NEARBY_DEVICE_MAX, 10), keyPrefix: 'nearby-dev' });
+
+  // Strict IP-keyed limit for cache-bypass flags (`fresh=1`, `authoritative=true`).
+  const cacheBypassWindowMs = parseLimit(rateLimits.cacheBypassWindowMs, process.env.RL_CACHE_BYPASS_WINDOW_MS, limitWindowMs);
+  const cacheBypassIpRateLimit = createRateLimiter({ store, windowMs: cacheBypassWindowMs, maxRequests: parseLimit(rateLimits.cacheBypassIpMax, process.env.RL_CACHE_BYPASS_IP_MAX, 10), keyPrefix: 'cache-bypass-ip', keyFn: ipKeyFn });
+  const limitFreshBypass = when(req => req.query.fresh === '1', cacheBypassIpRateLimit);
+  const limitAuthoritativeBypass = when(req => req.query.authoritative === 'true', cacheBypassIpRateLimit);
 
   appInstance.get('/api/health', (_req, res) => {
     const awsStatus = getAwsStatus();
@@ -373,9 +414,9 @@ export function createApp({
           source: 'railradar',
         });
 
-  appInstance.get('/api/status', route(async (req, res) => res.json(await fetchTrainLiveStatus({ train: req.query.train, fromCode: req.query.fromCode, toCode: req.query.toCode, bypassCache: req.query.fresh === '1' }))));
+  appInstance.get('/api/status', limitFreshBypass, route(async (req, res) => res.json(await fetchTrainLiveStatus({ train: req.query.train, fromCode: req.query.fromCode, toCode: req.query.toCode, bypassCache: req.query.fresh === '1' }))));
   appInstance.get('/api/stations', route(async (req, res) => res.json(await rail('/lookup/search/stations', { query: { q: String(req.query.q || '').slice(0, 100), limit: 10 } }))));
-  appInstance.get('/api/stations/nearby', route(async (req, res) => {
+  appInstance.get('/api/stations/nearby', nearbyIpRateLimit, requireDeviceAuth, nearbyDeviceRateLimit, route(async (req, res) => {
     const latitude = Number(req.query.latitude), longitude = Number(req.query.longitude);
     const radiusKm = Math.min(25, Math.max(1, Number(req.query.radiusKm) || 25));
     if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
@@ -433,7 +474,7 @@ export function createApp({
     }
     return res.json({ ...response, trains: filtered, totalAllDay: trains.length, onlyUpcoming: true, cutoffClock: getIstNow().clock });
   }));
-  appInstance.get('/api/trains/:number/live', validateTrainParam, route(async (req, res) => {
+  appInstance.get('/api/trains/:number/live', validateTrainParam, limitAuthoritativeBypass, route(async (req, res) => {
     const response = await rail(`/trains/${encodeURIComponent(req.params.number)}/live`, { query: { authoritative: req.query.authoritative || 'true' }, bypassCache: req.query.authoritative === 'true' });
     const data = response.data || response;
     const lastUpdatedAt = data.lastUpdatedAt || response.meta?.timestamp || null;
@@ -445,7 +486,7 @@ export function createApp({
   appInstance.get('/api/trains/:number/coaches', validateTrainParam, route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/coaches`))));
   appInstance.get('/api/stations/:code/live', route(async (req, res) => res.json(await rail(`/stations/${encodeURIComponent(req.params.code)}/live`, { query: { hours: req.query.hours || 4 } }))));
   appInstance.get('/api/stations/:code/trains', route(async (req, res) => res.json(await rail(`/stations/${encodeURIComponent(req.params.code)}/trains`))));
-  appInstance.post('/api/stations/coordinates', route(async (req, res) => {
+  appInstance.post('/api/stations/coordinates', coordsIpRateLimit, requireDeviceAuth, coordsDeviceRateLimit, route(async (req, res) => {
     const rawStations = Array.isArray(req.body?.stations) ? req.body.stations : [];
     const seen = new Set();
     const requested = [];
@@ -497,7 +538,7 @@ export function createApp({
     const unresolved = requested.filter(st => !coords[st.code]).map(st => st.code);
     res.json({ available: Object.keys(coords).length > 0, coords, unresolved, source: hasRailKey ? 'railradar' : 'unconfigured' });
   }));
-  appInstance.post('/api/journeys/plan', route(async (req, res) => {
+  appInstance.post('/api/journeys/plan', planIpRateLimit, requireDeviceAuth, planDeviceRateLimit, route(async (req, res) => {
     const body = req.body || {};
     let response = null, planError = null;
     try {
@@ -576,7 +617,7 @@ export function createApp({
     return (exact || list[0])?.code || null;
   }
 
-  appInstance.get('/api/alternatives', route(async (req, res) => {
+  appInstance.get('/api/alternatives', limitFreshBypass, route(async (req, res) => {
     const hasRailKey = typeof railClient.hasApiKey === 'function' ? railClient.hasApiKey() : Boolean(process.env.RAILRADAR_API_KEY);
     if (!hasRailKey) return res.json({ available: false, source: 'unconfigured', message: 'RailRadar API key is not configured.', alternatives: [] });
     const rawFrom = String(req.query.from || '').trim(), rawTo = String(req.query.to || '').trim();
@@ -777,7 +818,7 @@ export function createApp({
     }));
   }, 'monitor'));
 
-  appInstance.post('/api/assistant', route(async (req, res) => {
+  appInstance.post('/api/assistant', assistantIpRateLimit, requireDeviceAuth, assistantDeviceRateLimit, route(async (req, res) => {
     const { mode = 'briefing', question = '', journey = {}, riskSummary = {}, statusData = null, weather = null, alternatives = null, alerts: alertList = [] } = req.body || {};
     const safeMode = ['briefing', 'alerts', 'chat'].includes(mode) ? mode : 'briefing';
     const safeQuestion = String(question || '').trim().slice(0, 300);

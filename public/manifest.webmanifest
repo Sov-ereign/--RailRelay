@@ -1,0 +1,23 @@
+{
+  "name": "RailRelay",
+  "short_name": "RailRelay",
+  "description": "Connecting transit, live train delays, and connection risk alerts.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0B111F",
+  "theme_color": "#0B111F",
+  "icons": [
+    {
+      "src": "/images/railrelay-logo-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/images/railrelay-logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -43,8 +43,10 @@ a{color:inherit}
 .main{position:relative;width:100%;min-height:100vh;min-height:100dvh;padding-bottom:112px}
 .layout-home .main,.layout-spot .main{height:100vh;height:100dvh;min-height:0;padding-bottom:0;overflow:hidden}
 .topbar{position:sticky;top:0;z-index:8;min-height:76px;padding:12px clamp(16px,3.3vw,38px);display:flex;align-items:center;justify-content:space-between;gap:16px;background:linear-gradient(108deg,#1b286b,#29347e);color:#fff;box-shadow:0 5px 18px rgba(25,34,97,.15)}
-.brand{display:inline-flex;align-items:center;gap:9px;color:#fff;text-decoration:none;font:700 19px Manrope,sans-serif;white-space:nowrap}
+.brand{display:inline-flex;align-items:center;gap:10px;color:#fff;text-decoration:none;font:700 19px Manrope,sans-serif;white-space:nowrap}
 .brand-mark{display:grid;place-items:center;color:#fff}
+.brand-mark-logo{width:34px;height:34px;border-radius:10px;overflow:hidden;border:1px solid rgba(255,255,255,.22);box-shadow:0 3px 10px rgba(7,12,28,.35);background:#0b111f;flex:0 0 auto}
+.brand-mark-logo img{width:100%;height:100%;object-fit:cover;display:block}
 .brand-sparkle{color:#f8d66e;fill:#f8d66e}
 .screen-title{display:flex;align-items:center;gap:12px;min-width:0;flex:1;justify-content:center}
 .screen-title h1{margin:0;color:#fff;font:700 18px Manrope,sans-serif;letter-spacing:-.25px;white-space:nowrap}
@@ -101,7 +103,7 @@ a{color:inherit}
 .nav-drawer{width:min(330px,88vw);height:100%;padding:calc(18px + env(safe-area-inset-top, 0px)) 16px calc(22px + env(safe-area-inset-bottom, 0px));display:flex;flex-direction:column;gap:14px;overflow-y:auto;background:linear-gradient(170deg,#121d47 0%,#1a2a64 52%,#22357a 100%);color:#f2f6ff;border-left:1px solid rgba(202,222,255,.2);box-shadow:-16px 0 48px rgba(7,12,38,.42)}
 .nav-drawer-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-bottom:14px;border-bottom:1px solid rgba(202,222,255,.16)}
 .nav-drawer-brand{display:flex;align-items:center;gap:10px}
-.nav-drawer-brand .brand-mark{width:38px;height:38px;border-radius:12px;background:rgba(216,232,255,.14);border:1px solid rgba(216,232,255,.22);color:#e9f1ff}
+.nav-drawer-brand .brand-mark{width:40px;height:40px;border-radius:12px;background:#0b111f;border:1px solid rgba(216,232,255,.24);color:#e9f1ff}
 .nav-drawer-brand b{display:block;font:700 17px/1.1 Manrope,sans-serif;color:#fff}
 .nav-drawer-brand small{display:block;margin-top:2px;font-size:11px;color:rgba(208,224,255,.78)}
 .nav-drawer-list{display:flex;flex-direction:column;gap:7px}

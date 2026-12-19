@@ -778,6 +778,7 @@ async function main() {
   console.log('IAM Role ready:', roleArn);
 
   const monitorEnv = {
+   NODE_ENV: 'production',
    DYNAMODB_TABLE: tableName,
    SNS_TOPIC_ARN: topicArn,
    SNS_SMS_ENABLED: process.env.SNS_SMS_ENABLED,

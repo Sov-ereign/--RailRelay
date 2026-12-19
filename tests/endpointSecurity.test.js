@@ -806,3 +806,130 @@ test('all five station-code route groups reject traversal and malformed inputs w
     await srv.close();
   }
 });
+
+function rawRequest(baseUrl, method, path, body = undefined, headers = {}) {
+  const url = new URL(baseUrl);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: url.hostname, port: url.port, method, path, headers },
+      res => {
+        let data = '';
+        res.on('data', chunk => {
+          data += chunk;
+        });
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode,
+            contentType: String(res.headers['content-type'] || ''),
+            rawBody: data,
+          });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
+
+test('centralized Express error handler returns safe JSON for malformed URLs, invalid JSON, and oversized payloads', async () => {
+  const railClient = makeFakeRailClient();
+  const app = createApp({
+    store: createStore(),
+    fcm: createFcmClient({ credentials: null }),
+    railClient,
+    devicePepper: 'pepper-json-errors',
+    getMonitorSecret: () => 'monitor-secret-json-errors',
+  });
+  const srv = await startTestServer(app);
+
+  try {
+    const assertSafeJsonError = (res, expectedStatus, expectedCode, expectedError) => {
+      assert.equal(res.status, expectedStatus);
+      assert.match(res.contentType, /^application\/json\b/i);
+      const parsed = JSON.parse(res.rawBody);
+      assert.equal(parsed.code, expectedCode);
+      assert.equal(parsed.error, expectedError);
+      assert.doesNotMatch(
+        res.rawBody,
+        /<!DOCTYPE|<html|<pre>|URIError|SyntaxError|PayloadTooLargeError|raw-body|body-parser|node_modules|stack|\/home\//i,
+        `Response must not leak internals: ${res.rawBody}`
+      );
+    };
+
+    // 1. Malformed percent-encoded URLs
+    assertSafeJsonError(
+      await rawRequest(srv.baseUrl, 'GET', '/api/stations/%ZZ/live'),
+      400,
+      'INVALID_URL',
+      'Malformed URL or percent-encoding.'
+    );
+    assertSafeJsonError(
+      await rawRequest(srv.baseUrl, 'GET', '/api/stations/%c0%ae%c0%ae/live'),
+      400,
+      'INVALID_URL',
+      'Malformed URL or percent-encoding.'
+    );
+
+    // 2. Malformed JSON request body
+    const badJsonRes = await rawRequest(
+      srv.baseUrl,
+      'POST',
+      '/api/devices/register',
+      '{bad-json-secret-marker',
+      { 'content-type': 'application/json' }
+    );
+    assertSafeJsonError(badJsonRes, 400, 'INVALID_JSON', 'Invalid JSON request body.');
+    assert.ok(!badJsonRes.rawBody.includes('bad-json-secret-marker'));
+
+    // 3. Oversized JSON payload (>64kb limit)
+    assertSafeJsonError(
+      await rawRequest(
+        srv.baseUrl,
+        'POST',
+        '/api/devices/register',
+        JSON.stringify({ platform: 'web', pad: 'x'.repeat(70000) }),
+        { 'content-type': 'application/json' }
+      ),
+      413,
+      'PAYLOAD_TOO_LARGE',
+      'Request payload is too large.'
+    );
+
+    // 4. Generic 4xx parser error (unsupported content-encoding)
+    assertSafeJsonError(
+      await rawRequest(
+        srv.baseUrl,
+        'POST',
+        '/api/devices/register',
+        '{}',
+        { 'content-type': 'application/json', 'content-encoding': 'bogus' }
+      ),
+      415,
+      'BAD_REQUEST',
+      'Invalid request.'
+    );
+
+    assert.equal(railClient.calls.length, 0, 'Error-handler rejections must trigger zero upstream calls');
+
+    // 5. Valid existing API requests continue to work normally
+    const health = await fetch(`${srv.baseUrl}/api/health`);
+    assert.equal(health.status, 200);
+    assert.equal((await health.json()).ok, true);
+
+    const reg = await fetch(`${srv.baseUrl}/api/devices/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ platform: 'web' }),
+    });
+    assert.equal(reg.status, 201);
+    const regBody = await reg.json();
+    assert.ok(regBody.deviceId && regBody.deviceSecret);
+
+    const live = await fetch(`${srv.baseUrl}/api/stations/NDLS/live`);
+    assert.equal(live.status, 200);
+    assert.equal(railClient.calls.length, 1);
+  } finally {
+    await srv.close();
+  }
+});

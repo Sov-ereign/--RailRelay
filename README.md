@@ -233,3 +233,7 @@ Optionally configure `GeminiApiKey`, `AlertEmail`, and `MonitorScheduleExpressio
 ## Station weather and fog details
 
 The dashboard requests Open-Meteo conditions for each distinct station in the active journey: temperature, feels-like temperature, relative humidity, visibility, WMO condition, wind speed, and precipitation. The backend resolves journey station codes through the local station directory and passes those station coordinates to Open-Meteo; it does not substitute the passenger's location or use city-name geocoding. Current conditions and station coordinates are cached for ten minutes. The journey-date hourly forecast is shown when Open-Meteo provides it (up to 16 forecast days); otherwise the UI explains that it is unavailable. Fog alerts use WMO fog codes 45/48, and poor-visibility alerts use the returned visibility value. Conditions are nearby estimates and do not imply a train delay.
+
+### Train name suggestions
+
+The browser loads a local directory of train numbers and names from [RailRaag timetable metadata](https://github.com/shwetankg07/RailRaag/blob/main/public/data/trains-meta.json) ([data notices](https://github.com/shwetankg07/RailRaag/blob/main/LICENSE)). Suggestions are a snapshot. Select a service by number to fetch current NTES data. Trains missing from the directory can still be entered by number.

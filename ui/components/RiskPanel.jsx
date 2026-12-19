@@ -73,7 +73,7 @@ export default function RiskPanel({ risk, journey, onOpenLiveStatus }) {
           <div className="backup-service">
             <div>
               <b>{next.departure}</b>
-              <small>BOOKED</small>
+              <small>BOOKED{next.boardingDate && ` · ${next.boardingDate}`}</small>
             </div>
             <i />
             <div>

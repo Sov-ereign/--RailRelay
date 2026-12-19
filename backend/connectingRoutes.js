@@ -3,7 +3,8 @@ import { isValidTrainIdentifier, normalizeStationCode } from './ntes.js';
 const STATION_TRAINS_CACHE_MS = 30 * 60 * 1000;
 const ROUTE_CACHE_MS = 24 * 60 * 60 * 1000;
 const BETWEEN_CACHE_MS = 10 * 60 * 1000;
-const MAX_HUBS_TO_QUERY = 3;
+const MAX_HUBS_TO_QUERY = 7;
+const PRIMARY_HUBS = 3;
 const MAX_ITINERARIES = 12;
 const PREFERRED_MAX_WAIT_MINUTES = 240;
 const MAX_WAIT_MINUTES = 360;
@@ -99,20 +100,11 @@ function stopName(stop) {
   return String(stop?.stationName || stop?.station?.name || stop?.name || stopCode(stop) || '').trim();
 }
 
-function haversineKm(a, b) {
-  if (!a || !b) return null;
-  const lat1 = Number(a.lat ?? a.latitude);
-  const lon1 = Number(a.lng ?? a.lon ?? a.longitude);
-  const lat2 = Number(b.lat ?? b.latitude);
-  const lon2 = Number(b.lng ?? b.lon ?? b.longitude);
-  if (![lat1, lon1, lat2, lon2].every(Number.isFinite)) return null;
-  const toRad = d => (d * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const sinLat = Math.sin(dLat / 2);
-  const sinLon = Math.sin(dLon / 2);
-  const x = sinLat * sinLat + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * sinLon * sinLon;
-  return 6371 * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+const weekdays = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+function runsOn(days, day) {
+  if (!days || !Number.isInteger(day)) return true;
+  const tokens = String(days).toLowerCase().split(',').map(d => d.trim().slice(0, 3));
+  return !tokens.every(d => weekdays.includes(d)) || tokens.includes(weekdays[day % 7]);
 }
 
 function computeWaitMinutes(arrTime, depTime) {
@@ -331,14 +323,15 @@ export function buildConnectingItineraries({
   minDepartureMinutes = null,
   prioritizeEarliestArrival = false,
 }) {
+  const weekday = new Date(date).getUTCDay();
   const firstLegs = leg1Trains
+    .filter(raw => runsOn(raw?.daysOfRun, weekday))
     .map(raw => normalizeBetweenLeg(raw, fromStation, hub, date))
     .filter(Boolean)
     .filter(leg => isDepartingAtOrAfter(leg, minDepartureMinutes, date));
   const secondLegs = leg2Trains
-    .map(raw => normalizeBetweenLeg(raw, hub, toStation, date))
-    .filter(Boolean);
-
+    .map(raw => ({ leg: normalizeBetweenLeg(raw, hub, toStation, date), days: raw?.daysOfRun }))
+    .filter(item => item.leg);
   if (!firstLegs.length || !secondLegs.length) return [];
 
   const bucketsByLeg1 = [];
@@ -349,7 +342,10 @@ export function buildConnectingItineraries({
     const arr1Effective = addMinutesToClock(leg1.to.arrival, delay1);
     const optionsForLeg1 = [];
 
-    for (const leg2 of secondLegs) {
+    const arrivalMinutes = dep1Mins + leg1.durationMinutes;
+    for (const { leg: leg2, days } of secondLegs) {
+      const dayOffset = Math.ceil((arrivalMinutes - parseClockMinutes(leg2.from.departure)) / 1440);
+      if (!runsOn(days, weekday + dayOffset)) continue;
       if (leg1.train.number === leg2.train.number) continue;
       const delay2 = Math.max(0, Number(leg2.expectedDelayMinutes || 0));
       const dep2Effective = addMinutesToClock(leg2.from.departure, delay2);
@@ -473,7 +469,7 @@ export async function findConnectingRoutes({
     lng: destData.station?.lng,
   };
 
-  if (!originTrains.length || !destTrains.length) {
+  if (!originTrains.length && !destTrains.length) {
     return { itineraries: [], hubsChecked: [], from: fromStation, to: toStation };
   }
 
@@ -533,20 +529,30 @@ export async function findConnectingRoutes({
     return (b.score || 0) - (a.score || 0);
   });
 
-  // Always reserve a slot for the top shared terminal if not already in the top slice.
-  const candidates = orderedPool.slice(0, maxHubs);
-  if (anchorHub && !candidates.some(c => c.code === anchorHub.code)) {
-    candidates.pop();
-    candidates.push(candidateMap.get(anchorHub.code));
+  // A train may have left the live board before its onward connection appears.
+  // Keep the best intersections, then probe terminals seen on just one board.
+  const candidates = orderedPool.slice(0, Math.min(PRIMARY_HUBS, maxHubs));
+  if (anchorHub && candidates.length && !candidates.some(c => c.code === anchorHub.code)) {
+    candidates[candidates.length - 1] = candidateMap.get(anchorHub.code);
   }
-
-  // If the shortest interchange is a station pair with coordinates, compute rough detour for display.
-  if (haversineKm(fromStation, toStation) !== null) {
-    for (const c of candidates) {
-      if (c.code === anchorHub?.code && c.estimatedDistanceKm === null) {
-        // Keep null if route distance wasn't available.
-      }
+  const selected = new Set([from, to, ...candidates.map(c => c.code)]);
+  const terminals = new Map();
+  for (const { train } of [...destTrains, ...originTrains]) {
+    for (const endpoint of [train?.source, train?.destination]) {
+      const code = normalizeCode(endpoint?.code);
+      if (!code || selected.has(code)) continue;
+      const entry = terminals.get(code) || { code, name: endpoint.name || code, count: 0 };
+      entry.count++;
+      terminals.set(code, entry);
     }
+  }
+  const ranked = [...terminals.values()].sort((a, b) =>
+    Number(isJunctionName(b.name)) - Number(isJunctionName(a.name)) || b.count - a.count);
+  for (const hub of [...ranked, ...orderedPool]) {
+    if (candidates.length >= maxHubs) break;
+    if (selected.has(hub.code)) continue;
+    selected.add(hub.code);
+    candidates.push(hub);
   }
 
   // 3) Query actual scheduled/live trains for each candidate hub (X->Y and Y->Z).
@@ -681,9 +687,21 @@ function deduplicateAndSortItineraries(itineraries, maxItineraries = MAX_ITINERA
     if (!legNums || seenTrainPairs.has(legNums)) continue;
     seenTrainPairs.add(legNums);
     deduped.push(item);
-    if (deduped.length >= maxItineraries) break;
   }
-  return deduped;
+  if (deduped.length <= maxItineraries) return deduped;
+  // Reserve the best train pair per interchange, then fill in ranking order.
+  const representatives = new Map();
+  for (const item of deduped) {
+    const code = item.hub?.code || item.transfers?.[0]?.station?.code;
+    if (code && !representatives.has(code)) representatives.set(code, item);
+    if (representatives.size >= maxItineraries) break;
+  }
+  const keep = new Set(representatives.values());
+  for (const item of deduped) {
+    if (keep.size >= maxItineraries) break;
+    keep.add(item);
+  }
+  return deduped.filter(item => keep.has(item));
 }
 
 /** Detect whether a transfer requires leaving one station for another (e.g. RHA -> BDZ by road) or has mismatched legs. */

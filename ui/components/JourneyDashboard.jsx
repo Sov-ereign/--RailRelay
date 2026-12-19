@@ -1,3 +1,4 @@
+import TrainInput from './TrainInput.jsx';
 import React, { useState } from 'react';
 import { ArrowRight, Clock3, History, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, TrainFront, Trash2 } from 'lucide-react';
 import RiskPanel from './RiskPanel.jsx';
@@ -20,7 +21,7 @@ export default function JourneyDashboard({journey,setJourney,risk,lastUpdate,sta
       <h3>Track a train right now</h3>
       <p>Pulls the live route, stops, delay, and next stop directly from NTES.</p>
       <div className="quick-track-row">
-       <input inputMode="text" placeholder="Train number or code (e.g. 12919)" value={quickTrain} onChange={e=>setQuickTrain(e.target.value.replace(/[^0-9A-Za-z\s_\/-]/g,'').slice(0,20))} required/>
+       <TrainInput placeholder="Train name or number" value={quickTrain} onValue={setQuickTrain} required/>
        <button type="submit" className="primary-button" disabled={quickTracking||!quickTrain.trim()}>{quickTracking?<RefreshCw size={13} className="spin"/>:<TrainFront size={13}/>}{quickTracking?'Loading…':'Track train'}</button>
       </div>
      </form>

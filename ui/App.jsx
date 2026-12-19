@@ -1,3 +1,4 @@
+import { loadJourneyWeather } from './services/journeyWeather.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, ArrowDown, ArrowRight, ArrowUpRight, Bell, BellRing, CalendarDays, Check, ChevronDown, CircleHelp, Clock3, History, Home, MapPin, Menu, Plus, RefreshCw, Search, Settings2, ShieldAlert, SlidersHorizontal, TrainFront, Trash2, TriangleAlert, X } from 'lucide-react';
 import RiskPanel from './components/RiskPanel.jsx';
@@ -14,7 +15,7 @@ import { apiErrorMessage, apiFetch, authenticatedApiFetch, syncDevicePushToken }
 import { usePersistentState } from './hooks/usePersistentState.js';
 import { getNotificationPermission, isNative, listenForNativeResume, refreshNativePushToken, registerLocalNotificationActionHandler, registerNativePush, requestNotificationAccess, resolveNotificationNavigation, resolveRiskNotificationChannel, scheduleDeviceNotification } from './platform/native.js';
 import { dismissRingingAlarm, getTrainAlarmSnapshot, initializeTrainAlarms, subscribeTrainAlarms } from './services/trainAlarm.js';
-import { DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, formatMinutes as fmt, getHighestRiskConnection, getJourneyRiskSummary, mergeServerAlerts, minutesOfDay as mins } from './domain/journey.js';
+import { repairItinerary, DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, formatMinutes as fmt, getHighestRiskConnection, getJourneyRiskSummary, mergeServerAlerts, minutesOfDay as mins } from './domain/journey.js';
 
 const LIVE_POLL_MS = 5 * 60 * 1000;
 const isIndianTrain = t => /^[0-9A-Za-z\s_/-]{1,20}$/.test(String(t || '').trim());
@@ -30,7 +31,7 @@ export default function App(){
  const [baseline,setBaseline]=usePersistentState('railrelay-risk-baseline',null);
  const [tab,setTab]=useState('home'),[previousTab,setPreviousTab]=useState('explore'),[spotTrain,setSpotTrain]=useState(''),[menuOpen,setMenuOpen]=useState(false),[editing,setEditing]=useState(false),[alert,setAlert]=useState(''),[weather,setWeather]=useState(null),[statusData,setStatusData]=useState(null),[alternatives,setAlternatives]=useState(null),[quota,setQuota]=useState(null),[awsInfo,setAwsInfo]=useState(null),[refreshing,setRefreshing]=useState(false),[quickTracking,setQuickTracking]=useState(false),[lastUpdate,setLastUpdate]=useState(new Date()),[assistant,setAssistant]=useState(false),[assistantMode,setAssistantMode]=useState('briefing'),[notificationsOpen,setNotificationsOpen]=useState(false),[profileOpen,setProfileOpen]=useState(false),[searchSeed,setSearchSeed]=useState(''),[trackSeed,setTrackSeed]=useState(''),[permission,setPermission]=useState('default'),[pushStatus,setPushStatus]=useState({supported:isNative(),registered:false,error:''}),[alarmState,setAlarmState]=useState(()=>getTrainAlarmSnapshot());
  useEffect(()=>{const cleanupAlarms=initializeTrainAlarms();const unsub=subscribeTrainAlarms(setAlarmState);return()=>{unsub();cleanupAlarms();};},[]);
- const activeJourney=journey?.id==='demo'?null:journey;
+ const activeJourney=useMemo(()=>journey?.id==='demo'?null:repairItinerary(journey),[journey]);
  const risk=useMemo(()=>getHighestRiskConnection(activeJourney),[activeJourney]);
  const riskSummary=useMemo(()=>getJourneyRiskSummary(activeJourney),[activeJourney]);
  const legsRef=useRef(activeJourney?.legs||[]);
@@ -51,31 +52,36 @@ export default function App(){
  pushStatusRef.current=pushStatus;
  const activeJourneyIdRef=useRef(activeJourney?.id||'');
  activeJourneyIdRef.current=activeJourney?.id||'';
- const trackedKey=activeJourney?`${activeJourney.date}:${activeJourney.destination}|`+activeJourney.legs.map(l=>`${l.train}:${l.from}:${l.to}:${l.stationFromCode||l.fromCode||''}:${l.stationToCode||l.toCode||''}`).join('|'):'';
+ const trackedKey=activeJourney?`${activeJourney.date}:${activeJourney.destination}|`+activeJourney.legs.map(l=>`${l.train}:${l.boardingDate||''}:${l.from}:${l.to}:${l.stationFromCode||l.fromCode||''}:${l.stationToCode||l.toCode||''}`).join('|'):'';
 
+ const refreshId=useRef(0);
+ useEffect(()=>()=>{refreshId.current++;},[trackedKey,activeJourney?.id]);
  const refreshStatus=useCallback(async(fresh=false)=>{
   const legs=legsRef.current,leg0=legs[0];
   if(!leg0)return;
+  const id=++refreshId.current;
   setRefreshing(true);
   lastFetchRef.current=Date.now();
   try{
-   const weatherStations=[...new Map(legs.flatMap(l=>[{name:l.from,code:l.stationFromCode||l.fromCode},{name:l.to,code:l.stationToCode||l.toCode}]).filter(s=>s.name).map(s=>{const code=String(s.code||'').trim().toUpperCase();const key=code||String(s.name).trim().toLocaleLowerCase();return [key,{...s,code,key}]})).values()];
-   const weatherPromise=Promise.all(weatherStations.map(async station=>{try{const params=new URLSearchParams({station:station.name,...(station.code?{stationCode:station.code}:{})});const r=await apiFetch(`/api/weather?${params}`),body=await r.json();return {...body,station:body.station||station.name,key:station.key,available:Boolean(r.ok&&body.available),error:body.error||body.message||(!r.ok?'Weather is unavailable.':undefined)}}catch(e){return {available:false,source:'open-meteo',station:station.name,key:station.key,error:e.message||'Weather unavailable.'}}}));
-   const forecastStation=weatherStations.at(-1)||{name:leg0.to,code:leg0.stationToCode||leg0.toCode};
-   const forecastParams=new URLSearchParams({station:forecastStation.name||leg0.to,date:activeJourney.date||'',...(forecastStation.code?{stationCode:forecastStation.code}:{})});
-   const forecastPromise=apiFetch(`/api/weather/forecast?${forecastParams}`).then(async r=>{const body=await r.json();return {...body,available:Boolean(r.ok&&body.available),message:body.message||body.error||(!r.ok?'Forecast is unavailable.':undefined)}}).catch(()=>({available:false,source:'open-meteo',message:'Forecast is unavailable.'}));
    const targets=legs.filter((l,i)=>i===0||isIndianTrain(l.train));
-   const statusResults=await Promise.all(targets.map(async(leg)=>{
-    const params=new URLSearchParams({train:leg.train||'',fromCode:leg.stationFromCode||leg.fromCode||'',toCode:leg.stationToCode||leg.toCode||'',...(fresh?{fresh:'1'}:{})});
+   const statusRequest=Promise.all(targets.map(async(leg)=>{
+    const params=new URLSearchParams({train:leg.train||'',...(leg.boardingDate?{boardingDate:leg.boardingDate}:{}),fromCode:leg.stationFromCode||leg.fromCode||'',toCode:leg.stationToCode||leg.toCode||'',...(fresh?{fresh:'1'}:{})});
     const r=await apiFetch(`/api/status?${params}`);
     const body=await r.json().catch(()=>({}));
     return {legId:leg.id,ok:r.ok,status:r.status,body};
    }));
-   const [weatherResults,forecast]=await Promise.all([weatherPromise,forecastPromise]);setWeather({stations:weatherResults,forecast});
+   const showUpcomingWeather=loadJourneyWeather(legs,activeJourney.date,apiFetch,partial=>{
+    if(id===refreshId.current)setWeather(partial);
+   });
+   const statusResults=await statusRequest;
+   if(id!==refreshId.current)return;
    const first=statusResults[0];
    if(first){
     if(first.body?.quota)setQuota(first.body.quota);
-    if(first.ok)setStatusData(first.body);
+    if(first.ok){
+     setStatusData(first.body);
+     if(first.body?.available)showUpcomingWeather(first.body.nextStoppage||first.body.nextHalt);
+    }
      else setStatusData({available:false,source:'error',error:apiErrorMessage(first.body,first.status),quota:first.body?.quota||null});
    }
    const updates=new Map();
@@ -95,6 +101,8 @@ export default function App(){
      return `${yr}-${String(mi+1).padStart(2,'0')}-${m[1]}`;
     };
     setJourney(j=>{
+     if(!j)return j;
+     j=repairItinerary(j);
      let changed=false;
      const nextLegs=j.legs.map(l=>{
       const u=updates.get(l.id);
@@ -102,8 +110,8 @@ export default function App(){
       const liveDelay=u.overallDelayMinutes!=null&&Number.isFinite(Number(u.overallDelayMinutes))?Number(u.overallDelayMinutes):Number(u.delayMinutes||0);
       const nextDelay=(u.isLive||u.toStop?.delayArrival!=null)?Math.max(0,liveDelay):l.delay;
       const nextPlatform=u.platform||l.platform;
-      const nextArrDate=parseNtesStopDate(u.toStop?.scheduledArrival||u.toStop?.arrival,u.startDate)||l.arrivalDate||'';
-      const nextDepDate=parseNtesStopDate(u.fromStop?.scheduledDeparture||u.fromStop?.departure,u.startDate)||l.departureDate||'';
+      const nextArrDate=l.boardingDate?l.arrivalDate:parseNtesStopDate(u.toStop?.scheduledArrival||u.toStop?.arrival,u.startDate)||l.arrivalDate||'';
+      const nextDepDate=l.boardingDate||parseNtesStopDate(u.fromStop?.scheduledDeparture||u.fromStop?.departure,u.startDate)||l.departureDate||'';
       if(nextDelay===l.delay&&nextPlatform===l.platform&&nextArrDate===(l.arrivalDate||'')&&nextDepDate===(l.departureDate||''))return l;
       changed=true;
       return {...l,delay:nextDelay,platform:nextPlatform,...(nextArrDate?{arrivalDate:nextArrDate}:{}),...(nextDepDate?{departureDate:nextDepDate}:{})};
@@ -112,12 +120,11 @@ export default function App(){
     });
    }
   }catch(e){
-   setStatusData({available:false,source:'error',error:e.message||'Could not reach status API'});
+   if(id===refreshId.current)setStatusData({available:false,source:'error',error:e.message||'Could not reach status API'});
   }finally{
-   setLastUpdate(new Date());
-   setRefreshing(false);
+   if(id===refreshId.current){setLastUpdate(new Date());setRefreshing(false);}
   }
- },[trackedKey]);
+ },[trackedKey,activeJourney?.id]);
   const syncJourneyAndAlerts=useCallback(async(journeyIdOverride='')=>{
    const targetId=String(journeyIdOverride||activeJourneyIdRef.current||'').trim();
    if(!targetId)return;
@@ -470,9 +477,8 @@ export default function App(){
   setMenuOpen(false);
   setNotificationsOpen(false);
   setAssistant(false);
-  if(tab!=='spot')setPreviousTab(tab);
-  if(trainNo)setSpotTrain(String(trainNo).trim());
-  setTab('spot');
+  setTrackSeed(String(trainNo).trim() || ':picker');
+  setTab('explore');
  };
  const navigateTab=id=>{
   if(id==='spot'){openSpotTrain('');return;}
@@ -482,11 +488,11 @@ export default function App(){
  };
  const openSearch=seed=>{setSearchSeed(seed||'');setProfileOpen(false);setMenuOpen(false);setTab('explore');};
  const openJourney=()=>{setProfileOpen(false);setMenuOpen(false);setTab('journey');};
- const trackFromHome=train=>{setProfileOpen(false);setMenuOpen(false);openSpotTrain(train);};
+ const savePlan=plan=>{const id=(typeof crypto!=='undefined'&&crypto.randomUUID)?crypto.randomUUID():`trip-${Date.now()}`;setJourney({id,source:plan.source,destination:plan.destination,date:plan.date,legs:plan.legs,buffer:activeJourney?.buffer||8});setTab('journey')};
  const unreadAlerts=alerts.filter(a=>!a.read);
  const hasCriticalAlert=unreadAlerts.some(a=>a.level==='HIGH RISK'||a.level==='MISSED'||a.kind==='delay-surge');
  return <AppShell activeTab={tab} onNavigate={navigateTab} hasRisk={Boolean(activeJourney&&riskSummary.worst.level!=='LOW')} unreadCount={unreadAlerts.length} hasCriticalAlert={hasCriticalAlert} notificationsOpen={notificationsOpen} assistantOpen={assistant} profileOpen={profileOpen} setProfileOpen={setProfileOpen} menuOpen={menuOpen} setMenuOpen={setMenuOpen} onNotifications={toggleNotifications} onToggleMonitoring={()=>setMonitoringEnabled(v=>!v)} monitoringEnabled={monitoringEnabled} onHelp={()=>{setNotificationsOpen(false);setProfileOpen(false);setMenuOpen(false);setAssistant(v=>!v);}}>
- {tab==='spot'?<SpotTrainView initialTrain={spotTrain} activeJourney={activeJourney} onBack={()=>setTab(previousTab==='spot'?'home':previousTab)} onOpenMenu={()=>{setProfileOpen(false);setNotificationsOpen(false);setAssistant(false);setMenuOpen(true);}} onSave={plan=>{const id=(typeof crypto!=='undefined'&&crypto.randomUUID)?crypto.randomUUID():`trip-${Date.now()}`;setJourney({id,source:plan.source,destination:plan.destination,date:plan.date,legs:plan.legs,buffer:activeJourney?.buffer||8});setTab('journey')}} onNotify={setAlert}/>:tab==='home'?<HomeView journey={activeJourney} statusData={statusData} monitoringEnabled={monitoringEnabled} onOpenSearch={openSearch} onOpenJourney={openJourney} onQuickTrack={trackFromHome}/>:tab==='history'?<HistoryView journeys={history}/>:tab==='explore'?<LiveHub initialSearch={searchSeed} onInitialSearchUsed={()=>setSearchSeed('')} initialTrain={trackSeed} onInitialTrainUsed={()=>setTrackSeed('')} onOpenSpotTrain={openSpotTrain} onSave={plan=>{const id=(typeof crypto!=='undefined'&&crypto.randomUUID)?crypto.randomUUID():`trip-${Date.now()}`;setJourney({id,source:plan.source,destination:plan.destination,date:plan.date,legs:plan.legs,buffer:activeJourney?.buffer||8});setTab('journey')}} onTrack={train=>{openSpotTrain(train);}}/>:<JourneyDashboard journey={activeJourney} setJourney={setJourney} risk={risk} lastUpdate={lastUpdate} statusData={statusData} alternatives={alternatives} onFindAlternatives={fetchAlternatives} onSelectAlternative={applyAlternative} onSwitchFogTrain={switchFogTrain} previousFogTrain={previousJourneys.at(-1)?.legs?.[0]||null} onUndoFogSwitch={undoFogSwitch} refreshing={refreshing} refreshStatus={refreshStatus} quota={quota} awsInfo={awsInfo} weather={weather} saveHistory={saveHistory} updateLeg={updateLeg} setEditing={setEditing} onOpenPlanner={()=>openSearch('')} onOpenLiveStatus={openSpotTrain} onQuickTrack={quickTrackTrain} quickTracking={quickTracking} onClearJourney={clearJourney} monitoringEnabled={monitoringEnabled}/>}
+ {tab==='spot'?<SpotTrainView initialTrain={spotTrain} activeJourney={activeJourney} onBack={()=>setTab(previousTab==='spot'?'home':previousTab)} onOpenMenu={()=>{setProfileOpen(false);setNotificationsOpen(false);setAssistant(false);setMenuOpen(true);}} onSave={savePlan} onNotify={setAlert}/>:tab==='home'?<HomeView journey={activeJourney} statusData={statusData} monitoringEnabled={monitoringEnabled} onOpenSearch={openSearch} onOpenJourney={openJourney} onSave={savePlan} onNotify={setAlert}/>:tab==='history'?<HistoryView journeys={history}/>:tab==='explore'?<LiveHub initialSearch={searchSeed} onInitialSearchUsed={()=>setSearchSeed('')} initialTrain={trackSeed} onInitialTrainUsed={()=>setTrackSeed('')} activeJourney={activeJourney} onNotify={setAlert} onSave={savePlan}/>:<JourneyDashboard journey={activeJourney} setJourney={setJourney} risk={risk} lastUpdate={lastUpdate} statusData={statusData} alternatives={alternatives} onFindAlternatives={fetchAlternatives} onSelectAlternative={applyAlternative} onSwitchFogTrain={switchFogTrain} previousFogTrain={previousJourneys.at(-1)?.legs?.[0]||null} onUndoFogSwitch={undoFogSwitch} refreshing={refreshing} refreshStatus={refreshStatus} quota={quota} awsInfo={awsInfo} weather={weather} saveHistory={saveHistory} updateLeg={updateLeg} setEditing={setEditing} onOpenPlanner={()=>openSearch('')} onOpenLiveStatus={openSpotTrain} onQuickTrack={quickTrackTrain} quickTracking={quickTracking} onClearJourney={clearJourney} monitoringEnabled={monitoringEnabled}/>}
  {editing&&<JourneyEditor journey={activeJourney} onSave={draft=>setJourney(draft)} onClose={()=>setEditing(false)}/>}{alarmState.ringingAlarm&&<div className="alarm-ringing-banner" role="alertdialog" aria-live="assertive" aria-label="Station approach alarm"><div className="alarm-ringing-info"><BellRing size={18}/><div><b>Train {alarmState.ringingAlarm.train} approaching {alarmState.ringingAlarm.stopName} ({alarmState.ringingAlarm.stopCode})</b><small>{alarmState.ringingAlarm.minutesBefore} min before scheduled arrival · Loud train alert</small></div></div><button type="button" className="alarm-stop-btn" onClick={dismissRingingAlarm}>Stop alarm</button></div>}{alert&&<div className="toast"><Check size={15}/>{alert}<button onClick={()=>setAlert('')}><X size={14}/></button></div>}<NotificationCenter open={notificationsOpen} onClose={()=>setNotificationsOpen(false)} alerts={alerts} onMarkAllRead={()=>setAlerts(prev=>prev.map(a=>a.read?a:{...a,read:true}))} onClear={()=>setAlerts([])} prefs={notifyPrefs} onUpdatePrefs={setNotifyPrefs} permission={permission} pushStatus={pushStatus} onEnablePermission={enableNotifications} onSendTest={sendTestNotification} onOpenSummary={openAlertSummary} awsInfo={awsInfo} passengerPhone={passengerPhone} onSavePhone={saveCloudPhone} onTestSms={sendTestSms}/><TravelAssistant open={assistant} mode={assistantMode} onChangeMode={setAssistantMode} onClose={()=>setAssistant(false)} journey={activeJourney} riskSummary={riskSummary} statusData={statusData} weather={weather} alternatives={alternatives} alerts={alerts} onAction={handleAssistantAction}/></AppShell>
 }
 

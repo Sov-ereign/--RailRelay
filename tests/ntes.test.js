@@ -62,7 +62,7 @@ test('createNtesClient adapts NTES, IRCTC, and Nominatim responses to RailRelay 
         DaysOfRun: 'Daily',
         stations: [
           { StationCode: 'NDLS', StationName: 'NEW DELHI', STA: 'Source', STD: '16:35', Distance: '0', Day: '1' },
-          { StationCode: 'CNB', StationName: 'KANPUR CENTRAL', STA: '22:00', STD: '22:05', Distance: '441', Day: '1' },
+          { StationCode: 'CNB', StationName: 'KANPUR CENTRAL', STA: '22:00', STD: '22:05', Distance: '441', Day: '2' },
         ],
       };
     } else if (decodedPayload.includes('subService=TrainBtwStnJson')) {
@@ -154,6 +154,9 @@ test('createNtesClient adapts NTES, IRCTC, and Nominatim responses to RailRelay 
   assert.equal(sched.data.route[0].scheduledArrival, null);
   assert.equal(sched.data.route[1].distance, 441);
 
+  await client.fetchTrainLiveStatus({train:'12301',fromCode:'CNB',boardingDate:'2026-01-01'});
+  assert.ok(calls.some(c => c.payload.includes('startDate=31-Dec-2025') && c.payload.includes('ShowFullRunJson')));
+
   // Trains between
   const between = await client.rail('/trains/between/LKO/GZB');
   assert.equal(between.data.trains.length, 1);
@@ -164,6 +167,11 @@ test('createNtesClient adapts NTES, IRCTC, and Nominatim responses to RailRelay 
   const board = await client.rail('/stations/NDLS/live', { query: { hours: 4 } });
   assert.equal(board.data.trains.length, 1);
   assert.equal(board.data.trains[0].live.delayDeparture, 10);
+
+  // Hub discovery uses a supported station window, even for all-day searches.
+  const discovery = await client.rail('/stations/NDLS/trains');
+  assert.match(calls.at(-1).payload, /[&]nHr=8&/);
+  assert.equal(discovery.data.trains[0].train.number, '12301');
 
   // IRCTC coaches
   const coaches = await client.rail('/trains/12301/coaches', { query: { boardingStation: 'NDLS', date: '2026-05-02' } });

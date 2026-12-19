@@ -431,7 +431,7 @@ export function buildTimeline(journey) {
         id: `conn-${leg?.id ?? i}-${next?.id ?? i + 1}`,
         time: nextDep === null ? '--:--' : formatMinutes(nextDep),
         tone,
-        title: `Next departure · ${next?.train || `Train ${i + 2}`}`,
+        title: `Next departure · ${next?.train || `Train ${i + 2}`}${next.boardingDate ? " · " + next.boardingDate : ""}`,
         detail,
       });
     }
@@ -637,4 +637,33 @@ export function summarizeAlerts(alerts = []){
   :`${alerts.length} update${alerts.length===1?'':'s'} logged`;
  const text=`${parts.join(' · ')||'Logged updates'}. Latest: ${latest.title}.`;
  return { total: alerts.length, unread, critical, moderate, recovered, headline, text };
+}
+
+// Planner clocks are local to the boarding station. Advance the calendar only
+// on scheduled rollovers, never because a live delay crosses midnight.
+export function dateItinerary(journey) {
+  const base = parseIsoDateDay(journey?.date);
+  if (base === null || !journey?.legs?.length) return journey;
+  const iso = day => new Date(day * MS_PER_DAY).toISOString().slice(0, 10);
+  let day = base, previous = null;
+  const legs = journey.legs.map(leg => {
+    const dep = parseMinutesOfDay(leg.departure);
+    const arr = parseMinutesOfDay(leg.arrival);
+    if (dep === null || arr === null) return leg;
+    if (previous !== null && dep < previous) day++;
+    day = Math.max(day, parseIsoDateDay(leg.travelDate) ?? base);
+    const departureDate = iso(day);
+    const scheduledDay = day - base;
+    if (arr < dep) day++;
+    previous = arr;
+    return { ...leg, scheduledDay, boardingDate: departureDate, departureDate,
+      journeyDate: departureDate, travelDate: departureDate, arrivalDate: iso(day) };
+  });
+  return { ...journey, legs };
+}
+
+export function repairItinerary(journey) {
+  const legs = journey?.legs;
+  return legs?.length > 1 && legs.every(l => l.travelDate && !l.journeyDate && l.scheduledDay === 0)
+    ? dateItinerary(journey) : journey;
 }

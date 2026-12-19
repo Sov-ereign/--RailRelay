@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildTimeline,
+  buildTimeline, dateItinerary, repairItinerary,
   formatMinutes,
   getHighestRiskConnection,
   getJourneyRisks,
@@ -351,4 +351,26 @@ describe('buildTimeline', () => {
     assert.equal(missedDep.tone, 'missed');
     assert.match(missedDep.detail, /Missed \(-5 min window\)/);
   });
+});
+
+it('repairs the 33538 to 63111 midnight transfer and still detects a genuine miss', () => {
+  const date = '2026-12-19';
+  const trip = repairItinerary({date, buffer:8, legs:[
+    {train:'33538', departure:'22:49', arrival:'23:14', travelDate:date, scheduledDay:0, arrivalDate:date},
+    {train:'63111', departure:'00:10', arrival:'01:29', travelDate:date, scheduledDay:0, departureDate:date},
+  ]});
+  assert.equal(trip.legs[1].boardingDate,'2026-12-20');
+  assert.equal(getRisk(trip).transferWindow,56);
+  assert.equal(getRisk(trip).margin,48);
+  trip.legs[0].delay=60;
+  assert.equal(getRisk(trip).level,'MISSED');
+});
+
+it('advances overnight arrivals across New Year without adding an extra day', () => {
+  const trip=dateItinerary({date:'2026-12-31',legs:[
+    {departure:'23:45',arrival:'00:10'}, {departure:'00:30',arrival:'01:00'},
+  ]});
+  assert.equal(trip.legs[0].arrivalDate,'2027-01-01');
+  assert.equal(trip.legs[1].boardingDate,'2027-01-01');
+  assert.equal(getRisk(trip).transferWindow,20);
 });

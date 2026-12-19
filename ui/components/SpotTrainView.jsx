@@ -1,3 +1,5 @@
+import { istToday, runDateISO } from '../domain/runDate.js';
+import TrainInput from './TrainInput.jsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ChevronRight, LocateFixed, Menu, RefreshCw, Search, TrainFront, TriangleAlert } from 'lucide-react';
 import LiveTrackView from './LiveTrackView.jsx';
@@ -27,6 +29,7 @@ function hhmm(value) {
 }
 
 export default function SpotTrainView({
+  inline = false,
   initialTrain = '',
   activeJourney = null,
   onBack,
@@ -49,56 +52,59 @@ export default function SpotTrainView({
   const loadSeqRef = useRef(0);
   const loadedTrainRef = useRef('');
   const activeTrainFromJourney = activeJourney?.legs?.[0]?.train || '';
-  const today = new Date().toISOString().slice(0, 10);
+  const [runDate, setRunDate] = useState(istToday);
+  useEffect(() => () => { loadSeqRef.current++; loadedTrainRef.current = ''; }, []);
 
-  const loadTrain = useCallback(async trainRaw => {
+  const loadTrain = useCallback(async (trainRaw, requested = '', fresh = false) => {
     const train = String(trainRaw || '').trim();
     if (!train) return;
     const seq = ++loadSeqRef.current;
     const isCurrent = () => loadSeqRef.current === seq;
     loadedTrainRef.current = train;
 
-    setSelected(train);
-    setInput(train);
-    setShowingPicker(false);
-    setLive(null);
-    setSchedule(null);
-    setCoachText('');
-    setAlarmStop('');
-    setLoading(true);
+    const switching = Boolean(requested);
+    if (!switching) {
+      setSelected(train);
+      setInput(train);
+      setShowingPicker(false);
+      setLive(null);
+      setSchedule(null);
+    }
+    setRefreshing(fresh);
+    setLoading(!fresh);
     setError('');
-
+    const future = requested && requested > istToday();
+    const read = async endpoint => {
+      const params = new URLSearchParams();
+      if (requested) params.set('date', requested);
+      if (fresh && endpoint === 'live') params.set('authoritative', 'true');
+      const url = `/api/trains/${encodeURIComponent(train)}/${endpoint}`;
+      const response = await apiFetch(params.size ? url + '?' + params : url);
+      const body = await response.json();
+      if (!response.ok) throw new Error(apiErrorMessage(body, response.status));
+      return body.data ?? body;
+    };
     try {
-      const [lr, sr] = await Promise.all([
-        apiFetch(`/api/trains/${encodeURIComponent(train)}/live`).then(async r => ({
-          ok: r.ok,
-          status: r.status,
-          body: await r.json().catch(() => ({})),
-        })),
-        apiFetch(`/api/trains/${encodeURIComponent(train)}/schedule`).then(async r => ({
-          ok: r.ok,
-          status: r.status,
-          body: await r.json().catch(() => ({})),
-        })),
-      ]);
+      const [lr, sr] = await Promise.allSettled([future ? null : read('live'), read('schedule')]);
       if (!isCurrent()) return;
-
-      const liveData = lr.ok ? (lr.body.data ?? lr.body) : null;
-      const schedData = sr.ok ? (sr.body.data ?? sr.body) : null;
-      setLive(liveData);
-      setSchedule(schedData);
-
-      if (!lr.ok && !sr.ok) {
-        setError(apiErrorMessage(lr.body, lr.status) || apiErrorMessage(sr.body, sr.status) || 'Could not load train details.');
-        setShowingPicker(true);
-        return;
+      const liveData = lr.value;
+      const schedData = sr.value;
+      if (!liveData && !schedData?.route?.length) {
+        throw new Error(switching ? 'No timetable available for this start date. The previous date is still shown.'
+          : lr.reason?.message || sr.reason?.message || 'Could not load this train.');
       }
-      if (!lr.ok) {
-        onNotify(`${apiErrorMessage(lr.body, lr.status)} Showing scheduled timetable.`);
-      }
+      const actual = runDateISO(liveData?.startDate);
+      if (requested && actual && actual !== requested) throw new Error('A different train run was returned. The previous date is still shown.');
+      setRunDate(actual || requested || istToday());
+      setLive(liveData || null);
+      setSchedule(schedData || null);
+      setCoachText('');
+      if (!fresh) setAlarmStop('');
+      if (!future && !liveData) setError('Live data unavailable for this date. Showing the timetable.');
+      if (future) return;
 
       // Silently probe coach composition; keep Coaches button hidden unless real data is returned.
-      apiFetch(`/api/trains/${encodeURIComponent(train)}/coaches`)
+      apiFetch(`/api/trains/${encodeURIComponent(train)}/coaches?date=${actual || requested || istToday()}`)
         .then(async r => (r.ok ? r.json().catch(() => null) : null))
         .then(body => {
           if (!isCurrent()) return;
@@ -111,11 +117,11 @@ export default function SpotTrainView({
     } catch (e) {
       if (!isCurrent()) return;
       setError(e?.message || 'Could not load live train status.');
-      setShowingPicker(true);
+      if (!switching) setShowingPicker(true);
     } finally {
-      if (isCurrent()) setLoading(false);
+      if (isCurrent()) { setLoading(false); setRefreshing(false); }
     }
-  }, [onNotify]);
+  }, []);
 
   // Load initialTrain immediately on mount or whenever a new train is passed in.
   useEffect(() => {
@@ -131,17 +137,22 @@ export default function SpotTrainView({
 
   // Periodically refresh live status while visible.
   useEffect(() => {
-    if (!selected || showingPicker) return undefined;
+    if (!selected || showingPicker || loading || refreshing || live?.arrivedDestination) return undefined;
+    const seq = loadSeqRef.current;
     const id = setInterval(async () => {
-      if (document.visibilityState !== 'visible') return;
+      if (document.visibilityState !== 'visible' || runDate > istToday()) return;
       try {
-        const r = await apiFetch(`/api/trains/${encodeURIComponent(selected)}/live`);
+        const r = await apiFetch(`/api/trains/${encodeURIComponent(selected)}/live?date=${runDate}`);
         const j = await r.json().catch(() => ({}));
-        if (r.ok) setLive(j.data ?? j);
+        const data = j.data ?? j;
+        if (r.ok && seq === loadSeqRef.current && runDateISO(data.startDate) === runDate) {
+          setLive(data);
+          setError('');
+        }
       } catch {}
     }, LIVE_POLL_MS);
     return () => clearInterval(id);
-  }, [selected, showingPicker]);
+  }, [selected, showingPicker, runDate, loading, refreshing, live?.arrivedDestination]);
 
   const detail = live || schedule;
   const route = live?.route || schedule?.route || [];
@@ -158,21 +169,7 @@ export default function SpotTrainView({
   const armedAlarm = getArmedAlarm(selected, alarmStop);
   const alarmArmed = Boolean(armedAlarm && Number(armedAlarm.minutesBefore) === Number(alarmMinutes));
 
-  const refreshLive = async () => {
-    if (!selected) return;
-    setRefreshing(true);
-    try {
-      const r = await apiFetch(`/api/trains/${encodeURIComponent(selected)}/live?authoritative=true`);
-      const body = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(apiErrorMessage(body, r.status));
-      setLive(body.data ?? body);
-      onNotify('Live train status updated.');
-    } catch (e) {
-      onNotify(e?.message || 'Could not refresh live status.');
-    } finally {
-      setRefreshing(false);
-    }
-  };
+  const refreshLive = () => loadTrain(selected, runDate, true);
 
   const handleShare = async () => {
     if (!selected) return;
@@ -201,7 +198,7 @@ export default function SpotTrainView({
         stop,
         route,
         stopIndex,
-        journeyDate: live?.startDate || today,
+        journeyDate: runDate,
         minutesBefore: alarmMinutes,
         targetTab: 'spot',
       });
@@ -242,9 +239,12 @@ export default function SpotTrainView({
     onSave?.({
       source: getStopName(first),
       destination: getStopName(last),
-      date: live?.startDate || today,
+      date: runDate,
       legs: [{
         id: Date.now(),
+        boardingDate: runDate,
+        journeyDate: runDate,
+        departureDate: runDate,
         from: getStopName(first),
         fromCode: getStopCode(first),
         stationFromCode: getStopCode(first),
@@ -253,7 +253,7 @@ export default function SpotTrainView({
         stationToCode: getStopCode(last),
         operator: detail.train?.type || 'Indian Railways',
         train: live?.trainNumber || detail.train?.number || selected,
-        trainName: live?.trainName || detail.train?.name || '',
+        trainName: live?.trainName || detail.trainName || detail.train?.name || '',
         departure: hhmm(first.scheduledDeparture || first.expectedDeparture || first.departure),
         arrival: hhmm(last.scheduledArrival || last.expectedArrival || last.arrival),
         delay: Number(live?.delayMinutes || 0),
@@ -267,6 +267,10 @@ export default function SpotTrainView({
     loadTrain(input);
   };
 
+  if (inline && !detail) {
+    return error ? <div className="api-error" role="alert">{error}</div>
+      : <div className="loading-state" role="status">Loading train {initialTrain}…</div>;
+  }
   if (loading && !detail && !showingPicker) {
     return (
       <div className="spot-page spot-picker-page">
@@ -317,22 +321,14 @@ export default function SpotTrainView({
           <div className="spot-picker-card">
             <span className="spot-picker-eyebrow">LIVE WINTER RAIL TRACKER</span>
             <h1>Where is your<br />train right now?</h1>
-            <p>Enter a train number for a full-screen live route timeline with optional in-train GPS matching and automatic API fallback.</p>
+            <p>Search by train name or number for a full-screen live route timeline with optional in-train GPS matching and automatic API fallback.</p>
 
             <form className="spot-picker-form" onSubmit={submit}>
-              <label className="sr-only" htmlFor="spot-train-input">Train number</label>
+              <label className="sr-only" htmlFor="spot-train-input">Train name or number</label>
               <div className="spot-input-wrap">
                 <Search size={18} aria-hidden="true" />
-                <input
-                  id="spot-train-input"
-                  inputMode="numeric"
-                  placeholder="Enter train number (e.g. 33812 or 12919)"
-                  value={input}
-                  onChange={e => {
-                    setInput(e.target.value.replace(/[^0-9A-Za-z\s_/-]/g, '').slice(0, 20));
-                    if (error) setError('');
-                  }}
-                  autoComplete="off"
+                <TrainInput id="spot-train-input" placeholder="Train name or number" value={input}
+                  onValue={value => { setInput(value); if (error) setError(''); }}
                 />
               </div>
               <button type="submit" className="spot-submit-btn" disabled={loading || !input.trim()}>
@@ -370,7 +366,7 @@ export default function SpotTrainView({
                 className="spot-resume-btn"
                 onClick={() => setShowingPicker(false)}
               >
-                Back to {selected} · {live?.trainName || detail.train?.name || 'Live track'}
+                Back to {selected} · {live?.trainName || detail.trainName || detail.train?.name || 'Live track'}
               </button>
             )}
           </div>
@@ -380,17 +376,24 @@ export default function SpotTrainView({
   }
 
   return (
-    <div className="spot-page">
+    <div className={inline ? "spot-inline" : "spot-page"}>
       <LiveTrackView
-        fullScreen
+        fullScreen={!inline}
         selected={selected}
         live={live}
         schedule={schedule}
-        date={today}
-        refreshing={refreshing}
+        key={selected + runDate}
+        date={runDate}
+        onDateChange={value => loadTrain(selected, value)}
+        dateError={error}
+        dateLoading={loading}
+        refreshing={refreshing || loading}
         onRefresh={refreshLive}
         onBack={onBack}
         onChangeTrain={() => {
+          loadSeqRef.current++;
+          setLoading(false);
+          setRefreshing(false);
           setError('');
           setShowingPicker(true);
         }}

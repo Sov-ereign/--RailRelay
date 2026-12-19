@@ -1,3 +1,4 @@
+import RunDatePicker from './RunDatePicker.jsx';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -113,6 +114,7 @@ export default function LiveTrackView({
   live,
   schedule,
   date,
+  onDateChange, dateLoading, dateError,
   refreshing = false,
   onRefresh,
   onBack,
@@ -154,7 +156,7 @@ export default function LiveTrackView({
   const route = live?.route || schedule?.route || [];
   const lastStop = route.length ? route[route.length - 1] : null;
   const firstStop = route.length ? route[0] : null;
-  const displayDate = live?.startDate || date;
+  const displayDate = onDateChange ? date : live?.startDate || date;
   const hasCoaches = Boolean(coachText && coachText.trim());
 
   // Keep relative "Updated X ago" fresh while viewing live status.
@@ -287,11 +289,15 @@ export default function LiveTrackView({
     if (!markerRef.current || activePos.stopIndex < 0 || autoScrolledKeyRef.current === key) return;
     autoScrolledKeyRef.current = key;
     requestAnimationFrame(() => {
-      markerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const marker = markerRef.current;
+      const list = marker?.closest('.wimt-scroll-area');
+      if (!list || list.scrollHeight <= list.clientHeight) return;
+      const offset = marker.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      list.scrollBy({ top: offset + (marker.offsetHeight - list.clientHeight) / 2, behavior: 'smooth' });
     });
   }, [selected, usingGps, activePos.stopIndex]);
 
-  const trainName = live?.trainName || detail?.train?.name || `Train ${selected}`;
+  const trainName = detail?.trainName || detail?.train?.name || `Train ${selected}`;
   const originName = firstStop ? getStopName(firstStop) : '';
   const destName = lastStop ? getStopName(lastStop) : '';
   const destEtaRaw = lastStop
@@ -299,25 +305,16 @@ export default function LiveTrackView({
     : '';
   const delayMin = Number(live?.delayMinutes || 0);
 
-  const chipLabel = usingGps
-    ? 'GPS LIVE'
-    : !live
-      ? 'SCHEDULE ONLY'
-      : delayMin > 0
-        ? `${delayMin} MIN LATE`
-        : live.isLive
-          ? live.status === 'not-started'
-            ? 'NOT STARTED'
-            : 'ON TIME'
-          : 'LAST REPORT';
-
-  const chipTone = usingGps
-    ? 'is-gps'
-    : !live
-      ? 'is-neutral'
-      : delayMin > 0
-        ? 'is-late'
-        : 'is-ontime';
+  const completed = live?.arrivedDestination || apiPosition.status === 'arrived';
+  const chipLabel = usingGps ? 'GPS LIVE'
+    : completed ? 'COMPLETED'
+    : !live ? 'SCHEDULED'
+    : live.status === 'not-started' ? 'NOT STARTED'
+    : !live.isLive || live.stale ? 'LAST REPORT'
+    : delayMin > 0 ? `LIVE · ${delayMin} MIN LATE` : 'LIVE · ON TIME';
+  const chipTone = usingGps ? 'is-gps'
+    : completed || !live?.isLive || live.stale || live.status === 'not-started' ? 'is-neutral'
+    : delayMin > 0 ? 'is-late' : 'is-ontime';
 
   const markerRowIndex = activePos.status === 'between-stations' ? activePos.fromIndex : activePos.stopIndex;
   const markerBetween = activePos.status === 'between-stations';
@@ -415,10 +412,11 @@ export default function LiveTrackView({
             <span className={`wimt-status-pill ${chipTone}`}>{chipLabel}</span>
           </div>
 
+          {onDateChange && <RunDatePicker date={date} onChange={onDateChange} busy={dateLoading} error={dateError}/>}
           <div className="wimt-actions" role="toolbar" aria-label="Train actions">
             <span className="wimt-pill is-date">
               <CalendarDays size={13} aria-hidden="true" />
-              {formatJourneyDateChip(displayDate)}
+              {onDateChange && 'Train start date · '}{formatJourneyDateChip(displayDate)}{onDateChange && ' · ' + date.slice(0,4)}
             </span>
             <button
               type="button"
@@ -593,11 +591,11 @@ export default function LiveTrackView({
           </div>
         )}
 
-        <div className="wimt-columns" aria-hidden="true">
+      </div>
+      <div className="wimt-columns" aria-hidden="true">
           <span>Arrival</span>
           <span className="wimt-col-date">{formatJourneyDateChip(displayDate)}</span>
           <span>Departure</span>
-        </div>
       </div>
 
       <div className="wimt-scroll-area">
@@ -684,7 +682,7 @@ export default function LiveTrackView({
                     {distanceText && <span>{distanceText}</span>}
                     {stop.platform && <span className="wimt-platform">PF {stop.platform}</span>}
                     {isCurrentDot && usingGps && <span className="wimt-badge-gps">YOU ARE HERE</span>}
-                    {isCurrentDot && !usingGps && live?.isLive && <span className="wimt-badge-api">LIVE</span>}
+                    {isCurrentDot && !usingGps && !completed && live?.isLive && <span className="wimt-badge-api">LIVE</span>}
                     {arrDelay > 0 && !isFirst && <span className="wimt-delay-tag">{arrDelay}m late</span>}
                   </div>
                   {showDirections && (

@@ -1,7 +1,7 @@
 import { createStore, createNotifier } from '../backend/aws.js';
 import { createFcmClient } from '../backend/fcm.js';
 import { createNtesClient, isValidTrainIdentifier } from '../backend/ntes.js';
-import { DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, getJourneyRiskSummary } from '../ui/domain/journey.js';
+import { repairItinerary, DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, getJourneyRiskSummary } from '../ui/domain/journey.js';
 
 function isWithinTravelWindow(dateStr, nowMs) {
   if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr))) return true;
@@ -53,7 +53,8 @@ export async function runMonitorCycle({
     results: [],
   };
 
-  for (const journey of activeJourneys) {
+  for (const savedJourney of activeJourneys) {
+    const journey = repairItinerary(savedJourney);
     if (!forceAll && !isWithinTravelWindow(journey.date, now)) continue;
     const legs = Array.isArray(journey.legs) ? journey.legs : [];
     const trackedLegs = legs.filter(l => isValidTrainIdentifier(l.train));
@@ -67,6 +68,7 @@ export async function runMonitorCycle({
       try {
         const status = await getLiveStatus({
           train: leg.train,
+          ...(leg.boardingDate ? { boardingDate: leg.boardingDate } : {}),
           fromCode: leg.stationFromCode || leg.fromCode || '',
           toCode: leg.stationToCode || leg.toCode || '',
         });

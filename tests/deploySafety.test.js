@@ -4,6 +4,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import {
   inspectFirebaseConfig,
   buildLambdaRolePolicy,
+  API_THROTTLE_POLICY,
+  ensureHttpApi,
   maybeInvokeMonitor,
   mergeLambdaEnv,
   shouldInvokeMonitor,
@@ -29,6 +31,43 @@ const BASE_EXISTING = {
   CORS_ORIGINS: 'https://custom.example.com',
   CUSTOM_REMOTE_FLAG: 'keep-me',
 };
+
+const API_GATEWAY_COMMANDS = Object.fromEntries([
+  'CreateApiCommand', 'CreateIntegrationCommand', 'CreateRouteCommand', 'CreateStageCommand',
+  'GetApisCommand', 'GetIntegrationsCommand', 'GetRoutesCommand', 'GetStagesCommand',
+  'UpdateIntegrationCommand', 'UpdateStageCommand',
+].map(name => {
+  const Command = class { constructor(input) { this.input = input; } };
+  Object.defineProperty(Command, 'name', { value: name });
+  return [name, Command];
+}));
+
+function makeApiGatewayHarness({ stages = [], integrations = [{ IntegrationId: 'integration-1' }], routes = [{ RouteKey: '$default' }], fail = null } = {}) {
+  const calls = [];
+  const gateway = {
+    async send(command) {
+      const name = command.constructor.name;
+      calls.push({ name, input: command.input });
+      if (name === fail?.name) throw fail.error;
+      if (name === 'GetApisCommand') return { Items: [{ ApiId: 'api-1', Name: 'RailRelayHttpApi', ApiEndpoint: 'https://api-1.execute-api.test' }] };
+      if (name === 'GetStagesCommand') return { Items: stages };
+      if (name === 'CreateStageCommand') {
+        const stage = { StageName: '$default', ...command.input };
+        stages.push(stage);
+        return stage;
+      }
+      if (name === 'UpdateStageCommand') {
+        const stage = stages.find(item => item.StageName === '$default');
+        Object.assign(stage, command.input);
+        return stage;
+      }
+      if (name === 'GetIntegrationsCommand') return { Items: integrations };
+      if (name === 'GetRoutesCommand') return { Items: routes };
+      return {};
+    },
+  };
+  return { calls, gateway, stages };
+}
 
 test('mergeLambdaEnv preserves existing variables, merges non-empty overrides, and applies defaults only when absent', () => {
   const result = mergeLambdaEnv({
@@ -1346,6 +1385,235 @@ test('missing SNS_TOPIC_ARN separates SMS status and respects SNS_SMS_ENABLED', 
     if (prevTopic === undefined) delete process.env.SNS_TOPIC_ARN; else process.env.SNS_TOPIC_ARN = prevTopic;
     if (prevSms === undefined) delete process.env.SNS_SMS_ENABLED; else process.env.SNS_SMS_ENABLED = prevSms;
   }
+});
+
+test('API Gateway stage reconciliation overwrites route throttles and preserves unrelated settings', async () => {
+  const stages = [{
+    StageName: '$default',
+    AutoDeploy: true,
+    DefaultRouteSettings: { DetailedMetricsEnabled: true, ThrottlingRateLimit: 100, ThrottlingBurstLimit: 200 },
+    RouteSettings: {
+      'GET /health': { DetailedMetricsEnabled: true, ThrottlingRateLimit: 500, ThrottlingBurstLimit: 900 },
+      'POST /items': { LoggingLevel: 'INFO', ThrottlingRateLimit: 3, ThrottlingBurstLimit: 5 },
+    },
+  }, { StageName: 'prod', DefaultRouteSettings: { ThrottlingRateLimit: 2, ThrottlingBurstLimit: 4 } }];
+  const fixture = makeApiGatewayHarness({ stages });
+  let permissionCalls = 0;
+
+  await ensureHttpApi('arn:aws:lambda:region:account:function:RailRelayApi', '123456789012', {
+    gateway: fixture.gateway,
+    commands: API_GATEWAY_COMMANDS,
+    addLambdaPermission: async () => { permissionCalls += 1; },
+  });
+
+  const stageUpdate = fixture.calls.find(call => call.name === 'UpdateStageCommand');
+  assert.ok(stageUpdate);
+  assert.deepEqual(stageUpdate.input.DefaultRouteSettings, {
+    DetailedMetricsEnabled: true,
+    ThrottlingRateLimit: API_THROTTLE_POLICY.rateLimit,
+    ThrottlingBurstLimit: API_THROTTLE_POLICY.burstLimit,
+  });
+  assert.deepEqual(stageUpdate.input.RouteSettings, {
+    'GET /health': { DetailedMetricsEnabled: true, ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
+    'POST /items': { LoggingLevel: 'INFO', ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
+  });
+  assert.equal(stages[1].DefaultRouteSettings.ThrottlingRateLimit, 2, 'other stages are preserved');
+  assert.equal(permissionCalls, 1);
+});
+
+test('API Gateway throttle reconciliation is idempotent after repairing a noncompliant stage', async () => {
+  const fixture = makeApiGatewayHarness({ stages: [{
+    StageName: '$default',
+    AutoDeploy: true,
+    DefaultRouteSettings: { DetailedMetricsEnabled: true, ThrottlingRateLimit: 100, ThrottlingBurstLimit: 200 },
+    RouteSettings: {
+      'GET /health': { DetailedMetricsEnabled: true, ThrottlingRateLimit: 500, ThrottlingBurstLimit: 900 },
+      'POST /items': { LoggingLevel: 'INFO', ThrottlingRateLimit: 3, ThrottlingBurstLimit: 5 },
+    },
+  }] });
+  const options = {
+    gateway: fixture.gateway,
+    commands: API_GATEWAY_COMMANDS,
+    addLambdaPermission: async () => {},
+  };
+
+  await ensureHttpApi('arn:aws:lambda:region:account:function:RailRelayApi', '123456789012', options);
+
+  assert.equal(fixture.stages[0].DefaultRouteSettings.ThrottlingRateLimit, 20);
+  assert.equal(fixture.stages[0].DefaultRouteSettings.ThrottlingBurstLimit, 40);
+  assert.deepEqual(fixture.stages[0].RouteSettings, {
+    'GET /health': { DetailedMetricsEnabled: true, ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
+    'POST /items': { LoggingLevel: 'INFO', ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
+  });
+
+  await ensureHttpApi('arn:aws:lambda:region:account:function:RailRelayApi', '123456789012', options);
+
+  assert.equal(fixture.calls.filter(call => call.name === 'UpdateStageCommand').length, 1);
+  assert.deepEqual(fixture.stages[0].DefaultRouteSettings, {
+    DetailedMetricsEnabled: true,
+    ThrottlingRateLimit: 20,
+    ThrottlingBurstLimit: 40,
+  });
+  assert.deepEqual(fixture.stages[0].RouteSettings, {
+    'GET /health': { DetailedMetricsEnabled: true, ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
+    'POST /items': { LoggingLevel: 'INFO', ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
+  });
+});
+
+test('API Gateway creates a throttled auto-deploy default stage when missing', async () => {
+  const fixture = makeApiGatewayHarness({ stages: [] });
+  await ensureHttpApi('arn:aws:lambda:region:account:function:RailRelayApi', '123456789012', {
+    gateway: fixture.gateway,
+    commands: API_GATEWAY_COMMANDS,
+    addLambdaPermission: async () => {},
+  });
+
+  const stageCreate = fixture.calls.find(call => call.name === 'CreateStageCommand');
+  assert.ok(stageCreate);
+  assert.equal(stageCreate.input.AutoDeploy, true);
+  assert.equal(stageCreate.input.DefaultRouteSettings.ThrottlingRateLimit, 20);
+  assert.equal(stageCreate.input.DefaultRouteSettings.ThrottlingBurstLimit, 40);
+  assert.equal(fixture.calls.some(call => call.name === 'UpdateStageCommand'), false);
+});
+
+test('API Gateway stage reconciliation is idempotent across repeated deployments', async () => {
+  const fixture = makeApiGatewayHarness({ stages: [{
+    StageName: '$default',
+    AutoDeploy: true,
+    DefaultRouteSettings: { DetailedMetricsEnabled: true, ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
+    RouteSettings: { 'GET /health': { ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40, DetailedMetricsEnabled: true } },
+  }] });
+  const options = {
+    gateway: fixture.gateway,
+    commands: API_GATEWAY_COMMANDS,
+    addLambdaPermission: async () => {},
+  };
+
+  await ensureHttpApi('arn:aws:lambda:region:account:function:RailRelayApi', '123456789012', options);
+  await ensureHttpApi('arn:aws:lambda:region:account:function:RailRelayApi', '123456789012', options);
+  assert.equal(fixture.calls.filter(call => call.name === 'CreateStageCommand').length, 0);
+  assert.equal(fixture.calls.filter(call => call.name === 'UpdateStageCommand').length, 0);
+  assert.equal(fixture.stages.length, 1);
+});
+
+test('SAM default API throttles match the deploy-script stage policy', () => {
+  const template = readFileSync(new URL('../aws/template.yaml', import.meta.url), 'utf8');
+  assert.match(template, /Globals:\s*\n\s*HttpApi:\s*\n\s*DefaultRouteSettings:\s*\n\s*ThrottlingRateLimit:\s*20\s*\n\s*ThrottlingBurstLimit:\s*40/);
+  assert.deepEqual(API_THROTTLE_POLICY, { rateLimit: 20, burstLimit: 40 });
+});
+
+test('API Gateway stage update failure stops later gateway mutations and reports prior Lambda updates', async () => {
+  const fixture = makeApiGatewayHarness({
+    stages: [{ StageName: '$default', DefaultRouteSettings: { ThrottlingRateLimit: 99, ThrottlingBurstLimit: 99 } }],
+    fail: { name: 'UpdateStageCommand', error: Object.assign(new Error('stage update denied'), { name: 'AccessDeniedException' }) },
+  });
+  let permissionCalls = 0;
+
+  await assert.rejects(
+    () => ensureHttpApi('arn:aws:lambda:region:account:function:RailRelayApi', '123456789012', {
+      gateway: fixture.gateway,
+      commands: API_GATEWAY_COMMANDS,
+      addLambdaPermission: async () => { permissionCalls += 1; },
+    }),
+    error => /no API integration, route, or Lambda permission updates were attempted/.test(error.message) &&
+      /Earlier deployment steps or API creation may already have completed/.test(error.message) &&
+      error.cause?.name === 'AccessDeniedException'
+  );
+  assert.deepEqual(fixture.calls.map(call => call.name), ['GetApisCommand', 'GetStagesCommand', 'UpdateStageCommand']);
+  assert.equal(permissionCalls, 0);
+});
+
+test('API Gateway managed default stage is rejected before update or later setup', async () => {
+  const fixture = makeApiGatewayHarness({ stages: [{
+    StageName: '$default',
+    ApiGatewayManaged: true,
+    DefaultRouteSettings: { ThrottlingRateLimit: 10, ThrottlingBurstLimit: 20 },
+  }] });
+
+  await assert.rejects(
+    () => ensureHttpApi('arn:aws:lambda:region:account:function:RailRelayApi', '123456789012', {
+      gateway: fixture.gateway,
+      commands: API_GATEWAY_COMMANDS,
+      addLambdaPermission: async () => assert.fail('Lambda permission setup must not run'),
+    }),
+    error => /stage is managed by API Gateway and cannot be modified/.test(error.message) &&
+      /service that created the managed stage/.test(error.message)
+  );
+  assert.deepEqual(fixture.calls.map(call => call.name), ['GetApisCommand', 'GetStagesCommand']);
+  assert.equal(fixture.calls.some(call => call.name === 'UpdateStageCommand'), false);
+  assert.equal(fixture.calls.some(call => call.name === 'GetIntegrationsCommand'), false);
+  assert.equal(fixture.calls.some(call => call.name === 'GetRoutesCommand'), false);
+});
+
+test('API Gateway default stage creation failure stops later setup and preserves its cause', async () => {
+  const fixture = makeApiGatewayHarness({
+    stages: [],
+    fail: { name: 'CreateStageCommand', error: Object.assign(new Error('stage create denied'), { name: 'AccessDeniedException' }) },
+  });
+
+  await assert.rejects(
+    () => ensureHttpApi('arn:aws:lambda:region:account:function:RailRelayApi', '123456789012', {
+      gateway: fixture.gateway,
+      commands: API_GATEWAY_COMMANDS,
+      addLambdaPermission: async () => assert.fail('Lambda permission setup must not run'),
+    }),
+    error => /Failed to create API Gateway \$default stage throttling/.test(error.message) &&
+      /no API integration, route, or Lambda permission updates were attempted/.test(error.message) &&
+      error.cause?.name === 'AccessDeniedException' &&
+      error.cause?.message === 'stage create denied'
+  );
+  assert.deepEqual(fixture.calls.map(call => call.name), ['GetApisCommand', 'GetStagesCommand', 'CreateStageCommand']);
+  assert.equal(fixture.calls.some(call => call.name === 'GetIntegrationsCommand'), false);
+  assert.equal(fixture.calls.some(call => call.name === 'GetRoutesCommand'), false);
+});
+
+test('API Gateway stage discovery failure reports partial deployment context and stops setup', async () => {
+  const discoveryError = Object.assign(new Error('stage read denied'), { name: 'AccessDeniedException' });
+  const fixture = makeApiGatewayHarness({
+    fail: { name: 'GetStagesCommand', error: discoveryError },
+  });
+
+  await assert.rejects(
+    () => ensureHttpApi('arn:aws:lambda:region:account:function:RailRelayApi', '123456789012', {
+      gateway: fixture.gateway,
+      commands: API_GATEWAY_COMMANDS,
+      addLambdaPermission: async () => assert.fail('Lambda permission setup must not run'),
+    }),
+    error => /Failed to retrieve API Gateway stages/.test(error.message) &&
+      /no stage reconciliation or API integration, route, or Lambda permission setup was attempted/.test(error.message) &&
+      /Earlier deployment steps, including Lambda and EventBridge updates, or API creation may already have completed/.test(error.message) &&
+      /were not rolled back/.test(error.message) &&
+      error.cause === discoveryError
+  );
+  assert.deepEqual(fixture.calls.map(call => call.name), ['GetApisCommand', 'GetStagesCommand']);
+  assert.equal(fixture.calls.some(call => call.name === 'CreateStageCommand'), false);
+  assert.equal(fixture.calls.some(call => call.name === 'GetIntegrationsCommand'), false);
+  assert.equal(fixture.calls.some(call => call.name === 'GetRoutesCommand'), false);
+});
+
+test('API Gateway partial failure after stage reconciliation does not continue to route or permission changes', async () => {
+  const fixture = makeApiGatewayHarness({
+    stages: [{ StageName: '$default', DefaultRouteSettings: { ThrottlingRateLimit: 99, ThrottlingBurstLimit: 99 } }],
+    integrations: [],
+    fail: { name: 'CreateIntegrationCommand', error: Object.assign(new Error('integration create failed'), { name: 'ConflictException' }) },
+  });
+  let permissionCalls = 0;
+
+  await assert.rejects(
+    () => ensureHttpApi('arn:aws:lambda:region:account:function:RailRelayApi', '123456789012', {
+      gateway: fixture.gateway,
+      commands: API_GATEWAY_COMMANDS,
+      addLambdaPermission: async () => { permissionCalls += 1; },
+    }),
+    error => /after its \$default throttle settings were reconciled/.test(error.message) &&
+      error.cause?.message === 'integration create failed'
+  );
+  assert.deepEqual(fixture.calls.map(call => call.name), [
+    'GetApisCommand', 'GetStagesCommand', 'UpdateStageCommand', 'GetIntegrationsCommand', 'CreateIntegrationCommand',
+  ]);
+  assert.equal(fixture.stages[0].DefaultRouteSettings.ThrottlingRateLimit, 20, 'throttle reconciliation remains applied');
+  assert.equal(fixture.calls.some(call => call.name === 'GetRoutesCommand'), false);
+  assert.equal(permissionCalls, 0);
 });
 
 test('SAM template and deploy.mjs default SNS_SMS_ENABLED to false with explicit opt-in', () => {

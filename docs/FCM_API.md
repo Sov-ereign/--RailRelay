@@ -43,7 +43,7 @@ Public health and capability check (never returns credentials).
 ```json
 {
   "ok": true,
-  "provider": "railradar | unconfigured",
+  "provider": "ntes | unconfigured",
   "cacheMs": 180000,
   "quota": null,
   "storeMode": "dynamodb | memory",

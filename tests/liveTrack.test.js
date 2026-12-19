@@ -239,6 +239,21 @@ describe('LiveTrackView markup', () => {
         onOpenMenu: () => {},
       };
 
+      const yardRoute = [
+        { stationCode: 'BEH', stationName: 'Bagdihi', intermediateStations: [{ code: 'JSRY', name: 'Jharsuguda R - Yard' }] },
+        { stationCode: 'JSG', stationName: 'Jharsuguda Jn' },
+        { stationCode: 'PURI', stationName: 'Puri' },
+      ];
+      for (const status of ['Arrived at Jharsuguda R - Yard', 'terminated', 'Departed from Jharsuguda R - Yard']) {
+        const live = { isLive: true, route: yardRoute, status, arrivedDestination: status === 'terminated',
+          currentLocation: { stationCode: 'JSRY' }, nextHalt: { stationCode: 'JSG' } };
+        const html = renderToStaticMarkup(React.createElement(LiveTrackView, { ...baseProps, selected: '18451', live }));
+        assert.equal(html.match(/>LIVE<\/span>/g)?.length, 1);
+        assert.equal(html.match(/class="wimt-train-marker /g)?.length, 1);
+        assert.match(html, /Last reported at Jharsuguda R - Yard/);
+        assert.doesNotMatch(html, /Arrived Puri/i);
+      }
+
       const htmlNoCoach = renderToStaticMarkup(React.createElement(LiveTrackView, { ...baseProps, coachText: '' }));
       assert.match(htmlNoCoach, /wimt-shell is-fullscreen/);
       assert.match(htmlNoCoach, /wimt-top-anchor/);

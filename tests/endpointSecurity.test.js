@@ -48,7 +48,7 @@ function makeFakeRailClient() {
     },
     fetchTrainLiveStatus: async params => {
       calls.push({ path: 'fetchTrainLiveStatus', params });
-      return { available: true, source: 'railradar', isLive: true, delayMinutes: 0 };
+      return { available: true, source: 'ntes', isLive: true, delayMinutes: 0 };
     },
   };
 }
@@ -111,9 +111,9 @@ test('protected paid and high-amplification endpoints reject missing and invalid
       assert.equal(invalidRes.status, 401, `${t.method} ${t.path} should reject invalid auth`);
     }
 
-    assert.equal(railClient.calls.length, 0, 'Unauthenticated calls must never reach RailRadar');
+    assert.equal(railClient.calls.length, 0, 'Unauthenticated calls must never reach NTES');
 
-    // Valid authenticated device succeeds on the RailRadar/assistant routes
+    // Valid authenticated device succeeds on the NTES/assistant routes
     const dev = await registerDevice(srv.baseUrl);
     const assistantRes = await fetch(`${srv.baseUrl}/api/assistant`, {
       method: 'POST',
@@ -268,7 +268,7 @@ test('shared API IP limit covers public upstream routes and cannot be bypassed b
     assert.equal((await fetch(`${srv.baseUrl}/api/stations?q=Mumbai`)).status, 200);
     const blocked = await fetch(`${srv.baseUrl}/api/trains/12919/schedule`);
     assert.equal(blocked.status, 429);
-    assert.equal(railClient.calls.length, 2, 'rate-limited request must not reach RailRadar');
+    assert.equal(railClient.calls.length, 2, 'rate-limited request must not reach NTES');
   } finally {
     await srv.close();
   }

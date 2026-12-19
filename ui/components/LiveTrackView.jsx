@@ -633,9 +633,9 @@ export default function LiveTrackView({
             const distanceText = stop.distance != null && stop.distance !== '' ? `${stop.distance} km` : isFirst ? '0 km' : '';
             const intermediates = !isLast && Array.isArray(stop.intermediateStations) ? stop.intermediateStations : [];
             const nextCodeUpper = String(live?.nextHalt?.stationCode || '').toUpperCase();
-            const currentCodeUpper = String(live?.currentLocation?.stationCode || '').toUpperCase();
-            const currentInterIdx = !usingGps && currentCodeUpper ? intermediates.findIndex(w => w.code === currentCodeUpper) : -1;
-            const nextInterIdx = !usingGps && nextCodeUpper ? intermediates.findIndex(w => w.code === nextCodeUpper) : -1;
+            const activeSegment = !usingGps && hasMarkerHere && markerBetween;
+            const currentInterIdx = activeSegment ? activePos.intermediateIndex ?? -1 : -1;
+            const nextInterIdx = activeSegment && nextCodeUpper ? intermediates.findIndex(w => w.code === nextCodeUpper) : -1;
             const activeInterIdx = currentInterIdx >= 0 ? currentInterIdx : nextInterIdx;
             const hasActiveIntermediate = activeInterIdx >= 0;
             const interOverride = expandedIntermediates[rowKey];

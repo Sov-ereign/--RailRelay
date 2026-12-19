@@ -458,7 +458,7 @@ test('monitor cycle dispatches FCM pushes, deduplicates repeats, cleans UNREGIST
   assert.equal(sentTokens.length, 3);
 });
 
-test('monitor cycle validates RailRadar train identifier formats consistently with backend', async () => {
+test('monitor cycle validates NTES train identifier formats consistently with backend', async () => {
   const store = createStore({ tableName: '' });
   const notifier = { configured: false, async sendNotification() { return { sent: false, channels: [], messageIds: [] }; } };
   const fcm = createFcmClient({ credentials: null });

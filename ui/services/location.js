@@ -6,7 +6,7 @@ const EARTH_RADIUS_KM = 6371;
 const DEFAULT_TIMEOUT_MS = 12000;
 const DEFAULT_MAX_AGE_MS = 60000;
 const DEFAULT_RADIUS_KM = 25;
-const MAX_RAILRADAR_DISTANCE_KM = 25;
+const MAX_NTES_DISTANCE_KM = 25;
 const ENRICHMENT_BUDGET_MS = 4500;
 const ENRICHMENT_BATCH_SIZE = 3;
 
@@ -420,7 +420,7 @@ async function reverseGeocodePlace(latitude, longitude, fetchImpl) {
   }
 }
 
-export function normalizeStationCandidates(rawStations, originLat, originLon, { maxDistanceKm = MAX_RAILRADAR_DISTANCE_KM, source = 'railradar' } = {}) {
+export function normalizeStationCandidates(rawStations, originLat, originLon, { maxDistanceKm = MAX_NTES_DISTANCE_KM, source = 'ntes' } = {}) {
   const origin = parseCoordinatePair(originLat, originLon);
   if (!Array.isArray(rawStations) || !origin) return [];
   const seen = new Map();
@@ -483,7 +483,7 @@ async function fetchBackendStationsQuery(query, apiFetchImpl, timeoutMs = BACKEN
   }
 }
 
-async function queryBackendStations(searchTerms, latitude, longitude, apiFetchImpl, maxDistanceKm = MAX_RAILRADAR_DISTANCE_KM) {
+async function queryBackendStations(searchTerms, latitude, longitude, apiFetchImpl, maxDistanceKm = MAX_NTES_DISTANCE_KM) {
   if (!searchTerms.length) return { stations: [], backendAvailable: true };
 
   let backendAvailable = true;
@@ -503,7 +503,7 @@ async function queryBackendStations(searchTerms, latitude, longitude, apiFetchIm
   return {
     stations: normalizeStationCandidates(collected, latitude, longitude, {
       maxDistanceKm,
-      source: 'railradar',
+      source: 'ntes',
     }),
     backendAvailable,
   };
@@ -656,14 +656,14 @@ async function enrichStationCode(station, latitude, longitude, apiFetchImpl, tim
 
   const candidates = normalizeStationCandidates(result.data, latitude, longitude, {
     maxDistanceKm: 50,
-    source: 'railradar',
+    source: 'ntes',
   });
   const closeMatch = candidates.find(c => {
     const dist = calculateDistanceKm(station.latitude, station.longitude, c.latitude, c.longitude);
     return dist !== null && dist <= 3;
   });
   return {
-    station: closeMatch ? { ...station, code: closeMatch.code, name: closeMatch.name, source: 'railradar' } : station,
+    station: closeMatch ? { ...station, code: closeMatch.code, name: closeMatch.name, source: 'ntes' } : station,
     backendUnavailable: false,
   };
 }
@@ -753,10 +753,10 @@ function normalizeStationBaseName(name) {
 
 function mergeStationRecord(existing, incoming) {
   const preferIncomingCode = !existing.code && Boolean(incoming.code);
-  const preferIncomingSource = existing.source !== 'railradar' && incoming.source === 'railradar';
+  const preferIncomingSource = existing.source !== 'ntes' && incoming.source === 'ntes';
   const code = existing.code || incoming.code || '';
-  const source = existing.source === 'railradar' || incoming.source === 'railradar'
-    ? 'railradar'
+  const source = existing.source === 'ntes' || incoming.source === 'ntes'
+    ? 'ntes'
     : (existing.source || incoming.source);
 
   const primary = preferIncomingCode || preferIncomingSource ? incoming : existing;
@@ -773,7 +773,7 @@ function mergeStationRecord(existing, incoming) {
   };
 }
 
-export function mergeAndDeduplicateStations(stationLists, originLat, originLon, { maxDistanceKm = MAX_RAILRADAR_DISTANCE_KM } = {}) {
+export function mergeAndDeduplicateStations(stationLists, originLat, originLon, { maxDistanceKm = MAX_NTES_DISTANCE_KM } = {}) {
   const origin = parseCoordinatePair(originLat, originLon);
   if (!origin) return [];
   const merged = [];
@@ -798,7 +798,7 @@ export function mergeAndDeduplicateStations(stationLists, originLat, originLon, 
         latitude: lat,
         longitude: lng,
         distanceKm,
-        source: rawItem?.source || 'railradar',
+        source: rawItem?.source || 'ntes',
       };
 
       const candidateBase = normalizeStationBaseName(candidate.name);
@@ -823,7 +823,7 @@ export function mergeAndDeduplicateStations(stationLists, originLat, originLon, 
 }
 
 /**
- * Detect nearby railway stations by combining the existing RailRadar `/api/stations` endpoint
+ * Detect nearby railway stations by combining the existing NTES `/api/stations` endpoint
  * with spatial OpenStreetMap (Overpass / Photon) lookup, deduplicating, and sorting nearest-first.
  */
 export async function findNearbyStations({
@@ -842,7 +842,7 @@ export async function findNearbyStations({
   }
 
   const { latitude: validLat, longitude: validLon } = validCoords;
-  const searchRadiusKm = Math.min(Math.max(Number(radiusKm) || DEFAULT_RADIUS_KM, 1), MAX_RAILRADAR_DISTANCE_KM);
+  const searchRadiusKm = Math.min(Math.max(Number(radiusKm) || DEFAULT_RADIUS_KM, 1), MAX_NTES_DISTANCE_KM);
   const params=new URLSearchParams({latitude:String(validLat),longitude:String(validLon),radiusKm:String(searchRadiusKm)});
   let response,body;
   try{
@@ -869,7 +869,7 @@ export async function findNearbyStations({
       locationLabel: String(body?.locationLabel||''),
       stations: sliced,
       radiusKm: searchRadiusKm,
-      source: sliced.some(s => s.source === 'railradar') ? 'railradar' : (body?.source||'openstreetmap'),
+      source: sliced.some(s => s.source === 'ntes') ? 'ntes' : (body?.source||'openstreetmap'),
       notice: null,
     };
   }

@@ -4,14 +4,14 @@ export const GPS_STATION_THRESHOLD_KM = 0.8;
 export const GPS_CORRIDOR_THRESHOLD_KM = 3.0;
 
 /**
- * Extract the normalized station code from a RailRadar stop entry.
+ * Extract the normalized station code from an NTES stop entry.
  */
 export function getStopCode(stop) {
   return String(stop?.stationCode || stop?.station?.code || '').trim().toUpperCase();
 }
 
 /**
- * Extract a display name from a RailRadar stop entry.
+ * Extract a display name from an NTES stop entry.
  */
 export function getStopName(stop) {
   return String(stop?.stationName || stop?.station?.name || getStopCode(stop) || 'Station').trim();
@@ -83,7 +83,7 @@ export function projectPointToSegmentKm(point, start, end) {
 /**
  * Match a live GPS coordinate against a train's ordered route stops.
  * Returns on-route state (`at-station` or `between-stations`) when within thresholds,
- * or `off-route` / `no-coords` so the UI falls back to the RailRadar API.
+ * or `off-route` / `no-coords` so the UI falls back to the NTES API.
  */
 export function matchGpsToRoute({
   position,
@@ -270,7 +270,7 @@ export function matchGpsToRoute({
 }
 
 /**
- * Derive the train's vertical timeline position from RailRadar live API data.
+ * Derive the train's vertical timeline position from NTES live API data.
  */
 export function resolveApiPosition({ live = null, route = [] } = {}) {
   if (!live || !Array.isArray(route) || route.length === 0) {
@@ -298,13 +298,29 @@ export function resolveApiPosition({ live = null, route = [] } = {}) {
   const prevIdx = findIdx(prevCode);
   const nextIdx = findIdx(nextCode);
 
-  // Only treat "arrived" as final destination when explicitly terminated/completed
-  // or when currentLocation is actually the last stop on the route.
+  // A non-stopping station is absent from the main halt list.
+  // Resolve it before interpreting arrival text or a conflicting terminal flag.
+  if (currentCode && curIdx < 0) {
+    for (let i = 0; i < route.length - 1; i++) {
+      const stops = route[i].intermediateStations;
+      if (!Array.isArray(stops)) continue;
+      const index = stops.findIndex(stop => stop.code === currentCode);
+      if (index < 0) continue;
+      return {
+        source: 'api', status: 'between-stations',
+        stopIndex: i, fromIndex: i, toIndex: i + 1,
+        intermediateIndex: index, progress: (index + 1) / (stops.length + 1),
+        speedKmh, label: `Last reported at ${stops[index].name || currentCode}`,
+      };
+    }
+  }
+
   const isFinalArrival =
     Boolean(live?.arrivedDestination) ||
     statusText.includes('completed') ||
     statusText.includes('terminated') ||
-    (statusText.includes('arrived') && (curIdx === -1 || curIdx === route.length - 1));
+    (statusText.includes('arrived') && curIdx === route.length - 1) ||
+    (statusText === 'arrived' && !currentCode && !nextCode);
 
   if (isFinalArrival) {
     const lastIdx = route.length - 1;
@@ -512,7 +528,7 @@ export function buildStationDirectionsUrl(stop, coordsByCode = null) {
 }
 
 /**
- * Extract a displayable coach composition string from a RailRadar coaches API payload.
+ * Extract a displayable coach composition string from an IRCTC coach payload.
  * Returns an empty string when no real coach layout is available.
  */
 export function extractCoachPositionText(payload) {

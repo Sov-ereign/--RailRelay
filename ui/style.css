@@ -196,7 +196,14 @@ a{color:inherit}
 .search-form input,.track-form input,.transfer-limit select{width:100%;min-height:50px;margin-top:7px;padding:11px 13px;border:1px solid #dfe1fa;border-radius:13px;background:#fafaff;color:var(--ink);font-size:14px;outline:none}
 .search-form input:focus,.track-form input:focus,.transfer-limit select:focus{border-color:#7776db;box-shadow:0 0 0 3px #ebebff}
 .search-form small{display:block;margin-top:5px;color:var(--muted-light);font-size:10px;letter-spacing:0}
-.search-form>svg{margin-bottom:15px;color:var(--indigo)}
+.search-form>svg{margin-bottom:17px;color:var(--indigo)}
+.search-form .stn-ac{margin-top:7px}
+.search-form .stn-ac input{margin-top:0}
+.search-form .station-hint{margin:0}
+@media(min-width:761px){
+ .search-form .station-hint{order:1;flex:0 0 100%}
+ .search-form>.primary-button,.search-form>.catchable-toggle{min-height:50px}
+}
 .search-form>label:focus-within,.track-form>label:focus-within{position:relative;z-index:50}
 .station-autocomplete{position:relative;z-index:1;width:100%;min-width:0;margin-top:7px}
 .station-autocomplete__input-wrap{position:relative;display:flex;align-items:center}

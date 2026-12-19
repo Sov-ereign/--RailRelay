@@ -117,7 +117,7 @@ describe('connectingRoutes hub discovery', () => {
     assert.equal(result.itineraries[1].totalDurationMinutes, 160);
   });
 
-  it('rejects RailRadar cross-station road hops and long overnight waits when fast same-station hubs exist', () => {
+  it('rejects NTES cross-station road hops and long overnight waits when fast same-station hubs exist', () => {
     const railCrossStation = [
       {
         kind: 'connection',

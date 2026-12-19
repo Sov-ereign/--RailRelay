@@ -4,7 +4,7 @@ import JourneyPlanner from './JourneyPlanner.jsx';
 import NearbyStations from './NearbyStations.jsx';
 import LiveTrackView from './LiveTrackView.jsx';
 import StationAutocomplete from './StationAutocomplete.jsx';
-import { apiErrorMessage, apiFetch } from '../services/api.js';
+import { apiErrorMessage, apiFetch, authenticatedApiFetch } from '../services/api.js';
 import { extractStationCode, getStationSelectionKey } from '../services/location.js';
 import { shareContent } from '../platform/native.js';
 import {
@@ -133,7 +133,7 @@ export default function LiveHub({onSave,onOpenSpotTrain,initialSearch='',onIniti
     return;
    }
    setSearchNote(applyUpcoming?`Searching catchable connecting routes after ${istClock} IST…`:'No direct trains found — searching fastest connecting routes…');
-   const pr=await apiFetch('/api/journeys/plan',{
+   const pr=await authenticatedApiFetch('/api/journeys/plan',{
     method:'POST',
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify({stops:[a,b],date,maxTransfers:2,minTransfers:0,minTransferMinutes:15,maxItineraries:12,onlyUpcoming:applyUpcoming})
@@ -292,7 +292,7 @@ export default function LiveHub({onSave,onOpenSpotTrain,initialSearch='',onIniti
  <NearbyStations mode={mode} selectedStationKey={selectedNearbyKey} onSelectStation={handleSelectNearbyStation}/>
  {error&&<div className="api-error"><TriangleAlert size={15}/> <span>{error}</span></div>}
  {mode==='plan'&&<JourneyPlanner onSave={onSave} stationPicks={plannerPicks} savedStations={plannerStations} onConsumeStationPick={consumePlannerPick} onStationChange={updatePlannerStation} onBeforeFind={clearError}/>}
- {mode==='find'&&<form className="search-form" onSubmit={search}><label>FROM<StationAutocomplete value={from} excludeCode={extractStationCode(to)} onChange={v=>{setFrom(v);setPlannerStations(prev=>({...prev,from:v}));setSelectedNearbyKey('');setError('');}} placeholder="Station name or code"/><small>Pick a station suggestion to use its code.</small></label><ArrowRight size={16}/><label>TO<StationAutocomplete value={to} excludeCode={extractStationCode(from)} onChange={v=>{setTo(v);setPlannerStations(prev=>({...prev,to:v}));setSelectedNearbyKey('');setError('');}} placeholder="Station name or code"/></label><label>DATE<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>{date===getIstToday()&&<button type="button" className={`catchable-toggle ${onlyUpcoming?'is-active':''}`} aria-pressed={onlyUpcoming} disabled={busy} onClick={toggleFindUpcoming} title="Filter today's trains to departures after the current IST clock"><Clock3 size={14}/>{onlyUpcoming?`Catchable now (${getIstClock()})`:'All today trains'}</button>}<button className="primary-button" disabled={busy}>{busy?'Searching…':'Find trains'}</button></form>}
+ {mode==='find'&&<form className="search-form" onSubmit={search}><label>FROM<StationAutocomplete value={from} excludeCode={extractStationCode(to)} onChange={v=>{setFrom(v);setPlannerStations(prev=>({...prev,from:v}));setSelectedNearbyKey('');setError('');}} placeholder="Station name or code"/></label><ArrowRight size={16}/><label>TO<StationAutocomplete value={to} excludeCode={extractStationCode(from)} onChange={v=>{setTo(v);setPlannerStations(prev=>({...prev,to:v}));setSelectedNearbyKey('');setError('');}} placeholder="Station name or code"/></label><small className="station-hint">Pick a station suggestion to use its code.</small><label>DATE<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>{date===getIstToday()&&<button type="button" className={`catchable-toggle ${onlyUpcoming?'is-active':''}`} aria-pressed={onlyUpcoming} disabled={busy} onClick={toggleFindUpcoming} title="Filter today's trains to departures after the current IST clock"><Clock3 size={14}/>{onlyUpcoming?`Catchable now (${getIstClock()})`:'All today trains'}</button>}<button className="primary-button" disabled={busy}>{busy?'Searching…':'Find trains'}</button></form>}
  {mode==='track'&&<form className="track-form" onSubmit={e=>{e.preventDefault();track(trainNo)}}><label>TRAIN NUMBER<input inputMode="numeric" placeholder="e.g. 12919 or 7-SPL 1" value={trainNo} onChange={e=>setTrainNo(e.target.value.replace(/[^0-9A-Za-z\s_\/-]/g,'').slice(0,20))}/></label><button className="primary-button" disabled={busy}>{busy?'Checking…':'Spot train'}</button>{results.length>0&&<button type="button" className="secondary-button" onClick={()=>setMode(resultsMode)}><ArrowLeft size={14}/> Back to results ({results.length})</button>}{selected&&<button type="button" className="secondary-button" onClick={share}>Share status</button>}</form>}
  {mode==='station'&&<form className="track-form" onSubmit={stationBoard}><label>STATION CODE<StationAutocomplete value={station} onChange={v=>{setStation(v);setUnencodedStationInput('');setSelectedNearbyKey('');setError('');}} placeholder="e.g. NDLS"/></label><button className="primary-button" disabled={busy}>Show live board</button></form>}
  {busy&&<div className="loading-state">{searchNote||'Loading live rail data…'}</div>}

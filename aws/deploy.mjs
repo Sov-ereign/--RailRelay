@@ -91,9 +91,6 @@ export function parseEnvKeyList(raw = '') {
  )];
 }
 
-export function hasRailRadarKey() {
- return true;
-}
 
 export function inspectFirebaseConfig(env = {}) {
  const hasJson = !isBlank(env[FIREBASE_JSON_KEY]);

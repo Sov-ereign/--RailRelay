@@ -308,8 +308,8 @@ export async function authenticatedApiFetch(path, options = {}) {
 export function apiErrorMessage(body = {}, status = 0) {
   const nested = body?.error && typeof body.error === 'object' ? body.error : null;
   const code = body?.code || body?.details?.code || nested?.code;
-  if (status === 401 || code === 'UNAUTHORIZED') return 'RailRadar API key is missing or invalid. Check RAILRADAR_API_KEY on the backend.';
-  if (status === 403 || code === 'FORBIDDEN') return 'RailRadar access is forbidden. Check that the API key and subscription are active.';
+  if (status === 401 || code === 'UNAUTHORIZED') return 'Authentication failed. Reload RailRelay and try again.';
+  if (status === 403 || code === 'FORBIDDEN') return 'Access denied. You do not have permission for this request.';
   if (status === 404 || code === 'TRAIN_NOT_FOUND') return 'NTES could not find this train number.';
   if (status === 429 || code === 'TOO_MANY_REQUESTS') {
     const seconds = Number(body?.retryAfterSeconds);

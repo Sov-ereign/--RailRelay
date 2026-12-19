@@ -24,7 +24,7 @@ const BASE_EXISTING = {
   DYNAMODB_TABLE: 'RailRelayTable',
   SNS_TOPIC_ARN: 'arn:aws:sns:ap-south-1:123456789012:RailRelayAlerts',
   SNS_SMS_ENABLED: 'false',
-  RAILRADAR_API_KEY: 'rr-secret-existing',
+  TEST_PROVIDER_API_KEY: 'rr-secret-existing',
   DEVICE_SECRET_PEPPER: 'pepper-secret-existing-12345',
   MONITOR_TRIGGER_SECRET: 'monitor-secret-existing-12345',
   FIREBASE_SERVICE_ACCOUNT_JSON: '{"project_id":"rr-prod","private_key":"FAKE_KEY"}',
@@ -73,10 +73,10 @@ test('mergeLambdaEnv preserves existing variables, merges non-empty overrides, a
   const result = mergeLambdaEnv({
     existingEnv: BASE_EXISTING,
     suppliedEnv: {
-      RAILRADAR_API_KEY: '',
+      TEST_PROVIDER_API_KEY: '',
       FIREBASE_SERVICE_ACCOUNT_JSON: undefined,
       DEVICE_SECRET_PEPPER: null,
-      RAILRADAR_FALLBACK_API_KEY: 'rr-fallback-new',
+      TEST_PROVIDER_FALLBACK_API_KEY: 'rr-fallback-new',
     },
     defaultEnv: {
       SNS_SMS_ENABLED: 'true',
@@ -85,16 +85,16 @@ test('mergeLambdaEnv preserves existing variables, merges non-empty overrides, a
     },
   });
 
-  assert.equal(result.merged.RAILRADAR_API_KEY, 'rr-secret-existing');
+  assert.equal(result.merged.TEST_PROVIDER_API_KEY, 'rr-secret-existing');
   assert.equal(result.merged.FIREBASE_SERVICE_ACCOUNT_JSON, BASE_EXISTING.FIREBASE_SERVICE_ACCOUNT_JSON);
   assert.equal(result.merged.DEVICE_SECRET_PEPPER, BASE_EXISTING.DEVICE_SECRET_PEPPER);
   assert.equal(result.merged.MONITOR_TRIGGER_SECRET, BASE_EXISTING.MONITOR_TRIGGER_SECRET);
   assert.equal(result.merged.CUSTOM_REMOTE_FLAG, 'keep-me');
   assert.equal(result.merged.SNS_SMS_ENABLED, 'false');
   assert.equal(result.merged.CORS_ORIGINS, 'https://custom.example.com');
-  assert.equal(result.merged.RAILRADAR_FALLBACK_API_KEY, 'rr-fallback-new');
+  assert.equal(result.merged.TEST_PROVIDER_FALLBACK_API_KEY, 'rr-fallback-new');
   assert.equal(result.merged.NEW_DEFAULT_ONLY, 'applied');
-  assert.deepEqual(result.updatedKeys, ['RAILRADAR_FALLBACK_API_KEY']);
+  assert.deepEqual(result.updatedKeys, ['TEST_PROVIDER_FALLBACK_API_KEY']);
   assert.deepEqual(result.defaultedKeys, ['NEW_DEFAULT_ONLY']);
   assert.deepEqual(result.removedKeys, []);
 });
@@ -193,7 +193,7 @@ test('upsertLambda fails safely when existing config cannot be retrieved', async
       description: 'test',
       zipBuffer: Buffer.from('zip'),
       roleArn: 'arn:aws:iam::123456789012:role/test',
-      envVars: { RAILRADAR_API_KEY: 'new-key' },
+      envVars: { TEST_PROVIDER_API_KEY: 'new-key' },
       lambdaClient: fakeLambda,
       commands: FAKE_COMMANDS,
       waitActive: async () => {},
@@ -248,11 +248,11 @@ test('upsertLambda preserves existing env, retries update-in-progress, and never
       zipBuffer: Buffer.from('zip'),
       roleArn: 'arn:aws:iam::123456789012:role/test',
       envVars: {
-        RAILRADAR_API_KEY: '',
+        TEST_PROVIDER_API_KEY: '',
         FIREBASE_SERVICE_ACCOUNT_JSON: '',
         DEVICE_SECRET_PEPPER: '',
         MONITOR_TRIGGER_SECRET: '',
-        RAILRADAR_FALLBACK_API_KEY: 'secret-fallback-should-not-log',
+        TEST_PROVIDER_FALLBACK_API_KEY: 'secret-fallback-should-not-log',
       },
       defaultEnv: { SNS_SMS_ENABLED: 'true' },
       lambdaClient: fakeLambda,
@@ -275,7 +275,7 @@ test('upsertLambda preserves existing env, retries update-in-progress, and never
   assert.equal(sentVars.DEVICE_SECRET_PEPPER, BASE_EXISTING.DEVICE_SECRET_PEPPER);
   assert.equal(sentVars.MONITOR_TRIGGER_SECRET, BASE_EXISTING.MONITOR_TRIGGER_SECRET);
   assert.equal(sentVars.SNS_SMS_ENABLED, 'false');
-  assert.equal(sentVars.RAILRADAR_FALLBACK_API_KEY, 'secret-fallback-should-not-log');
+  assert.equal(sentVars.TEST_PROVIDER_FALLBACK_API_KEY, 'secret-fallback-should-not-log');
 
   const combinedLogs = logs.join('\n');
   assert.equal(combinedLogs.includes('secret-fallback-should-not-log'), false);
@@ -293,7 +293,7 @@ test('API and Monitor have separate validation requirements and critical key gua
   const monitorEnv = {
     DYNAMODB_TABLE: 'RailRelayTable',
     SNS_TOPIC_ARN: 'arn:aws:sns:ap-south-1:123456789012:RailRelayAlerts',
-    RAILRADAR_API_KEY: 'rr-key',
+    TEST_PROVIDER_API_KEY: 'rr-key',
   };
 
   // Monitor does NOT require DEVICE_SECRET_PEPPER or MONITOR_TRIGGER_SECRET (new or existing)
@@ -326,7 +326,7 @@ test('existing API deployment with historically empty/missing pepper stays compa
   const legacyExisting = {
     DYNAMODB_TABLE: 'RailRelayTable',
     SNS_TOPIC_ARN: 'arn:aws:sns:ap-south-1:123456789012:RailRelayAlerts',
-    RAILRADAR_API_KEY: 'rr-key',
+    TEST_PROVIDER_API_KEY: 'rr-key',
     MONITOR_TRIGGER_SECRET: 'mon-secret',
     FIREBASE_SERVICE_ACCOUNT_JSON: BASE_EXISTING.FIREBASE_SERVICE_ACCOUNT_JSON,
   };
@@ -426,7 +426,7 @@ test('mergeLambdaEnv gives explicit removals precedence over defaults and suppli
     },
     suppliedEnv: {
       OPTIONAL_KEEP: '   \t\n  ',
-      RAILRADAR_API_KEY: '   ',
+      TEST_PROVIDER_API_KEY: '   ',
       CORS_ORIGINS: 'https://should-stay-removed.example.com',
       EXTRA_REMOVED: 'should-not-apply',
     },
@@ -447,7 +447,7 @@ test('mergeLambdaEnv gives explicit removals precedence over defaults and suppli
 
   // Whitespace-only supplied values do NOT overwrite existing valid values
   assert.equal(result.merged.OPTIONAL_KEEP, 'valid-value');
-  assert.equal(result.merged.RAILRADAR_API_KEY, BASE_EXISTING.RAILRADAR_API_KEY);
+  assert.equal(result.merged.TEST_PROVIDER_API_KEY, BASE_EXISTING.TEST_PROVIDER_API_KEY);
 });
 
 test('upsertLambda passes RevisionId, re-fetches and recomputes env preserving concurrent changes on conflict', async () => {
@@ -504,7 +504,7 @@ test('upsertLambda passes RevisionId, re-fetches and recomputes env preserving c
     zipBuffer: Buffer.from('zip'),
     roleArn: 'arn:aws:iam::123456789012:role/test',
     functionRole: 'api',
-    envVars: { RAILRADAR_FALLBACK_API_KEY: 'new-fallback' },
+    envVars: { TEST_PROVIDER_FALLBACK_API_KEY: 'new-fallback' },
     lambdaClient: fakeLambda,
     commands: FAKE_COMMANDS,
     waitActive: async () => {},
@@ -517,7 +517,7 @@ test('upsertLambda passes RevisionId, re-fetches and recomputes env preserving c
   assert.equal(configCalls[0].input.RevisionId, 'rev-1');
   assert.equal(configCalls[1].input.RevisionId, 'rev-2');
   assert.equal(configCalls[1].input.Environment.Variables.CONCURRENT_OPERATOR_KEY, 'preserve-from-console');
-  assert.equal(configCalls[1].input.Environment.Variables.RAILRADAR_FALLBACK_API_KEY, 'new-fallback');
+  assert.equal(configCalls[1].input.Environment.Variables.TEST_PROVIDER_FALLBACK_API_KEY, 'new-fallback');
 
   const codeCall = calls.find(c => c.name === 'UpdateFunctionCodeCommand');
   assert.ok(codeCall);

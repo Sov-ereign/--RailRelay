@@ -247,6 +247,124 @@ test('rate limits resist rotating device IDs and spoofed forwarding headers', as
   }
 });
 
+test('shared API IP limit covers public upstream routes and cannot be bypassed by changing paths', async () => {
+  const railClient = makeFakeRailClient();
+  const app = createApp({
+    store: createStore(),
+    fcm: createFcmClient({ credentials: null }),
+    railClient,
+    rateLimits: { apiIpMax: 3 },
+  });
+  const srv = await startTestServer(app);
+
+  try {
+    const malformed = await fetch(`${srv.baseUrl}/api/journeys`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{',
+    });
+    assert.equal(malformed.status, 400);
+    assert.equal((await fetch(`${srv.baseUrl}/api/stations?q=Delhi`)).status, 200);
+    assert.equal((await fetch(`${srv.baseUrl}/api/stations?q=Mumbai`)).status, 200);
+    const blocked = await fetch(`${srv.baseUrl}/api/trains/12919/schedule`);
+    assert.equal(blocked.status, 429);
+    assert.equal(railClient.calls.length, 2, 'rate-limited request must not reach RailRadar');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('alert IP and device hourly limits compose without blocking unrelated API routes', async () => {
+  const store = createStore();
+  const app = createApp({
+    store,
+    fcm: createFcmClient({ credentials: null }),
+    railClient: makeFakeRailClient(),
+    rateLimits: { alertIpMax: 3, alertNotifyMax: 1 },
+  });
+  const srv = await startTestServer(app);
+
+  try {
+    const device = await registerDevice(srv.baseUrl);
+    const secondDevice = await registerDevice(srv.baseUrl);
+    await store.saveJourney({
+      id: 'alert-rate-limit-journey',
+      source: 'NDLS',
+      destination: 'MMCT',
+      legs: [{ train: '12919' }],
+      ownerDeviceId: device.deviceId,
+    });
+    await store.saveJourney({
+      id: 'alert-rate-limit-journey-2',
+      source: 'NDLS',
+      destination: 'MMCT',
+      legs: [{ train: '12919' }],
+      ownerDeviceId: secondDevice.deviceId,
+    });
+    const sendAlert = (owner, journeyId) => fetch(`${srv.baseUrl}/api/alerts`, {
+      method: 'POST',
+      headers: owner.headers,
+      body: JSON.stringify({ journeyId, status: 'delayed' }),
+    });
+
+    assert.equal((await sendAlert(device, 'alert-rate-limit-journey')).status, 201);
+    assert.equal((await sendAlert(device, 'alert-rate-limit-journey')).status, 429, 'device limit should still apply');
+    assert.equal((await sendAlert(secondDevice, 'alert-rate-limit-journey-2')).status, 201, 'another device can use remaining IP allowance');
+    assert.equal((await sendAlert(secondDevice, 'alert-rate-limit-journey-2')).status, 429, 'aggregate IP limit applies after its allowance is consumed');
+    assert.equal((await fetch(`${srv.baseUrl}/api/health`)).status, 200, 'alert-only limit must not block a different endpoint');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('alert IP limit defaults to 120 per hour while each device remains limited to 12', async () => {
+  const previousAlertIpMax = process.env.RL_ALERT_IP_MAX;
+  delete process.env.RL_ALERT_IP_MAX;
+
+  const store = createStore();
+  const app = createApp({
+    store,
+    fcm: createFcmClient({ credentials: null }),
+    railClient: makeFakeRailClient(),
+    rateLimits: { apiIpMax: 1000 },
+  });
+  const srv = await startTestServer(app);
+
+  try {
+    const devices = [];
+    for (let index = 0; index < 11; index += 1) {
+      const device = await registerDevice(srv.baseUrl);
+      const journeyId = `default-alert-rate-limit-${index}`;
+      await store.saveJourney({
+        id: journeyId,
+        source: 'NDLS',
+        destination: 'MMCT',
+        legs: [{ train: '12919' }],
+        ownerDeviceId: device.deviceId,
+      });
+      devices.push({ device, journeyId });
+    }
+
+    const sendAlert = ({ device, journeyId }) => fetch(`${srv.baseUrl}/api/alerts`, {
+      method: 'POST',
+      headers: device.headers,
+      body: JSON.stringify({ journeyId, status: 'delayed' }),
+    });
+
+    for (const entry of devices.slice(0, 10)) {
+      for (let count = 0; count < 12; count += 1) {
+        assert.equal((await sendAlert(entry)).status, 201);
+      }
+    }
+    assert.equal((await sendAlert(devices[10])).status, 429, 'the 121st IP request should be limited');
+    assert.equal((await fetch(`${srv.baseUrl}/api/health`)).status, 200);
+  } finally {
+    await srv.close();
+    if (previousAlertIpMax === undefined) delete process.env.RL_ALERT_IP_MAX;
+    else process.env.RL_ALERT_IP_MAX = previousAlertIpMax;
+  }
+});
+
 test('resolveClientIp trusts API Gateway sourceIp over spoofed headers and monitor auth stays enforced', async () => {
   assert.equal(
     resolveClientIp({
@@ -329,7 +447,7 @@ test('createRateLimiter falls back to in-memory limiting when store errors inste
   assert.ok(r3.headers['Retry-After']);
 });
 
-test('createRateLimiter enforces hard maxBuckets cap, purges expired entries first, and stays bounded during store failures', async () => {
+test('createRateLimiter preserves active buckets at capacity, purges expired entries, and stays bounded during store failures', async () => {
   const failingStore = {
     async consumeRateLimit() {
       throw new Error('Store unavailable');
@@ -355,7 +473,11 @@ test('createRateLimiter enforces hard maxBuckets cap, purges expired entries fir
 
   for (let i = 1; i <= 25; i += 1) {
     const r = await invoke(`198.51.100.${i}`);
-    assert.equal(r.nextCalled, true);
+    if (i <= maxBuckets) assert.equal(r.nextCalled, true);
+    else {
+      assert.equal(r.nextCalled, false);
+      assert.equal(r.status, 503);
+    }
     assert.ok(
       limiter._getLocalBucketCount() <= maxBuckets,
       `localBuckets exceeded cap ${maxBuckets}: got ${limiter._getLocalBucketCount()}`
@@ -363,11 +485,12 @@ test('createRateLimiter enforces hard maxBuckets cap, purges expired entries fir
   }
   assert.equal(limiter._getLocalBucketCount(), maxBuckets);
 
-  // Latest active bucket is still enforced (2nd allowed, 3rd returns 429)
-  assert.equal((await invoke('198.51.100.25')).nextCalled, true);
-  assert.equal((await invoke('198.51.100.25')).status, 429);
+  // A saturated fallback rejects untracked identities without evicting tracked quotas.
+  assert.equal((await invoke('198.51.100.25')).status, 503);
+  assert.equal((await invoke('198.51.100.1')).nextCalled, true);
+  assert.equal((await invoke('198.51.100.1')).status, 429);
 
-  // Expired entries are pruned first before evicting fresh entries
+  // Expired entries are pruned so fresh identities can use the freed capacity.
   const shortLimiter = createRateLimiter({
     windowMs: 250,
     maxRequests: 1,
@@ -388,6 +511,21 @@ test('createRateLimiter enforces hard maxBuckets cap, purges expired entries fir
   assert.equal(shortLimiter._getLocalBucketCount(), 2);
   // Prove fresh 192.0.2.2 was preserved (still throttled at 429)
   assert.equal((await invokeShort('192.0.2.2')).status, 429);
+});
+
+test('in-memory store caps high-cardinality rate-limit buckets instead of growing without bound', async () => {
+  const store = createStore();
+  for (let i = 0; i < 2000; i += 1) {
+    const result = await store.consumeRateLimit(`memory-cap:${i}`, { windowMs: 60000, maxRequests: 1 });
+    assert.equal(result.allowed, true);
+  }
+
+  await assert.rejects(
+    store.consumeRateLimit('memory-cap:overflow', { windowMs: 60000, maxRequests: 1 }),
+    /at capacity/i
+  );
+  const tracked = await store.consumeRateLimit('memory-cap:0', { windowMs: 60000, maxRequests: 1 });
+  assert.equal(tracked.allowed, false);
 });
 
 test('normalizeIpForRateLimit collapses IPv6 /64, maps IPv4-mapped IPv6, preserves IPv4, and handles malformed values', async () => {
@@ -626,6 +764,7 @@ test('all five station-code route groups reject traversal and malformed inputs w
     rateLimits: {
       planIpMax: 50,
       planDeviceMax: 50,
+      apiIpMax: 1000,
     },
   });
   const srv = await startTestServer(app);

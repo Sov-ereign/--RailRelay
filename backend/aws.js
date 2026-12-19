@@ -648,12 +648,15 @@ export function createStore({
     const key = `${bucketId}:${windowStart}`;
     const entry = memRateLimits.get(key);
     const count = (entry && entry.expiresAtMs > nowMs ? entry.count : 0) + 1;
-    memRateLimits.set(key, { count, expiresAtMs: windowStart + windowMs });
-    if (memRateLimits.size > 2000) {
-      for (const [k, v] of memRateLimits.entries()) {
-        if (v.expiresAtMs <= nowMs) memRateLimits.delete(k);
+    if (!entry && memRateLimits.size >= 2000) {
+      for (const [storedKey, storedValue] of memRateLimits) {
+        if (storedValue.expiresAtMs <= nowMs) memRateLimits.delete(storedKey);
+      }
+      if (memRateLimits.size >= 2000) {
+        throw new Error('In-memory rate-limit store is at capacity.');
       }
     }
+    memRateLimits.set(key, { count, expiresAtMs: windowStart + windowMs });
     return {
       allowed: count <= maxRequests,
       remaining: Math.max(0, maxRequests - count),

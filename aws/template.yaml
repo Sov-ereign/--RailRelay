@@ -54,6 +54,10 @@ Conditions:
   HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
 
 Globals:
+  HttpApi:
+    DefaultRouteSettings:
+      ThrottlingRateLimit: 20
+      ThrottlingBurstLimit: 40
   Function:
     Runtime: nodejs22.x
     Timeout: 20

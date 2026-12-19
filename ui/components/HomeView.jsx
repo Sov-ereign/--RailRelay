@@ -12,7 +12,7 @@ export default function HomeView({journey,statusData,monitoringEnabled,onOpenSea
   e.preventDefault();
   const value=query.trim();
   if(!value)return;
-  if(/^\d{5}$/.test(value))onQuickTrack(value);
+  if(/^\d{4,5}$/.test(value))onQuickTrack(value);
   else onOpenSearch(value);
  };
  return <div className="home-page">
@@ -26,7 +26,7 @@ export default function HomeView({journey,statusData,monitoringEnabled,onOpenSea
     <button type="button" className="hero-filter" onClick={()=>onOpenSearch('')} aria-label="Open station search"><SlidersHorizontal size={19}/></button>
    </div>
    <div className="hero-bottom">
-    <button type="button" className="monitor-card" onClick={onOpenJourney}>
+    <button type="button" className="monitor-card" onClick={onOpenJourney} aria-label={`${monitoringEnabled?'Live Monitoring':'Monitoring paused'}: ${tracked}`}>
      <span className={`monitor-dot ${monitoringEnabled?'is-on':'is-off'}`}/>
      <span className="monitor-copy"><b>{monitoringEnabled?'Live Monitoring':'Monitoring paused'}</b><small>{tracked}</small></span>
      <ChevronRight size={21}/>

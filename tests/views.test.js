@@ -17,6 +17,17 @@ describe('UI shell, HomeView, and HistoryView rendering', () => {
       );
       assert.match(shellHtml, /railrelay-logo-192\.png/);
       assert.match(shellHtml, /Journey Planner/);
+      assert.match(shellHtml, /topbar-planner/);
+      assert.match(shellHtml, /bottom-nav-planner/);
+
+      const { default: LiveHub } = await server.ssrLoadModule('/ui/components/LiveHub.jsx');
+      const plannerHtml = renderToStaticMarkup(
+        React.createElement(LiveHub, { plannerOnly: true, onSave: () => {} })
+      );
+      assert.match(plannerHtml, /live-hub-planner/);
+      assert.match(plannerHtml, /planner-mobile-hero/);
+      assert.match(plannerHtml, /planner-mobile-tabs/);
+      assert.match(plannerHtml, /Swap origin and destination stations/);
 
       const homeHtml = renderToStaticMarkup(
         React.createElement(HomeView, {

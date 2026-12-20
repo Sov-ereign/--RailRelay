@@ -394,12 +394,12 @@ export function createRateLimiter({
 
     if (result.capacityExceeded) {
       res.setHeader('Retry-After', String(result.retryAfterSeconds));
-      return res.status(503).json({ error: 'Rate limiter temporarily at capacity. Please try again later.' });
+      return res.status(503).json({ error: 'Rate limiter temporarily at capacity. Please try again later.', code: 'RATE_LIMITER_CAPACITY', retryAfterSeconds: result.retryAfterSeconds });
     }
 
     if (!result.allowed) {
       res.setHeader('Retry-After', String(result.retryAfterSeconds));
-      return res.status(429).json({ error: 'Rate limit exceeded. Please try again later.', retryAfterSeconds: result.retryAfterSeconds });
+      return res.status(429).json({ error: 'Rate limit exceeded. Please try again later.', code: 'RATE_LIMITED', retryAfterSeconds: result.retryAfterSeconds });
     }
     return next();
   }

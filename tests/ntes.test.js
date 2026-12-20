@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createNtesClient, createNtesCrypto, formatIrctcDate, formatNtesDate } from '../backend/ntes.js';
+import { createApp } from '../backend/server.js';
+import { createStore } from '../backend/aws.js';
+import { createFcmClient } from '../backend/fcm.js';
+
+async function startTestServer(app) {
+  const server = await new Promise((resolve, reject) => {
+    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+    listening.once('error', reject);
+  });
+  return {
+    baseUrl: `http://127.0.0.1:${server.address().port}`,
+    close: () => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())),
+  };
+}
 
 test('NTESCrypto encrypts, signs, and decodes payloads matching ntes-client format', () => {
   const crypto = createNtesCrypto();
@@ -186,4 +200,223 @@ test('createNtesClient adapts NTES, IRCTC, and Nominatim responses to RailRelay 
   const beforeExc = calls.length;
   await assert.rejects(() => client.rail('/trains/12301/exceptions'), err => err.code === 'NTES_ALERT');
   assert.equal(calls.length - beforeExc, 1);
+});
+
+test('NTES rejects HTTP 400 and 503 responses with a stable safe provider error', async () => {
+  for (const status of [400, 503]) {
+    let calls = 0;
+    const client = createNtesClient({
+      retries: 1,
+      postImpl: async () => {
+        calls += 1;
+        return { ok: false, status, text: async () => JSON.stringify({ AlertMsg: 'private provider body' }) };
+      },
+    });
+    await assert.rejects(client.rail('/stations/NDLS/live'), error =>
+      error.status === 502 && error.code === 'NTES_PROVIDER_ERROR' && error.message === 'NTES provider returned an error response.'
+    );
+    assert.equal(calls, 2, 'existing retry count should apply to provider failures');
+  }
+});
+
+test('NTES rejects unexpected response structures while preserving valid object formats', async () => {
+  for (const payload of ['{}', '[]', '"unexpected"', '{"unrelated":true}']) {
+    const client = createNtesClient({ retries: 0, postImpl: async () => ({ ok: true, status: 200, text: async () => payload }) });
+    await assert.rejects(client.rail('/stations/NDLS/live'), error =>
+      error.status === 502 && error.code === 'INVALID_RESPONSE' && error.message === 'NTES returned an invalid response.'
+    );
+  }
+
+  const validClient = createNtesClient({
+    retries: 0,
+    postImpl: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ TrainsAtStation: [] }) }),
+  });
+  const valid = await validClient.rail('/stations/NDLS/live');
+  assert.equal(valid.success, true);
+  assert.deepEqual(valid.data.trains, []);
+});
+
+test('NTES transport errors retain timeout and retry behavior without exposing exception messages', async () => {
+  for (const [name, error, expected] of [
+    ['network', new Error('private socket detail'), { status: 502, code: 'NTES_ERROR', message: 'Could not reach NTES.' }],
+    ['timeout', Object.assign(new Error('private timeout detail'), { name: 'TimeoutError' }), { status: 504, code: 'NETWORK_TIMEOUT', message: 'NTES request timed out.' }],
+  ]) {
+    let calls = 0;
+    const client = createNtesClient({ retries: 1, postImpl: async () => { calls += 1; throw error; } });
+    await assert.rejects(client.rail('/stations/NDLS/live'), actual =>
+      actual.status === expected.status && actual.code === expected.code && actual.message === expected.message
+    , name);
+    assert.equal(calls, 2);
+  }
+});
+
+test('NTES provider failures serialize as safe JSON API errors', async () => {
+  const client = createNtesClient({
+    retries: 0,
+    postImpl: async () => ({ ok: false, status: 503, text: async () => '{"detail":"private provider body"}' }),
+  });
+  const app = createApp({ store: createStore(), fcm: createFcmClient({ credentials: null }), railClient: client });
+  const server = await startTestServer(app);
+  try {
+    const response = await fetch(`${server.baseUrl}/api/stations/NDLS/live`);
+    const body = await response.json();
+    assert.equal(response.status, 502);
+    assert.deepEqual(body, {
+      error: 'NTES provider returned an error response.', code: 'NTES_PROVIDER_ERROR', details: null, traceId: null, source: 'ntes',
+    });
+    assert.doesNotMatch(JSON.stringify(body), /private provider body/);
+  } finally {
+    await server.close();
+  }
+});
+
+test('IRCTC coach composition validates boardingStation and maps upstream 403/5xx/errors safely', async () => {
+  let fetchCalls = 0;
+  const noCallClient = createNtesClient({
+    retries: 0,
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      throw new Error('should not be called');
+    },
+  });
+
+  // Missing / whitespace boardingStation
+  for (const blank of ['', '   ']) {
+    await assert.rejects(
+      () => noCallClient.rail('/trains/12951/coaches', { query: { boardingStation: blank, date: '2026-12-20' } }),
+      err => err.status === 400 && err.code === 'BOARDING_STATION_REQUIRED'
+    );
+  }
+  // Malformed boardingStation rejected before calling IRCTC
+  for (const bad of ['NDLS/../BAD', 'NDLS!', 'ABCDEFGHIJK']) {
+    await assert.rejects(
+      () => noCallClient.rail('/trains/12951/coaches', { query: { boardingStation: bad, date: '2026-12-20' } }),
+      err => err.status === 400 && err.code === 'VALIDATION_ERROR'
+    );
+  }
+  assert.equal(fetchCalls, 0);
+
+  // Upstream 403 and 5xx map to safe 502 IRCTC_ERROR (never expose 403 as client auth error or raw body)
+  for (const [status, expectedMsg] of [
+    [403, 'IRCTC coach composition is currently unavailable.'],
+    [500, 'IRCTC coach composition provider returned an error.'],
+    [503, 'IRCTC coach composition provider returned an error.'],
+  ]) {
+    const client = createNtesClient({
+      retries: 0,
+      fetchImpl: async () => ({ ok: false, status, json: async () => ({ error: 'secret WAF rule detail' }) }),
+    });
+    await assert.rejects(
+      () => client.rail('/trains/12951/coaches', { query: { boardingStation: 'ndls', date: '2026-12-20' } }),
+      err => err.status === 502 && err.code === 'IRCTC_ERROR' && err.message === expectedMsg && !err.message.includes('WAF')
+    );
+  }
+
+  // Upstream error payload does not leak raw comp.error message
+  const errPayloadClient = createNtesClient({
+    retries: 0,
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ error: 'internal-irctc-stack-detail' }) }),
+  });
+  await assert.rejects(
+    () => errPayloadClient.rail('/trains/12951/coaches', { query: { boardingStation: 'NDLS', date: '2026-12-20' } }),
+    err => err.status === 404 && err.code === 'CHART_UNAVAILABLE' && !err.message.includes('internal-irctc-stack-detail')
+  );
+});
+
+test('IRCTC coach composition maps timeouts and network failures safely and preserves successful responses', async () => {
+  for (const [name, thrown, expected] of [
+    ['timeout', Object.assign(new Error('raw timeout socket'), { name: 'TimeoutError' }), { status: 504, code: 'IRCTC_TIMEOUT', message: 'IRCTC coach composition request timed out.' }],
+    ['network', new Error('connect ECONNREFUSED 10.0.0.1'), { status: 502, code: 'IRCTC_UNAVAILABLE', message: 'IRCTC coach composition service is unavailable.' }],
+  ]) {
+    const client = createNtesClient({
+      retries: 0,
+      fetchImpl: async () => { throw thrown; },
+    });
+    await assert.rejects(
+      () => client.rail('/trains/12951/coaches', { query: { boardingStation: 'NDLS', date: '2026-12-20' } }),
+      err => err.status === expected.status && err.code === expected.code && err.message === expected.message,
+      name
+    );
+  }
+
+  // Successful response preserves full frontend-compatible shape
+  const okClient = createNtesClient({
+    retries: 0,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        trainNo: '12951',
+        trainName: 'MUMBAI RAJDHANI',
+        from: 'NDLS',
+        to: 'MMCT',
+        cdd: [{ coachName: 'ENG', classCode: 'ENG' }, { coachName: 'A1', classCode: '2A' }],
+      }),
+    }),
+  });
+  const res = await okClient.rail('/trains/12951/coaches', { query: { boardingStation: 'ndls', date: '2026-12-20' } });
+  assert.equal(res.success, true);
+  assert.equal(res.meta.source, 'irctc');
+  assert.equal(res.data.trainNumber, '12951');
+  assert.equal(res.data.trainName, 'MUMBAI RAJDHANI');
+  assert.equal(res.data.boardingStation, 'NDLS');
+  assert.equal(res.data.journeyDate, '2026-12-20');
+  assert.equal(res.data.coaches.length, 2);
+  assert.equal(res.data.coaches[1].coachName, 'A1');
+  assert.deepEqual(res.data.composition, res.data.coaches);
+});
+
+test('searchStations returns local matches when Nominatim fails and handles fallback failures safely', async () => {
+  let fetchCalls = 0;
+  const failingClient = createNtesClient({
+    retries: 0,
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      throw new Error('secret nominatim network error');
+    },
+  });
+
+  // Local match returns immediately without calling Nominatim
+  const local = await failingClient.rail('/lookup/search/stations', { query: { q: 'NDLS' } });
+  assert.equal(local.success, true);
+  assert.equal(local.meta.source, 'local');
+  assert.equal(local.data[0].code, 'NDLS');
+  assert.equal(fetchCalls, 0);
+
+  // Local miss + Nominatim network failure returns safe 503 without leaking exception text
+  await assert.rejects(
+    () => failingClient.rail('/lookup/search/stations', { query: { q: 'ZzzUnlistedHalt999' } }),
+    err => err.status === 503 && err.code === 'STATION_LOOKUP_ERROR' && err.message === 'Station lookup is temporarily unavailable.'
+  );
+  assert.equal(fetchCalls, 1);
+
+  // Local miss + Nominatim timeout returns safe 504 without leaking exception text
+  const timeoutClient = createNtesClient({
+    retries: 0,
+    fetchImpl: async () => {
+      throw Object.assign(new Error('secret nominatim timeout'), { name: 'TimeoutError' });
+    },
+  });
+  await assert.rejects(
+    () => timeoutClient.rail('/lookup/search/stations', { query: { q: 'ZzzUnlistedHalt998' } }),
+    err => err.status === 504 && err.code === 'STATION_LOOKUP_TIMEOUT' && err.message === 'Station lookup request timed out.'
+  );
+
+  // Successful Nominatim fallback preserves existing behavior
+  const okClient = createNtesClient({
+    retries: 0,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ([
+        { name: 'Unlisted Halt', lat: '28.5', lon: '77.1', address: { city: 'Delhi' }, extratags: { 'IR:stn_code': 'ULH' } },
+      ]),
+    }),
+  });
+  const remote = await okClient.rail('/lookup/search/stations', { query: { q: 'ZzzUnlistedHalt997' } });
+  assert.equal(remote.success, true);
+  assert.equal(remote.data[0].code, 'ULH');
+  assert.equal(remote.data[0].name, 'Unlisted Halt');
+  assert.equal(remote.data[0].lat, 28.5);
+  assert.equal(remote.data[0].lng, 77.1);
 });

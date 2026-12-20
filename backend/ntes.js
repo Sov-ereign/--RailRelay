@@ -1,6 +1,8 @@
 import { createCipheriv, createDecipheriv, createHash } from 'node:crypto';
 import https from 'node:https';
 import { searchLocalStations } from './stations.js';
+import { createExpiringCache } from './expiringCache.js';
+import { createNominatimQueue } from './nominatimQueue.js';
 
 const NTES_BASE_URL = 'https://enquiry.indianrail.gov.in/crisns/AppServAnd';
 const IRCTC_BASE_URL = 'https://www.irctc.co.in';
@@ -200,6 +202,28 @@ function extractNtesAlert(data) {
   return data.AlertMsg || data.alertMsg || data.AlertMsgHindi || data.alertMsgHindi || null;
 }
 
+function hasMinimumNtesStructure(payload, data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  const subService = String(payload).match(/[?&]subService=([^&]+)/)?.[1] || String(payload).match(/subService=([^&]+)/)?.[1] || '';
+  switch (subService) {
+    case 'TrainsAtStationJson':
+      return Array.isArray(data.TrainsAtStation);
+    case 'TrainBtwStnJson':
+      return Array.isArray(data.Trains);
+    case 'GetTrainSchedule':
+      return Array.isArray(data.stations);
+    case 'ShowFullRunJson':
+      return ['STNS', 'stations', 'route', 'vStnList', 'LDEL', 'DelayDep', 'DelayArr', 'LastUpdate', 'CurrentStation', 'isArrDSTN', 'TrainNo', 'TrainNumber', 'TrainName', 'TRUNST', 'LUPDFULL', 'LASTUPD', 'LSTN']
+        .some(key => Object.hasOwn(data, key));
+    case 'GetTrainInstance':
+      return Array.isArray(data.vInstanceList);
+    case 'TrainExcpInfo':
+      return true;
+    default:
+      return Object.keys(data).length > 0;
+  }
+}
+
 function normalizeScheduleStop(stop, idx) {
   const code = String(stop?.SC || stop?.StationCode || stop?.stnCode || stop?.stationCode || '').trim().toUpperCase();
   const name = String(stop?.SN || stop?.StationName || stop?.stnName || stop?.stationName || code).trim();
@@ -257,8 +281,8 @@ export function createNtesClient({
   now = Date.now,
 } = {}) {
   const crypto = createNtesCrypto();
-  const cache = new Map();
-  let lastNominatimAt = 0;
+  const cache = createExpiringCache({ maxEntries: 2000, now });
+  const scheduleNominatim = createNominatimQueue({ spacingMs: 1000, now });
 
   async function ntesRequest(payload, { bypassCache = false, cacheMsOverride = null } = {}) {
     const cacheKey = `NTES:${payload}`;
@@ -277,6 +301,13 @@ export function createNtesClient({
               headers: { 'User-Agent': ANDROID_UA, charset: 'utf-8' },
               timeoutMs,
             });
+        const responseStatus = Number(res?.status);
+        if (res?.ok === false || (Number.isFinite(responseStatus) && (responseStatus < 200 || responseStatus >= 300))) {
+          throw createApiError('NTES provider returned an error response.', {
+            status: 502,
+            code: 'NTES_PROVIDER_ERROR',
+          });
+        }
         const text = await res.text();
         if (!text || !text.trim()) {
           throw createApiError('NTES returned an empty response.', { status: 502, code: 'NTES_EMPTY' });
@@ -290,10 +321,16 @@ export function createNtesClient({
         const decoded = json && typeof json === 'object' && 'jsonIn' in json ? crypto.decode(json.jsonIn) : json;
         const alertMsg = extractNtesAlert(decoded);
         if (alertMsg) {
-          throw createApiError(alertMsg, { status: 404, code: 'NTES_ALERT' });
+          throw createApiError('NTES has no matching data for this request.', { status: 404, code: 'NTES_ALERT' });
+        }
+        if (!hasMinimumNtesStructure(payload, decoded)) {
+          throw createApiError('NTES returned an invalid response structure.', {
+            status: 502,
+            code: 'INVALID_RESPONSE',
+          });
         }
         const timestamp = now();
-        cache.set(cacheKey, { time: timestamp, data: decoded });
+        cache.set(cacheKey, { time: timestamp, data: decoded }, Math.max(cacheMs, cacheMsOverride || 0));
         return { data: decoded, _cached: false, _cachedAt: timestamp };
       } catch (err) {
         lastError = err;
@@ -302,11 +339,19 @@ export function createNtesClient({
       }
     }
     const timeout = lastError?.name === 'TimeoutError' || lastError?.name === 'AbortError';
+    const knownErrors = {
+      NTES_ALERT: { status: 404, message: 'NTES has no matching data for this request.' },
+      NTES_EMPTY: { status: 502, message: 'NTES returned an empty response.' },
+      NTES_PROVIDER_ERROR: { status: 502, message: 'NTES provider returned an error response.' },
+      INVALID_RESPONSE: { status: 502, message: 'NTES returned an invalid response.' },
+      NTES_CRYPTO_ERROR: { status: 502, message: 'NTES response could not be decoded.' },
+    };
+    const known = knownErrors[lastError?.code];
     throw createApiError(
-      lastError?.message || (timeout ? 'NTES request timed out.' : 'Could not reach NTES.'),
+      known?.message || (timeout ? 'NTES request timed out.' : 'Could not reach NTES.'),
       {
-        status: lastError?.status || (timeout ? 504 : 502),
-        code: lastError?.code || (timeout ? 'NETWORK_TIMEOUT' : 'NTES_ERROR'),
+        status: known?.status || (timeout ? 504 : 502),
+        code: known ? lastError.code : timeout ? 'NETWORK_TIMEOUT' : 'NTES_ERROR',
       }
     );
   }
@@ -356,14 +401,20 @@ export function createNtesClient({
     classFilter = null,
     chartType = 2,
   } = {}) {
-    if (!boardingStation) {
+    if (boardingStation === undefined || boardingStation === null || String(boardingStation).trim() === '') {
       throw createApiError('boardingStation query parameter is required for IRCTC coach composition.', {
         status: 400,
         code: 'BOARDING_STATION_REQUIRED',
       });
     }
+    const station = normalizeStationCode(String(boardingStation));
+    if (!station) {
+      throw createApiError('Enter a valid boarding station code (1–10 letters or numbers).', {
+        status: 400,
+        code: 'VALIDATION_ERROR',
+      });
+    }
     const jDate = formatIrctcDate(journeyDate);
-    const station = String(boardingStation).trim().toUpperCase();
     const headers = {
       'User-Agent': BROWSER_UA,
       Accept: 'application/json, text/plain, */*',
@@ -373,18 +424,36 @@ export function createNtesClient({
       'Content-Type': 'application/json',
     };
 
-    const compResp = await fetchImpl(`${IRCTC_BASE_URL}/online-charts/api/trainComposition`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ trainNo: String(trainNo), jDate, boardingStation: station }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    let compResp;
+    try {
+      compResp = await fetchImpl(`${IRCTC_BASE_URL}/online-charts/api/trainComposition`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ trainNo: String(trainNo), jDate, boardingStation: station }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err) {
+      const timeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      throw createApiError(
+        timeout ? 'IRCTC coach composition request timed out.' : 'IRCTC coach composition service is unavailable.',
+        {
+          status: timeout ? 504 : 502,
+          code: timeout ? 'IRCTC_TIMEOUT' : 'IRCTC_UNAVAILABLE',
+        }
+      );
+    }
     if (!compResp.ok) {
-      throw createApiError(`IRCTC chart request failed (${compResp.status}).`, { status: compResp.status, code: 'IRCTC_ERROR' });
+      const upstreamStatus = Number(compResp.status);
+      throw createApiError(
+        upstreamStatus === 403
+          ? 'IRCTC coach composition is currently unavailable.'
+          : 'IRCTC coach composition provider returned an error.',
+        { status: 502, code: 'IRCTC_ERROR' }
+      );
     }
     const comp = await compResp.json().catch(() => null);
     if (!comp || comp.error) {
-      throw createApiError(comp?.error || `Chart unavailable for ${trainNo} on ${jDate} from ${station}.`, {
+      throw createApiError(`Chart unavailable for ${trainNo} on ${jDate} from ${station}.`, {
         status: 404,
         code: 'CHART_UNAVAILABLE',
       });
@@ -458,10 +527,6 @@ export function createNtesClient({
       return { success: true, data: cached.data, _cached: true, _cachedAt: cached.time };
     }
 
-    const waitMs = Math.max(0, 1000 - (now() - lastNominatimAt));
-    if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
-    lastNominatimAt = now();
-
     const url = new URL(NOMINATIM_SEARCH_URL);
     url.searchParams.set('format', 'jsonv2');
     url.searchParams.set('q', `${q} railway station`);
@@ -470,17 +535,27 @@ export function createNtesClient({
     url.searchParams.set('addressdetails', '1');
     url.searchParams.set('extratags', '1');
 
-    const resp = await fetchImpl(url, {
-      headers: {
-        Accept: 'application/json',
-        'Accept-Language': 'en',
-        'User-Agent': 'RailRelay/1.0 (Indian Railways station lookup)',
-      },
-      signal: AbortSignal.timeout(8000),
-    });
+    let resp;
+    try {
+      resp = await scheduleNominatim(() => fetchImpl(url, {
+        headers: {
+          Accept: 'application/json',
+          'Accept-Language': 'en',
+          'User-Agent': 'RailRelay/1.0 (Indian Railways station lookup)',
+        },
+        signal: AbortSignal.timeout(8000),
+      }));
+    } catch (err) {
+      if (local.length > 0) return { success: true, data: local, _cached: true, _cachedAt: now() };
+      const timeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      throw createApiError(
+        timeout ? 'Station lookup request timed out.' : 'Station lookup is temporarily unavailable.',
+        { status: timeout ? 504 : 503, code: timeout ? 'STATION_LOOKUP_TIMEOUT' : 'STATION_LOOKUP_ERROR' }
+      );
+    }
     if (!resp.ok) {
       if (local.length > 0) return { success: true, data: local, _cached: true, _cachedAt: now() };
-      throw createApiError(`Station lookup failed (${resp.status}).`, { status: 503, code: 'STATION_LOOKUP_ERROR' });
+      throw createApiError('Station lookup is temporarily unavailable.', { status: 503, code: 'STATION_LOOKUP_ERROR' });
     }
     const items = await resp.json().catch(() => []);
     const qUpper = q.toUpperCase();
@@ -500,7 +575,7 @@ export function createNtesClient({
     const seen = new Set(local.map(s => s.code));
     const merged = [...local, ...remote.filter(s => !s.code || !seen.has(s.code))].slice(0, Number(limit) || 10);
     const timestamp = now();
-    cache.set(cacheKey, { time: timestamp, data: merged });
+    cache.set(cacheKey, { time: timestamp, data: merged }, Math.max(cacheMsOverride || 0, 24 * 60 * 60 * 1000));
     return { success: true, data: merged, _cached: false, _cachedAt: timestamp };
   }
 

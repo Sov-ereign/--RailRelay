@@ -1502,6 +1502,11 @@ test('SAM default API throttles match the deploy-script stage policy', () => {
   assert.deepEqual(API_THROTTLE_POLICY, { rateLimit: 20, burstLimit: 40 });
 });
 
+test('SAM template does not reference the removed RailRadar API key', () => {
+  const template = readFileSync(new URL('../aws/template.yaml', import.meta.url), 'utf8');
+  assert.doesNotMatch(template, /RailRadarApiKey|RAILRADAR_API_KEY/);
+});
+
 test('API Gateway stage update failure stops later gateway mutations and reports prior Lambda updates', async () => {
   const fixture = makeApiGatewayHarness({
     stages: [{ StageName: '$default', DefaultRouteSettings: { ThrottlingRateLimit: 99, ThrottlingBurstLimit: 99 } }],
@@ -1675,6 +1680,9 @@ test('per-function IAM policies separate roles, scope DynamoDB and logs, and gat
 
 test('SAM assigns separate least-privilege roles and keeps API-only variables off MonitorFunction', () => {
   const template = readFileSync(new URL('../aws/template.yaml', import.meta.url), 'utf8');
+  const deployScript = readFileSync(new URL('../aws/deploy.mjs', import.meta.url), 'utf8');
+  assert.match(template, /MonitorScheduleExpression:[\s\S]*?Default: 'rate\(5 minutes\)'/);
+  assert.match(deployScript, /MONITOR_SCHEDULE \|\| 'rate\(5 minutes\)'/);
   assert.match(template, /RailRelayApiRole:\s*\n\s*Type: AWS::IAM::Role/);
   assert.match(template, /RailRelayMonitorRole:\s*\n\s*Type: AWS::IAM::Role/);
   assert.match(template, /MonitorFunction:[\s\S]*?Role: !GetAtt RailRelayMonitorRole\.Arn/);

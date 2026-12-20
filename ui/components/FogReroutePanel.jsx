@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, CloudFog, Plus, RefreshCw, TriangleAlert } from 'lucide-react';
-import { apiFetch } from '../services/api.js';
+import { authenticatedApiFetch } from '../services/api.js';
 import { extractStationCode } from '../services/location.js';
 
 const DEFAULT_THRESHOLD_MIN = 10;
@@ -54,7 +54,7 @@ export default function FogReroutePanel({ journey, activeLegIndex = 0, statusDat
       setError('');
       try {
         const queryTarget = async targetDest => {
-          const res = await apiFetch('/api/fog/reroute', {
+          const res = await authenticatedApiFetch('/api/fog/reroute', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

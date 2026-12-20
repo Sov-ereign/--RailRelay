@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ChevronRight, LocateFixed, RefreshCw, Search, TrainFront, TriangleAlert } from 'lucide-react';
 import LiveTrackView from './LiveTrackView.jsx';
 import { apiErrorMessage, apiFetch } from '../services/api.js';
-import { extractCoachPositionText, getStopCode, getStopName } from '../domain/liveTrack.js';
+import { extractCoachPositionText, getStopCode, getStopName, resolveCoachBoardingStation } from '../domain/liveTrack.js';
 import { shareContent } from '../platform/native.js';
 import { usePersistentState } from '../hooks/usePersistentState.js';
 import {
@@ -45,6 +45,42 @@ export function removeSpotHistoryItem(history, train) {
   return history.filter(item => String(item?.train || '').trim().toUpperCase() !== key);
 }
 
+export function probeCoachComposition({
+  train,
+  date,
+  activeJourney = null,
+  liveData = null,
+  schedData = null,
+  fetchImpl = apiFetch,
+  isCurrent = () => true,
+  onCoachText = () => {},
+}) {
+  const boardingStation = resolveCoachBoardingStation({
+    train,
+    activeJourney,
+    liveData,
+    schedData,
+  });
+  if (!boardingStation) return null;
+
+  const coachParams = new URLSearchParams({
+    date: date || istToday(),
+    boardingStation,
+  });
+  return fetchImpl(`/api/trains/${encodeURIComponent(train)}/coaches?${coachParams}`)
+    .then(async r => (r.ok ? r.json().catch(() => null) : null))
+    .then(body => {
+      if (!isCurrent()) return '';
+      const text = extractCoachPositionText(body);
+      onCoachText(text);
+      return text;
+    })
+    .catch(() => {
+      if (isCurrent()) onCoachText('');
+      return '';
+    });
+}
+
 function hhmm(value) {
   const m = String(value || '').match(/(\d{1,2}:\d{2})/);
   if (!m) return '00:00';
@@ -77,6 +113,8 @@ export default function SpotTrainView({
   const [, setSpotHistory] = usePersistentState(SPOT_HISTORY_KEY, []);
   const loadSeqRef = useRef(0);
   const loadedTrainRef = useRef('');
+  const activeJourneyRef = useRef(activeJourney);
+  activeJourneyRef.current = activeJourney;
   const activeTrainFromJourney = activeJourney?.legs?.[0]?.train || '';
   const [runDate, setRunDate] = useState(istToday);
   useEffect(() => () => { loadSeqRef.current++; loadedTrainRef.current = ''; }, []);
@@ -161,17 +199,17 @@ export default function SpotTrainView({
       if (!future && !liveData) setError('Live data unavailable for this date. Showing the timetable.');
       if (future) return;
 
-      // Silently probe coach composition; keep Coaches button hidden unless real data is returned.
-      apiFetch(`/api/trains/${encodeURIComponent(train)}/coaches?date=${actual || requested || istToday()}`)
-        .then(async r => (r.ok ? r.json().catch(() => null) : null))
-        .then(body => {
-          if (!isCurrent()) return;
-          const text = extractCoachPositionText(body);
-          setCoachText(text);
-        })
-        .catch(() => {
-          if (isCurrent()) setCoachText('');
-        });
+      // Silently probe coach composition only when a valid boarding station code is known;
+      // keep Coaches button hidden unless real data is returned.
+      probeCoachComposition({
+        train,
+        date: actual || requested || istToday(),
+        activeJourney: activeJourneyRef.current,
+        liveData,
+        schedData,
+        isCurrent,
+        onCoachText: setCoachText,
+      });
     } catch (e) {
       if (!isCurrent()) return;
       setError(e?.message || 'Could not load live train status.');
@@ -185,7 +223,8 @@ export default function SpotTrainView({
   useEffect(() => {
     const trimmed = String(initialTrain || '').trim();
     if (!trimmed) {
-      if (!loadedTrainRef.current) setShowingPicker(true);
+      loadedTrainRef.current = '';
+      setShowingPicker(true);
       return;
     }
     if (trimmed !== loadedTrainRef.current) {

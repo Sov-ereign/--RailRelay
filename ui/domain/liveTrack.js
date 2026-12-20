@@ -546,9 +546,60 @@ export function extractCoachPositionText(payload) {
       : null;
   if (list && list.length > 0) {
     return list
-      .map(c => (typeof c === 'string' ? c.trim() : String(c?.code || c?.label || c?.name || '').trim()))
+      .map(c => (typeof c === 'string' ? c.trim() : String(c?.code || c?.coachName || c?.label || c?.name || '').trim()))
       .filter(Boolean)
       .join(' · ');
   }
   return '';
+}
+
+function validStationCode(value) {
+  if (typeof value !== 'string' || /[^a-zA-Z0-9 ]/.test(value)) return '';
+  const code = value.trim().toUpperCase();
+  return /^[A-Z0-9]{1,10}$/.test(code) ? code : '';
+}
+
+/**
+ * Resolve the boarding station code for IRCTC coach composition lookup from
+ * existing journey/route data without guessing. Returns '' when unavailable.
+ */
+export function resolveCoachBoardingStation({
+  train = '',
+  activeJourney = null,
+  liveData = null,
+  schedData = null,
+} = {}) {
+  const targetTrain = String(train || '').trim();
+  const legs = Array.isArray(activeJourney?.legs) ? activeJourney.legs : [];
+  if (targetTrain && legs.length > 0) {
+    const matchingLeg = legs.find(leg => String(leg?.train || '').trim() === targetTrain);
+    const legCode =
+      validStationCode(matchingLeg?.stationFromCode) ||
+      validStationCode(matchingLeg?.fromCode);
+    if (legCode) return legCode;
+  }
+
+  return (
+    validStationCode(getStopCode(liveData?.route?.[0])) ||
+    validStationCode(getStopCode(schedData?.route?.[0])) ||
+    validStationCode(liveData?.fromCode) ||
+    validStationCode(liveData?.sourceCode) ||
+    validStationCode(schedData?.fromCode) ||
+    validStationCode(schedData?.sourceCode) ||
+    ''
+  );
+}
+
+export const MOBILE_SPOT_BREAKPOINT_PX = 760;
+
+/**
+ * Return true when the active viewport matches the mobile layout breakpoint (<= 760px),
+ * where Spot Train opens as a dedicated full-screen anchored page rather than inline.
+ */
+export function isMobileSpotViewport(win = typeof window !== 'undefined' ? window : null) {
+  if (!win) return false;
+  if (typeof win.matchMedia === 'function') {
+    return Boolean(win.matchMedia(`(max-width: ${MOBILE_SPOT_BREAKPOINT_PX}px)`).matches);
+  }
+  return Number.isFinite(win.innerWidth) ? win.innerWidth <= MOBILE_SPOT_BREAKPOINT_PX : false;
 }

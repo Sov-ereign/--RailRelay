@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_FOG_BUFFER_MIN,
   DEFAULT_FOG_DELAY_THRESHOLD_MIN,
   classifyTrainTags,
   estimateRealisticDelay,
@@ -58,6 +59,87 @@ test('does not trigger reroute when delay is below 10 min threshold', async () =
   assert.equal(res.delayThresholdMin, DEFAULT_FOG_DELAY_THRESHOLD_MIN);
   assert.equal(res.triggered, false);
   assert.equal(res.options.length, 0);
+});
+
+test('Fog Mode applies exact, below and above delay thresholds, including custom zero', async () => {
+  const check = delay => findFogReroute({
+    ntesClient: createMockNtes({ liveByTrain: { '12801': { available: true, trainNumber: '12801', delayMinutes: delay, currentLocation: { stationCode: 'KIUL' }, isLive: true } } }),
+    currentTrain: '12801',
+    destination: 'PNBE',
+  });
+  assert.equal((await check(9)).triggered, false);
+  assert.equal((await check(10)).triggered, true);
+  assert.equal((await check(11)).triggered, true);
+
+  const custom = delay => findFogReroute({
+    ntesClient: createMockNtes({ liveByTrain: { '12801': { available: true, trainNumber: '12801', delayMinutes: delay, currentLocation: { stationCode: 'KIUL' }, isLive: true } } }),
+    currentTrain: '12801', destination: 'PNBE', delayThresholdMin: 15,
+  });
+  assert.equal((await custom(14)).triggered, false);
+  assert.equal((await custom(15)).triggered, true);
+
+  const zeroThreshold = await findFogReroute({
+    ntesClient: createMockNtes({ liveByTrain: { '12801': { available: true, trainNumber: '12801', delayMinutes: 0, currentLocation: { stationCode: 'KIUL' }, isLive: true } } }),
+    currentTrain: '12801', destination: 'PNBE', delayThresholdMin: 0,
+  });
+  assert.equal(zeroThreshold.delayThresholdMin, 0);
+  assert.equal(zeroThreshold.triggered, true);
+});
+
+test('missing status and incomplete route data fail closed without recommending a reroute', async () => {
+  const missingStatus = await findFogReroute({
+    ntesClient: createMockNtes(), currentTrain: '12801', destination: 'PNBE',
+  });
+  assert.equal(missingStatus.triggered, false);
+  assert.equal(missingStatus.options.length, 0);
+
+  const incompleteRoute = await findFogReroute({
+    ntesClient: createMockNtes({
+      liveByTrain: { '12801': { available: true, trainNumber: '12801', delayMinutes: 20, isLive: true } },
+    }),
+    currentTrain: '12801', destination: 'PNBE',
+  });
+  assert.equal(incompleteRoute.triggered, true);
+  assert.equal(incompleteRoute.bestOption, null);
+  assert.match(incompleteRoute.reason, /Could not verify PNBE/);
+});
+
+test('individual live, schedule, candidate and backup provider failures do not create false recommendations', async () => {
+  const route = [
+    { stationCode: 'KIUL', stationName: 'Kiul Jn', scheduledArrival: '12:00', day: 1 },
+    { stationCode: 'PNBE', stationName: 'Patna Jn', scheduledArrival: '14:00', day: 1 },
+  ];
+  const current = { available: true, trainNumber: '18184', delayMinutes: 60, isLive: true, currentLocation: { stationCode: 'KIUL' } };
+
+  const currentRouteFailure = {
+    async rail(path) {
+      if (path.endsWith('/live')) throw new Error('live route unavailable');
+      if (path === '/trains/18184') return { success: true, data: { route } };
+      if (path === '/trains/between/KIUL/PNBE') throw new Error('candidate lookup unavailable');
+      return { success: true, data: { trains: [] } };
+    },
+    async fetchTrainLiveStatus() { return current; },
+  };
+  const candidateFailure = await findFogReroute({ ntesClient: currentRouteFailure, currentTrain: '18184', destination: 'PNBE' });
+  assert.equal(candidateFailure.triggered, true);
+  assert.equal(candidateFailure.bestOption, null);
+
+  const scheduleFailure = {
+    async rail(path) {
+      if (path.endsWith('/live')) return { success: true, data: { trainNumber: '18184', route, delayMinutes: 60, currentLocation: { stationCode: 'KIUL' }, isLive: true } };
+      if (path === '/trains/18184') throw new Error('schedule unavailable');
+      return { success: true, data: { trains: [{ train: { number: '12333', name: 'Backup' }, from: { code: 'KIUL', departure: '13:20' }, to: { code: 'PNBE', arrival: '14:40' }, travelTime: '01:20', daysOfRun: 'Daily' }] } };
+    },
+    async fetchTrainLiveStatus({ train }) {
+      if (train === '18184') return current;
+      throw new Error('backup live status unavailable');
+    },
+    async exceptions() { throw new Error('backup exception status unavailable'); },
+  };
+  const backupFailure = await findFogReroute({ ntesClient: scheduleFailure, currentTrain: '18184', destination: 'PNBE' });
+  assert.equal(backupFailure.triggered, true);
+  assert.equal(backupFailure.options.length, 0);
+  assert.equal(backupFailure.bestOption, null);
 });
 
 test('strictly requires earlier same-day arrival than current train ETA and drops late/cancelled/next-day trains', async () => {
@@ -154,4 +236,45 @@ test('estimateRealisticDelay prevents fake full recovery and classifyTrainTags f
   assert.ok(raj.tags.some(t => t.label === 'RAJDHANI'));
   assert.ok(raj.tags.some(t => t.label === 'FAST'));
   assert.ok(raj.priorityScore >= 5);
+});
+
+test('findFogReroute guards bufferMinutes against NaN/invalid inputs and preserves defaults', async () => {
+  const ntesClient = createMockNtes({
+    liveByTrain: {
+      '12301': { available: true, trainNumber: '12301', delayMinutes: 0, isLive: true },
+    },
+    routeByTrain: {
+      '12301': [
+        { stationCode: 'NDLS', stationName: 'New Delhi', scheduledDeparture: '16:55', day: 1 },
+        { stationCode: 'CNB', stationName: 'Kanpur Central', scheduledArrival: '21:30', day: 1 },
+      ],
+    },
+  });
+
+  const cases = [
+    ['valid positive number', 12, 12],
+    ['valid numeric string', '8', 8],
+    ['valid zero', 0, 0],
+    ['valid zero string', '0', 0],
+    ['negative clamped to zero', -5, 0],
+    ['missing undefined', undefined, DEFAULT_FOG_BUFFER_MIN],
+    ['null', null, DEFAULT_FOG_BUFFER_MIN],
+    ['empty string', '', DEFAULT_FOG_BUFFER_MIN],
+    ['whitespace string', '   ', DEFAULT_FOG_BUFFER_MIN],
+    ['boolean false', false, DEFAULT_FOG_BUFFER_MIN],
+    ['non-numeric string', 'abc', DEFAULT_FOG_BUFFER_MIN],
+    ['NaN', Number.NaN, DEFAULT_FOG_BUFFER_MIN],
+    ['Infinity', Number.POSITIVE_INFINITY, DEFAULT_FOG_BUFFER_MIN],
+  ];
+
+  for (const [label, bufferMinutes, expected] of cases) {
+    const res = await findFogReroute({
+      ntesClient,
+      currentTrain: '12301',
+      destination: 'CNB',
+      bufferMinutes,
+    });
+    assert.equal(res.bufferMinutes, expected, label);
+    assert.ok(Number.isFinite(res.bufferMinutes), `bufferMinutes must be finite for ${label}`);
+  }
 });

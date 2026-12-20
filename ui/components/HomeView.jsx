@@ -2,10 +2,20 @@ import SpotTrainView from './SpotTrainView.jsx';
 import TrainInput from './TrainInput.jsx';
 import React, { useState } from 'react';
 import { ChevronRight, Search, SlidersHorizontal, TrainFront } from 'lucide-react';
+import { isMobileSpotViewport } from '../domain/liveTrack.js';
 
-export default function HomeView({journey,statusData,monitoringEnabled,onOpenSearch,onOpenJourney,onOpenSpot,onSave,onNotify}){
+export default function HomeView({journey,statusData,monitoringEnabled,onOpenSearch,onOpenJourney,onOpenSpot,onOpenSpotTrain,onSave,onNotify}){
  const [train,onQuickTrack]=useState('');
  const [query,setQuery]=useState('');
+ const trackTrain=value=>{
+  const trimmed=String(value||'').trim();
+  if(!trimmed)return;
+  if(typeof onOpenSpotTrain==='function'&&isMobileSpotViewport()){
+   onOpenSpotTrain(trimmed);
+   return;
+  }
+  onQuickTrack(trimmed);
+ };
  const hasJourney=Boolean(journey?.legs?.length);
  const live=statusData?.available&&String(statusData.trainNumber)===String(journey?.legs?.[0]?.train);
  const next=live&&(statusData.nextStoppage?.stationName||statusData.nextHalt?.stationName);
@@ -17,7 +27,7 @@ export default function HomeView({journey,statusData,monitoringEnabled,onOpenSea
   e.preventDefault();
   const value=query.trim();
   if(!value)return;
-  if(/^\d{4,5}$/.test(value))onQuickTrack(value);
+  if(/^\d{4,5}$/.test(value))trackTrain(value);
   else onOpenSearch(value);
  };
  return <div className="home-page">
@@ -26,7 +36,7 @@ export default function HomeView({journey,statusData,monitoringEnabled,onOpenSea
    <div className="hero-search-row">
     <form className="home-search" onSubmit={submit}>
      <Search size={20}/><label className="sr-only" htmlFor="home-search-input">Search station or train</label>
-     <TrainInput allowStation id="home-search-input" value={query} onValue={setQuery} onPick={onQuickTrack} placeholder="Search station, train..." autoComplete="off"/>
+     <TrainInput allowStation id="home-search-input" value={query} onValue={setQuery} onPick={trackTrain} placeholder="Search station, train..." autoComplete="off"/>
     </form>
     <button type="button" className="hero-filter" onClick={()=>onOpenSearch('')} aria-label="Open station search"><SlidersHorizontal size={19}/></button>
    </div>

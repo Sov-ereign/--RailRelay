@@ -374,3 +374,35 @@ it('advances overnight arrivals across New Year without adding an extra day', ()
   assert.equal(trip.legs[1].boardingDate,'2027-01-01');
   assert.equal(getRisk(trip).transferWindow,20);
 });
+
+it('recalculates connection risk from fresh live arrival/departure times and ignores expired live risk data', () => {
+  const now = Date.now();
+  const journey = {
+    buffer: 8,
+    legs: [
+      { id: 1, train: '101', from: 'A', to: 'B', departure: '08:00', arrival: '09:00', delay: 0, scheduledDelay: 0 },
+      { id: 2, train: '202', from: 'B', to: 'C', departure: '09:30', arrival: '11:00', delay: 0, scheduledDelay: 0 },
+    ],
+  };
+  assert.equal(getRisk(journey).level, 'LOW');
+
+  journey.legs[0] = { ...journey.legs[0], liveExpectedArrival: '09:25', liveDelay: 25, liveStatusAt: new Date(now).toISOString() };
+  assert.equal(getRisk(journey).level, 'HIGH RISK');
+
+  journey.legs[0] = { ...journey.legs[0], liveExpectedArrival: '09:35', liveStatusAt: new Date(now).toISOString() };
+  assert.equal(getRisk(journey).level, 'MISSED');
+
+  journey.legs[0] = { ...journey.legs[0], liveExpectedArrival: '09:35', liveDelay: 35, scheduledDelay: 0, liveStatusAt: new Date(now - 16 * 60 * 1000).toISOString() };
+  assert.equal(getRisk(journey).level, 'LOW', 'expired ETA and delay must not drive the current risk bar');
+
+  const departureJourney = {
+    buffer: 8,
+    legs: [
+      { id: 1, train: '101', from: 'A', to: 'B', departure: '08:00', arrival: '09:00', delay: 0 },
+      { id: 2, train: '202', from: 'B', to: 'C', departure: '09:30', arrival: '11:00', delay: 0, liveExpectedDeparture: '09:05', liveStatusAt: new Date(now).toISOString() },
+    ],
+  };
+  assert.equal(getRisk(departureJourney).level, 'HIGH RISK', 'the connecting train live departure must update the transfer window');
+  departureJourney.legs[1] = { ...departureJourney.legs[1], liveExpectedDeparture: '08:55' };
+  assert.equal(getRisk(departureJourney).level, 'MISSED', 'a live departure before arrival must not wrap into the next day');
+});

@@ -323,7 +323,7 @@ export function isRetryableLambdaConflictError(err) {
 const region = process.env.AWS_REGION || 'ap-south-1';
 const tableName = process.env.DYNAMODB_TABLE || 'RailRelayTable';
 const topicArn = process.env.SNS_TOPIC_ARN || '';
-const scheduleExpression = process.env.MONITOR_SCHEDULE || 'rate(15 minutes)';
+const scheduleExpression = process.env.MONITOR_SCHEDULE || 'rate(5 minutes)';
 
 const isEntrypoint = (() => {
  try {

@@ -45,6 +45,7 @@ export function createDraftJourney() {
 const MINUTES_PER_DAY = 1440;
 const MS_PER_DAY = 86400000;
 const DEFAULT_BUFFER = 8;
+const LIVE_STATUS_MAX_AGE_MS = 15 * 60 * 1000;
 const RISK_PRIORITY = {
   LOW: 0,
   MODERATE: 1,
@@ -129,6 +130,17 @@ function parseIsoDateDay(value) {
   return Math.floor(utc.getTime() / MS_PER_DAY);
 }
 
+function hasFreshLiveStatus(leg, now = Date.now()) {
+  const updatedAt = Date.parse(leg?.liveStatusAt || '');
+  return Number.isFinite(updatedAt) && now >= updatedAt && now - updatedAt <= LIVE_STATUS_MAX_AGE_MS;
+}
+
+function effectiveLegTime(leg, key, now = Date.now()) {
+  const liveKey = key === 'arrival' ? 'liveExpectedArrival' : 'liveExpectedDeparture';
+  const liveValue = hasFreshLiveStatus(leg, now) ? leg?.[liveKey] : null;
+  return parseMinutesOfDay(liveValue) === null ? leg?.[key] : liveValue;
+}
+
 /**
  * Parse a 24-hour HH:MM string into minutes since midnight, falling back safely on invalid values.
  */
@@ -154,9 +166,14 @@ function getArrivalDay(departureDay, departureTime, arrMin) {
   return legDepMin !== null && arrMin < legDepMin ? departureDay + 1 : departureDay;
 }
 
-function getScheduledGapMinutes(leg, next) {
-  const arrMin = parseMinutesOfDay(leg?.arrival);
-  const depMin = parseMinutesOfDay(next?.departure);
+function getScheduledGapMinutes(leg, next, now = Date.now()) {
+  const arrivalValue = effectiveLegTime(leg, 'arrival', now);
+  const departureValue = effectiveLegTime(next, 'departure', now);
+  const arrMin = parseMinutesOfDay(arrivalValue);
+  const depMin = parseMinutesOfDay(departureValue);
+  const usesLiveArrival = hasFreshLiveStatus(leg, now) && parseMinutesOfDay(leg?.liveExpectedArrival) !== null;
+  const usesLiveDeparture = hasFreshLiveStatus(next, now) && parseMinutesOfDay(next?.liveExpectedDeparture) !== null;
+  const usesLiveTiming = usesLiveArrival || usesLiveDeparture;
   if (arrMin === null || depMin === null) {
     return { valid: false, gap: null, arrMin, depMin };
   }
@@ -170,6 +187,8 @@ function getScheduledGapMinutes(leg, next) {
       gap: (liveNextDepDay - liveArrDay) * MINUTES_PER_DAY + (depMin - arrMin),
       arrMin,
       depMin,
+      usesLiveArrival,
+      usesLiveTiming,
     };
   }
 
@@ -181,6 +200,8 @@ function getScheduledGapMinutes(leg, next) {
       gap: (nextDayFrom - legDayTo) * MINUTES_PER_DAY + (depMin - arrMin),
       arrMin,
       depMin,
+      usesLiveArrival,
+      usesLiveTiming,
     };
   }
 
@@ -193,6 +214,8 @@ function getScheduledGapMinutes(leg, next) {
       gap: (nextDateDay - legArrDay) * MINUTES_PER_DAY + (depMin - arrMin),
       arrMin,
       depMin,
+      usesLiveArrival,
+      usesLiveTiming,
     };
   }
 
@@ -209,15 +232,15 @@ function getScheduledGapMinutes(leg, next) {
   }
 
   let gap = depMin - arrMin;
-  if (gap < 0) gap += MINUTES_PER_DAY;
-  return { valid: true, gap, arrMin, depMin };
+  if (gap < 0 && !usesLiveTiming) gap += MINUTES_PER_DAY;
+  return { valid: true, gap, arrMin, depMin, usesLiveArrival, usesLiveTiming };
 }
 
 /**
  * Evaluate connection risk between leg[index] and leg[index + 1].
  * Only arriving train delay reduces the transfer window; onward delays are never assumed to wait.
  */
-export function getRisk(journey, index = 0) {
+export function getRisk(journey, index = 0, now = Date.now()) {
   const legs = Array.isArray(journey?.legs) ? journey.legs : [];
   const requiredBuffer = legs[index]?.changeStations ? 120 : sanitizeBuffer(journey?.buffer, DEFAULT_BUFFER);
 
@@ -240,10 +263,13 @@ export function getRisk(journey, index = 0) {
   const leg = legs[index];
   const next = legs[index + 1];
   const station = next?.from || leg?.to || '';
-  const arrivingDelay = sanitizeDelay(leg?.delay);
+  const statusIsFresh = hasFreshLiveStatus(leg, now);
+  const arrivingDelay = statusIsFresh
+    ? sanitizeDelay(leg?.liveDelay ?? leg?.delay)
+    : sanitizeDelay(leg?.scheduledDelay ?? leg?.delay);
   const reserve = Math.max(2, Math.ceil(requiredBuffer * 0.3));
   const moderateMargin = reserve + Math.max(5, Math.ceil(requiredBuffer * 0.5));
-  const timing = getScheduledGapMinutes(leg, next);
+  const timing = getScheduledGapMinutes(leg, next, now);
 
   if (!timing.valid) {
     return {
@@ -262,7 +288,7 @@ export function getRisk(journey, index = 0) {
   }
 
   const scheduledGap = timing.gap;
-  const transferWindow = scheduledGap - arrivingDelay;
+  const transferWindow = scheduledGap - (timing.usesLiveArrival ? 0 : arrivingDelay);
   const margin = transferWindow - requiredBuffer;
 
   if (transferWindow <= 0) {
@@ -339,7 +365,7 @@ export function getRisk(journey, index = 0) {
 /**
  * Evaluate every adjacent connection in a multi-leg journey.
  */
-export function getJourneyRisks(journey) {
+export function getJourneyRisks(journey, now = Date.now()) {
   const legs = Array.isArray(journey?.legs) ? journey.legs : [];
   if (legs.length < 2) return [];
   const results = [];
@@ -347,7 +373,7 @@ export function getJourneyRisks(journey) {
     const leg = legs[i];
     const next = legs[i + 1];
     results.push({
-      ...getRisk(journey, i),
+      ...getRisk(journey, i, now),
       fromLegIndex: i,
       toLegIndex: i + 1,
       fromTrain: leg?.train || '',
@@ -360,10 +386,10 @@ export function getJourneyRisks(journey) {
 /**
  * Identify the highest-risk connection in a journey (or return the single-leg result if < 2 legs).
  */
-export function getHighestRiskConnection(journey) {
-  const connections = getJourneyRisks(journey);
+export function getHighestRiskConnection(journey, now = Date.now()) {
+  const connections = getJourneyRisks(journey, now);
   if (connections.length === 0) {
-    return { ...getRisk(journey, 0), worstIndex: 0, connectionCount: 0 };
+    return { ...getRisk(journey, 0, now), worstIndex: 0, connectionCount: 0 };
   }
 
   let worst = connections[0];
@@ -470,15 +496,15 @@ export function buildTimeline(journey) {
 export const RISK_RANK = RISK_PRIORITY;
 export const DEFAULT_NOTIFY_PREFS = { enabled: true, mode: 'smart', delaySurge: true, delayJumpMinutes: 10, cooldownMinutes: 10 };
 
-export function getJourneyRiskSummary(journey) {
+export function getJourneyRiskSummary(journey, now = Date.now()) {
   const legs = journey?.legs || [];
   if (legs.length <= 1) {
-    const single = getRisk(journey, 0);
+    const single = getRisk(journey, 0, now);
     return { worst: single, connections: [] };
   }
   const connections = [];
   for (let i = 0; i < legs.length - 1; i++) {
-    const r = getRisk(journey, i);
+    const r = getRisk(journey, i, now);
     connections.push({ index: i, fromLeg: legs[i], toLeg: legs[i + 1], station: legs[i + 1].from || legs[i].to, ...r });
   }
   const worst = [...connections].sort((a, b) => (RISK_RANK[b.level] ?? 0) - (RISK_RANK[a.level] ?? 0) || (a.slack ?? 999) - (b.slack ?? 999))[0];
@@ -490,8 +516,8 @@ export function getJourneySignature(journey) {
   return `${journey?.id || 'active'}::${legs}`;
 }
 
-export function snapshotRiskState(journey) {
-  const summary = getJourneyRiskSummary(journey);
+export function snapshotRiskState(journey, now = Date.now()) {
+  const summary = getJourneyRiskSummary(journey, now);
   const connections = {};
   for (const c of summary.connections) {
     const key = `${c.fromLeg.train || c.index}->${c.toLeg.train || c.index + 1}@${c.station}`;
@@ -503,14 +529,14 @@ export function snapshotRiskState(journey) {
       station: c.station,
       train: c.fromLeg.train || `Train ${c.index + 1}`,
       nextTrain: c.toLeg.train || `Train ${c.index + 2}`,
-      nextDeparture: c.toLeg.departure || '--:--',
+      nextDeparture: effectiveLegTime(c.toLeg, 'departure', now) || '--:--',
     };
   }
   return { journeyKey: getJourneySignature(journey), connections };
 }
 
 export function evaluateRiskNotifications({ journey, previousBaseline, prefs = DEFAULT_NOTIFY_PREFS, existingAlerts = [], now = Date.now() }) {
-  const nextBaseline = snapshotRiskState(journey);
+  const nextBaseline = snapshotRiskState(journey, now);
   if (!previousBaseline || previousBaseline.journeyKey !== nextBaseline.journeyKey) {
     return { nextBaseline, alerts: [] };
   }

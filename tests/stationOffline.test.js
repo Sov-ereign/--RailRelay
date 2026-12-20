@@ -18,3 +18,8 @@ test('station misses use the API and preserve rate limit details', async t => {
   assert.match(apiErrorMessage(await result.json(), result.status), /27 seconds/);
   assert.doesNotMatch(apiErrorMessage({}, 429), /NTES/);
 });
+
+test('authentication failures do not suggest configuring a provider key', () => {
+  assert.match(apiErrorMessage({}, 401), /Authentication failed/);
+  assert.match(apiErrorMessage({}, 403), /Access denied/);
+});

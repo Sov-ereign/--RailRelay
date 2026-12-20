@@ -635,13 +635,28 @@ export function createNtesClient({
     };
   }
 
-  async function fetchTrainLiveStatus({ train, fromCode = '', toCode = '', startDate = '', bypassCache = false } = {}) {
+  async function fetchTrainLiveStatus({ train, fromCode = '', toCode = '', boardingDate = '', startDate = '', bypassCache = false } = {}) {
     const trainNumber = String(train || '').trim();
     if (!isValidTrainIdentifier(trainNumber)) {
       throw createApiError('Enter a valid train identifier (1–20 letters, numbers, spaces, hyphens, underscores, or slashes).', {
         status: 400,
         code: 'VALIDATION_ERROR',
       });
+    }
+    if (!startDate && boardingDate) {
+      const boarding = new Date(String(boardingDate) + 'T00:00:00Z');
+      if (!Number.isFinite(boarding.getTime()) || boarding.toISOString().slice(0,10) !== boardingDate) {
+        throw createApiError('Invalid boarding date.', { status: 400, code: 'VALIDATION_ERROR' });
+      }
+      // NTES identifies a run by its origin date, even if boarding after midnight.
+      const timetable = await schedule(trainNumber, '', { cacheMsOverride: 86400000 });
+      const stops = (timetable.data?.stations || []).map(normalizeScheduleStop);
+      const stop = stops.find(s => s.stationCode === normalizeStationCode(fromCode));
+      if (!stop || !Number.isInteger(stop.day) || stop.day < 1) {
+        throw createApiError('Could not verify the train boarding day.', { status: 502 });
+      }
+      boarding.setUTCDate(boarding.getUTCDate() - (stop.day - 1));
+      startDate = boarding.toISOString().slice(0,10);
     }
     const resolvedDate = await resolveStartDate(trainNumber, startDate, { bypassCache });
     const response = await liveStatus(trainNumber, resolvedDate, { bypassCache });
@@ -830,19 +845,19 @@ export function createNtesClient({
       };
     }
 
-    // 7. Trains at station: /stations/:code/trains (NTES 24h window fallback)
+    // 7. Trains at station: /stations/:code/trains (NTES accepts an 8-hour board for hub discovery)
     m = cleanPath.match(/^\/stations\/([^/]+)\/trains$/);
     if (m) {
       const code = decodeURIComponent(m[1]).toUpperCase();
-      const res = await stationLive(code, 24, opts);
+      const res = await stationLive(code, 8, opts);
       const raw = res.data || {};
       const list = Array.isArray(raw.TrainsAtStation) ? raw.TrainsAtStation : [];
       const trains = list.map(t => ({
         train: {
           number: String(t.TrainNumber || ''),
           name: String(t.TrainName || ''),
-          source: { code: String(t.Source || '').toUpperCase() },
-          destination: { code: String(t.Destination || '').toUpperCase() },
+          source: { code: String(t.Source || '').toUpperCase(), name: t.SourceName },
+          destination: { code: String(t.Destination || '').toUpperCase(), name: t.DestinationName },
         },
         expectedArrival: t.ETA || null,
         expectedDeparture: t.ETD || null,

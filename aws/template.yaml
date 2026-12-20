@@ -17,7 +17,7 @@ Parameters:
     Description: Optional email address subscribed to the SNS Alerts topic.
   MonitorScheduleExpression:
     Type: String
-    Default: 'rate(15 minutes)'
+    Default: 'rate(5 minutes)'
     Description: EventBridge schedule (e.g. rate(5 minutes) or rate(15 minutes)).
   CorsOrigins:
     Type: String

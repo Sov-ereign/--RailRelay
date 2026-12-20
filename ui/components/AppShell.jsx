@@ -8,7 +8,7 @@ const BRAND_LOGO_URL = `${BASE_URL.endsWith('/') ? BASE_URL : `${BASE_URL}/`}ima
 const navItems=[['home',Home,'Home'],['explore',Search,'Search'],['journey',TrainFront,'My Journey'],['history',History,'History']];
 const menuItems=[
  ['home',Home,'Home','Overview & quick search'],
- ['spot',LocateFixed,'Spot Train','Full-screen live GPS & route view'],
+ ['spot',LocateFixed,'Spot Train','Live GPS & route view'],
  ['explore',Search,'Find & Track','Trains, planner & station boards'],
  ['journey',TrainFront,'My Journey','Active route & risk alerts'],
  ['history',History,'Journey History','Saved trips & outcomes'],

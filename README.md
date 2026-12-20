@@ -90,7 +90,7 @@ Journey details, notification preferences, and history are saved on the device u
 - **UI:** React 19, Vite 6, Lucide icons, custom responsive CSS
 - **Mobile:** Capacitor 9 for Android and iOS, with Preferences, notifications, sharing, app lifecycle, status bar, and keyboard plugins
 - **API:** Node.js, Express 5, and `serverless-http`
-- **Train data:** Indian Railways NTES, with server-side caching
+- **Train data:** Indian Railways NTES API, with server-side caching and periodic polling
 - **Weather:** Open-Meteo
 - **Assistant:** Local rule-based responses, with optional Gemini integration
 - **AWS option:** API Gateway, Lambda, EventBridge, DynamoDB, and SNS, defined with AWS SAM
@@ -141,7 +141,7 @@ sam build -t aws/template.yaml
 sam deploy --guided
 ```
 
-Configure optional Gemini/SNS settings when prompted. NTES does not require an API key. Use the stack’s `ApiUrl` output as `VITE_API_BASE_URL`. For local development against AWS storage, set the relevant AWS variables in `.env`.
+Configure any optional Gemini/SNS settings when prompted. NTES does not require an API key. Use the stack’s `ApiUrl` output as `VITE_API_BASE_URL`. For local development against AWS storage, set the relevant AWS variables in `.env`.
 
 ## Mobile app
 
@@ -195,7 +195,7 @@ tests/               Node test files for journey, location, and integrations
 ## Live journeys and delay tracking
 
 The dashboard starts with no static demo trip. On **My journey**, you can:
-- **Track a train right now:** enter a supported train identifier to pull its live route, stops, platform, delay, next halt, and ETA from NTES.
+- **Track a train right now:** enter a supported NTES train identifier to pull its live route, stops, platform, delay, next halt, and ETA.
 - **Open journey planner:** search origin and destination stations (`CODE · Station name`), toggle **Catchable now** for today's remaining trains (IST), compare direct and delay-aware `X → Y → Z` connecting itineraries (ranked by earliest physical-clock arrival and shortest non-backtracking hub), and save one to the dashboard.
 - **Station arrival alarms:** set persistent arrival reminders (`5m`, `10m`, `15m`, or `30m` before your destination or selected intermediate stop) using RailRelay's loud `.wav` alert across web and Capacitor Android/iOS (`railrelay_station_alarms_v2`).
 - **Enter manually:** build or edit legs with custom station names, times, and transfer buffers.
@@ -205,7 +205,7 @@ When monitoring is active (`MONITORING` toggle in the header), the dashboard pol
 ## Connection risk and alternative trains
 
 - Risk (`LOW`, `MODERATE`, `HIGH RISK`, `MISSED`) is estimated from scheduled change time, live reported delay, and your personal transfer buffer across all connecting legs.
-- `GET /api/alternatives` queries NTES train availability between stations, filters for catchable departures after your expected arrival (or next day via `nextDay=1`), ranks options by buffer fit, and lets you switch your connecting leg in one click.
+- `GET /api/alternatives` queries NTES `/trains/between/:from/:to` (cached 10 minutes), filters for catchable departures after your expected arrival (or next day via `nextDay=1`), ranks options by buffer fit, and lets you switch your connecting leg in one click.
 
 ## Smart notifications, FCM push & AI travel assistant
 
@@ -216,7 +216,7 @@ When monitoring is active (`MONITORING` toggle in the header), the dashboard pol
 ## AWS monitoring and storage details
 
 `aws/template.yaml` defines the production AWS SAM stack:
-- **EventBridge (`TrainWatchSchedule`):** triggers `MonitorFunction` periodically (`rate(15 minutes)` by default, configurable via `MonitorScheduleExpression`).
+- **EventBridge (`TrainWatchSchedule`):** triggers `MonitorFunction` every five minutes by default. SAM deployments can override this with the `MonitorScheduleExpression` parameter; the SDK deploy script (`npm run aws:deploy`) can override it with the `MONITOR_SCHEDULE` environment variable. Actual deployed AWS schedules may differ from these repository defaults if an override was used or the stack was not updated.
 - **Lambda (`MonitorFunction` & `ApiFunction`):** `aws/monitor.mjs` executes `runMonitorCycle` to check active journeys, recalculate delays and connection risk, and store snapshots; `aws/api.mjs` wraps the Express API for API Gateway HTTP API.
 - **DynamoDB (`RailRelayTable`):** single-table store (`PK`/`SK` + `GSI1` + TTL) for journeys (`META`), latest status snapshots (`STATUS#LATEST`), and alerts (`ALERT#...`).
 - **SNS (`RailRelayAlertsTopic` + SMS):** sends transactional SMS to passengers' E.164 phone numbers and/or publishes alerts to topic/email subscribers.
@@ -230,8 +230,12 @@ sam build -t aws/template.yaml
 sam deploy --guided
 ```
 
-Optionally provide `GeminiApiKey`, `AlertEmail`, and `MonitorScheduleExpression`, then point `VITE_API_BASE_URL` to the stack's `ApiUrl` output. NTES and Open-Meteo require no API key. To run the local Express server against deployed AWS resources, set `AWS_REGION`, `DYNAMODB_TABLE`, `SNS_TOPIC_ARN`, and `SNS_SMS_ENABLED=true` in `.env`.
+For SAM, optionally configure `GeminiApiKey`, `AlertEmail`, and `MonitorScheduleExpression` (default: `rate(5 minutes)`). The SDK deploy script also defaults to `rate(5 minutes)` and accepts `MONITOR_SCHEDULE` from the shell or `.env`. These are repository defaults; check the deployed EventBridge rule to confirm the schedule currently active in AWS. Then point `VITE_API_BASE_URL` to the stack's `ApiUrl` output. Open-Meteo requires no key. To run the local Express server against deployed AWS resources, set `AWS_REGION`, `DYNAMODB_TABLE`, `SNS_TOPIC_ARN`, and `SNS_SMS_ENABLED=true` in `.env`.
 
 ## Station weather and fog details
 
 The dashboard requests Open-Meteo conditions for each distinct station in the active journey: temperature, feels-like temperature, relative humidity, visibility, WMO condition, wind speed, and precipitation. The backend resolves journey station codes through NTES station lookup and passes those station coordinates to Open-Meteo; it does not substitute the passenger's location or use city-name geocoding. Current conditions and station coordinates are cached for ten minutes. The journey-date hourly forecast is shown when Open-Meteo provides it (up to 16 forecast days); otherwise the UI explains that it is unavailable. Fog alerts use WMO fog codes 45/48, and poor-visibility alerts use the returned visibility value. Conditions are nearby estimates and do not imply a train delay.
+
+### Train name suggestions
+
+The browser loads a local directory of train numbers and names from [RailRaag timetable metadata](https://github.com/shwetankg07/RailRaag/blob/main/public/data/trains-meta.json) ([data notices](https://github.com/shwetankg07/RailRaag/blob/main/LICENSE)). Suggestions are a snapshot. Select a service by number to fetch current NTES data. Trains missing from the directory can still be entered by number.

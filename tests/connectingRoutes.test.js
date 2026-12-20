@@ -117,7 +117,7 @@ describe('connectingRoutes hub discovery', () => {
     assert.equal(result.itineraries[1].totalDurationMinutes, 160);
   });
 
-  it('rejects RailRadar cross-station road hops and long overnight waits when fast same-station hubs exist', () => {
+  it('rejects NTES cross-station road hops and long overnight waits when fast same-station hubs exist', () => {
     const railCrossStation = [
       {
         kind: 'connection',
@@ -375,4 +375,26 @@ describe('connectingRoutes hub discovery', () => {
     assert.ok(calledPaths.includes('/trains/between/PDX/SDAH'));
     assert.ok(calledPaths.includes('/trains/between/SDAH/BT'));
   });
+});
+
+it('keeps a one-sided junction in limited results and respects its running days', async () => {
+  const leg = (number, departure, arrival, daysOfRun) => ({
+    train: { number }, from: { departure }, to: { arrival }, daysOfRun,
+  });
+  const fixtures = {
+    '/stations/BT/trains': [{ train: { destination: { code: 'DDJ' } } }],
+    '/stations/PDX/trains': [{ train: { source: { code: 'DDJ' }, destination: { code: 'RHA', name: 'Ranaghat Jn' } } }],
+    '/trains/between/BT/DDJ': [leg('1','09:00','09:30'),leg('2','09:05','09:35')],
+    '/trains/between/DDJ/PDX': [leg('3','10:00','11:00')],
+    '/trains/between/BT/RHA': [leg('33761','18:57','20:41','Mon,tue,wed,thu,fri,sat')],
+    '/trains/between/RHA/PDX': [leg('31840','21:08','21:12','Daily')],
+  };
+  const search = date => findConnectingRoutes({
+    date, fromCode: 'BT', toCode: 'PDX', maxItineraries: 2,
+    rail: async path => ({data: { trains: fixtures[path] || [] }}),
+  });
+  const sat = await search('2026-12-19');
+  assert.deepEqual(sat.itineraries.map(x => x.hub.code), ['DDJ','RHA']);
+  assert.equal(sat.itineraries[1].transfers[0].waitMinutes, 27);
+  assert.ok((await search('2026-12-20')).itineraries.every(x => x.hub.code !== 'RHA'));
 });

@@ -1,3 +1,5 @@
+import { dateItinerary } from '../domain/journey.js';
+import TrainInput from './TrainInput.jsx';
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, Plus, RefreshCw, TrainFront, Trash2, TriangleAlert, X } from 'lucide-react';
 import { createDraftJourney } from '../domain/journey.js';
@@ -100,7 +102,7 @@ export default function JourneyEditor({ journey, onSave, onClose }) {
 
   const autoFillLeg = async leg => {
     const trainNo = String(leg.train || '').trim();
-    if (!trainNo) {
+    if (!/\d/.test(trainNo)) {
       setError('Enter a train number first to auto-fill its schedule.');
       return;
     }
@@ -184,7 +186,7 @@ export default function JourneyEditor({ journey, onSave, onClose }) {
         setError(`Leg ${i + 1}: From and To stations cannot be the same.`);
         return;
       }
-      if (!l.train) {
+      if (!/\d/.test(l.train)) {
         setError(`Leg ${i + 1}: please enter a train number.`);
         return;
       }
@@ -232,7 +234,8 @@ export default function JourneyEditor({ journey, onSave, onClose }) {
       ...draft,
       source: first.from,
       destination: last.to,
-      legs: normalizedLegs,
+      legs: normalizedLegs.map(leg => leg.boardingDate
+        ? dateItinerary({date:leg.journeyDate, legs:[leg]}).legs[0] : leg),
     });
     onClose?.();
   };
@@ -310,13 +313,9 @@ export default function JourneyEditor({ journey, onSave, onClose }) {
 
                 <div className="mj-leg-train-row">
                   <label>
-                    TRAIN NUMBER
-                    <input
-                      inputMode="numeric"
-                      placeholder="e.g. 22357"
-                      value={l.train}
-                      onChange={e => updateLeg(l.id, { train: e.target.value.replace(/[^0-9A-Za-z\s_/-]/g, '').slice(0, 20) })}
-                      required
+                    TRAIN NAME OR NUMBER
+                    <TrainInput placeholder="Name or number" value={l.train}
+                      onValue={train => updateLeg(l.id, { train })} required
                     />
                   </label>
                   <button

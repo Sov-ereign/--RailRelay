@@ -145,7 +145,7 @@ export default function NearbyStations({
               </span>
               {source && source !== 'unavailable' && (
                 <small className="nearby-source">
-                  {source === 'railradar' ? 'RAILRADAR' : 'OPENSTREETMAP'}
+                  {source === 'ntes' ? 'NTES' : 'OPENSTREETMAP'}
                 </small>
               )}
             </div>

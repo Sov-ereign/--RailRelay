@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildTimeline,
+  buildTimeline, dateItinerary, repairItinerary,
   formatMinutes,
   getHighestRiskConnection,
   getJourneyRisks,
@@ -351,4 +351,58 @@ describe('buildTimeline', () => {
     assert.equal(missedDep.tone, 'missed');
     assert.match(missedDep.detail, /Missed \(-5 min window\)/);
   });
+});
+
+it('repairs the 33538 to 63111 midnight transfer and still detects a genuine miss', () => {
+  const date = '2026-12-19';
+  const trip = repairItinerary({date, buffer:8, legs:[
+    {train:'33538', departure:'22:49', arrival:'23:14', travelDate:date, scheduledDay:0, arrivalDate:date},
+    {train:'63111', departure:'00:10', arrival:'01:29', travelDate:date, scheduledDay:0, departureDate:date},
+  ]});
+  assert.equal(trip.legs[1].boardingDate,'2026-12-20');
+  assert.equal(getRisk(trip).transferWindow,56);
+  assert.equal(getRisk(trip).margin,48);
+  trip.legs[0].delay=60;
+  assert.equal(getRisk(trip).level,'MISSED');
+});
+
+it('advances overnight arrivals across New Year without adding an extra day', () => {
+  const trip=dateItinerary({date:'2026-12-31',legs:[
+    {departure:'23:45',arrival:'00:10'}, {departure:'00:30',arrival:'01:00'},
+  ]});
+  assert.equal(trip.legs[0].arrivalDate,'2027-01-01');
+  assert.equal(trip.legs[1].boardingDate,'2027-01-01');
+  assert.equal(getRisk(trip).transferWindow,20);
+});
+
+it('recalculates connection risk from fresh live arrival/departure times and ignores expired live risk data', () => {
+  const now = Date.now();
+  const journey = {
+    buffer: 8,
+    legs: [
+      { id: 1, train: '101', from: 'A', to: 'B', departure: '08:00', arrival: '09:00', delay: 0, scheduledDelay: 0 },
+      { id: 2, train: '202', from: 'B', to: 'C', departure: '09:30', arrival: '11:00', delay: 0, scheduledDelay: 0 },
+    ],
+  };
+  assert.equal(getRisk(journey).level, 'LOW');
+
+  journey.legs[0] = { ...journey.legs[0], liveExpectedArrival: '09:25', liveDelay: 25, liveStatusAt: new Date(now).toISOString() };
+  assert.equal(getRisk(journey).level, 'HIGH RISK');
+
+  journey.legs[0] = { ...journey.legs[0], liveExpectedArrival: '09:35', liveStatusAt: new Date(now).toISOString() };
+  assert.equal(getRisk(journey).level, 'MISSED');
+
+  journey.legs[0] = { ...journey.legs[0], liveExpectedArrival: '09:35', liveDelay: 35, scheduledDelay: 0, liveStatusAt: new Date(now - 16 * 60 * 1000).toISOString() };
+  assert.equal(getRisk(journey).level, 'LOW', 'expired ETA and delay must not drive the current risk bar');
+
+  const departureJourney = {
+    buffer: 8,
+    legs: [
+      { id: 1, train: '101', from: 'A', to: 'B', departure: '08:00', arrival: '09:00', delay: 0 },
+      { id: 2, train: '202', from: 'B', to: 'C', departure: '09:30', arrival: '11:00', delay: 0, liveExpectedDeparture: '09:05', liveStatusAt: new Date(now).toISOString() },
+    ],
+  };
+  assert.equal(getRisk(departureJourney).level, 'HIGH RISK', 'the connecting train live departure must update the transfer window');
+  departureJourney.legs[1] = { ...departureJourney.legs[1], liveExpectedDeparture: '08:55' };
+  assert.equal(getRisk(departureJourney).level, 'MISSED', 'a live departure before arrival must not wrap into the next day');
 });

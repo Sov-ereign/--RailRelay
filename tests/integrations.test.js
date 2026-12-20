@@ -92,7 +92,7 @@ describe('Open-Meteo station weather integration', () => {
   return { client, railCalls };
  }
 
- it('uses RailRadar station coordinates and returns actual Open-Meteo conditions including fog and visibility', async () => {
+ it('uses NTES station coordinates and returns actual Open-Meteo conditions including fog and visibility', async () => {
   const { client, railCalls } = makeWeatherClient();
   const weather = await client.getCurrentWeather({ station: 'New Delhi', stationCode: 'NDLS' });
   assert.equal(railCalls[0].path, '/lookup/search/stations');

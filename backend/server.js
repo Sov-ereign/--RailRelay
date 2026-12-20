@@ -440,7 +440,7 @@ export function createApp({
     return next();
   };
 
-  appInstance.get('/api/status', limitFreshBypass, route(async (req, res) => res.json(await fetchTrainLiveStatus({ train: req.query.train, fromCode: req.query.fromCode, toCode: req.query.toCode, startDate: req.query.date || req.query.startDate || '', bypassCache: req.query.fresh === '1' }))));
+  appInstance.get('/api/status', limitFreshBypass, route(async (req, res) => res.json(await fetchTrainLiveStatus({ train: req.query.train, fromCode: req.query.fromCode, toCode: req.query.toCode, boardingDate: req.query.boardingDate || '', startDate: req.query.date || req.query.startDate || '', bypassCache: req.query.fresh === '1' }))));
   appInstance.get('/api/stations', route(async (req, res) => res.json(await rail('/lookup/search/stations', { query: { q: String(req.query.q || '').slice(0, 100), limit: 10 } }))));
   appInstance.get('/api/stations/nearby', nearbyIpRateLimit, requireDeviceAuth, nearbyDeviceRateLimit, route(async (req, res) => {
     const latitude = Number(req.query.latitude), longitude = Number(req.query.longitude);
@@ -676,7 +676,12 @@ export function createApp({
           });
         }
       } catch {
-        // Fall through to original response/error.
+        if (!railItineraries.length && !planError) {
+          return res.status(502).json({
+            code: 'CONNECTION_SEARCH_UNAVAILABLE',
+            error: 'Could not check connecting trains. Please try again shortly.',
+          });
+        }
       }
     }
     if (planError) throw planError;

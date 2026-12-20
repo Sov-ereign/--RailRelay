@@ -16,7 +16,7 @@ function readAliases(item) {
   return aliases ? [String(aliases).trim()].filter(Boolean) : [];
 }
 
-/** RailRadar returns station search rows in the `data` array of its response envelope. */
+/** NTES returns station search rows in the `data` array of its response envelope. */
 export function normalizeStationSearchResponse(body) {
   const rows = Array.isArray(body)
     ? body
@@ -51,11 +51,11 @@ export function stationSearchErrorMessage(body, status = 0) {
   const detail = String(body?.error?.message || body?.error || body?.message || '').trim();
 
   if (status === 429 || code === 'TOO_MANY_REQUESTS') {
-    if (/monthly quota/i.test(detail)) return 'RailRadar station search has reached its monthly quota. Please try again later.';
-    return 'RailRadar station search is rate-limited. Please try again shortly.';
+    if (/monthly quota/i.test(detail)) return 'NTES station search has reached its monthly quota. Please try again later.';
+    return 'NTES station search is rate-limited. Please try again shortly.';
   }
-  if (status === 401 || status === 403) return 'RailRadar station search is unavailable. Please try again later.';
-  if (status >= 500) return 'RailRadar station search is temporarily unavailable. Please try again.';
+  if (status === 401 || status === 403) return 'NTES station search is unavailable. Please try again later.';
+  if (status >= 500) return 'NTES station search is temporarily unavailable. Please try again.';
   if (detail) return detail;
   return 'Could not load station suggestions. Check your connection and try again.';
 }

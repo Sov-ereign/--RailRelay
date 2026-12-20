@@ -7,7 +7,7 @@ import {
   stationSearchErrorMessage,
 } from '../ui/services/stationSearch.js';
 
-const railRadarStations = {
+const ntesStations = {
   success: true,
   data: [
     { code: 'RNC', name: 'Ranchi Junction', city: 'Ranchi', aliases: ['Ranchi'] },
@@ -16,14 +16,14 @@ const railRadarStations = {
   ],
 };
 
-test('station search sends partial names and codes to the existing RailRadar endpoint', () => {
+test('station search sends partial names and codes to the existing NTES endpoint', () => {
   for (const query of ['Rnc', 'Ranchi', 'Ranchi Junction', 'TATA', 'Tata Nagar', 'DEL']) {
     assert.equal(buildStationSearchUrl(query), `/api/stations?q=${encodeURIComponent(query)}`);
   }
 });
 
-test('maps the RailRadar data envelope to canonical station names, codes and aliases', () => {
-  const stations = normalizeStationSearchResponse(railRadarStations);
+test('maps the NTES data envelope to canonical station names, codes and aliases', () => {
+  const stations = normalizeStationSearchResponse(ntesStations);
   assert.deepEqual(stations.map(({ name, code }) => [name, code]), [
     ['Ranchi Junction', 'RNC'],
     ['Tatanagar Junction', 'TATA'],

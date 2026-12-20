@@ -91,9 +91,6 @@ export function parseEnvKeyList(raw = '') {
  )];
 }
 
-export function hasRailRadarKey() {
- return true;
-}
 
 export function inspectFirebaseConfig(env = {}) {
  const hasJson = !isBlank(env[FIREBASE_JSON_KEY]);
@@ -326,7 +323,7 @@ export function isRetryableLambdaConflictError(err) {
 const region = process.env.AWS_REGION || 'ap-south-1';
 const tableName = process.env.DYNAMODB_TABLE || 'RailRelayTable';
 const topicArn = process.env.SNS_TOPIC_ARN || '';
-const scheduleExpression = process.env.MONITOR_SCHEDULE || 'rate(15 minutes)';
+const scheduleExpression = process.env.MONITOR_SCHEDULE || 'rate(5 minutes)';
 
 const isEntrypoint = (() => {
  try {
@@ -583,21 +580,37 @@ export async function upsertLambda({
    continue;
   }
 
-  try {
-   const configRes = await lambdaClient.send(new UpdateFunctionConfigurationCommand({
-    FunctionName: name,
-    Description: description,
-    Role: roleArn,
-    Handler: 'index.handler',
-    Runtime: 'nodejs22.x',
-    Timeout: 20,
-    MemorySize: 256,
-    Environment: { Variables: merged },
-    ...(configRevisionId ? { RevisionId: configRevisionId } : {})
-   }));
-   await updatedWait({ client: lambdaClient, maxWaitTime: 120 }, { FunctionName: name });
+  const envUnchanged =
+   updatedKeys.length === 0 &&
+   removedKeys.length === 0 &&
+   defaultedKeys.length === 0;
+  const needsConfigUpdate =
+   !envUnchanged ||
+   existing.Configuration.Description !== description ||
+   existing.Configuration.Role !== roleArn ||
+   existing.Configuration.Handler !== 'index.handler' ||
+   existing.Configuration.Runtime !== 'nodejs22.x' ||
+   existing.Configuration.Timeout !== 20 ||
+   existing.Configuration.MemorySize !== 256;
 
-   const codeRevisionId = configRes?.RevisionId ?? configRevisionId;
+  try {
+   let codeRevisionId = configRevisionId;
+   if (needsConfigUpdate) {
+    const configRes = await lambdaClient.send(new UpdateFunctionConfigurationCommand({
+     FunctionName: name,
+     Description: description,
+     Role: roleArn,
+     Handler: 'index.handler',
+     Runtime: 'nodejs22.x',
+     Timeout: 20,
+     MemorySize: 256,
+     Environment: { Variables: merged },
+     ...(configRevisionId ? { RevisionId: configRevisionId } : {})
+    }));
+    await updatedWait({ client: lambdaClient, maxWaitTime: 120 }, { FunctionName: name });
+    codeRevisionId = configRes?.RevisionId ?? configRevisionId;
+   }
+
    await lambdaClient.send(new UpdateFunctionCodeCommand({
     FunctionName: name,
     ZipFile: zipBuffer,

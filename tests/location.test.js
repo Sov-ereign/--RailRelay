@@ -252,7 +252,7 @@ describe('station candidate normalization and nearby detection', () => {
       apiFetchImpl,
     });
 
-    assert.equal(result.source, 'railradar');
+    assert.equal(result.source, 'ntes');
     assert.equal(result.locationLabel, 'New Delhi');
     assert.equal(result.radiusKm, 25);
     assert.equal(result.stations.length, 2);
@@ -264,7 +264,7 @@ describe('station candidate normalization and nearby detection', () => {
     assert.ok(apiCalls.some(c => c.url.startsWith('/api/stations?q=')));
   });
 
-  it('deduplicates backend /api/stations/nearby stations with enriched RailRadar matches and sorts nearest-first', async () => {
+  it('deduplicates backend /api/stations/nearby stations with enriched NTES matches and sorts nearest-first', async () => {
     const userLat = 28.562;
     const userLon = 77.275;
 
@@ -314,7 +314,7 @@ describe('station candidate normalization and nearby detection', () => {
       apiFetchImpl,
     });
 
-    assert.equal(result.source, 'railradar');
+    assert.equal(result.source, 'ntes');
     assert.deepEqual(
       result.stations.map(s => s.code),
       ['OKA', 'NZM', 'NDLS']
@@ -327,7 +327,7 @@ describe('station candidate normalization and nearby detection', () => {
     const merged = mergeAndDeduplicateStations(
       [
         [{ name: 'New Delhi Railway Station', latitude: 28.6418, longitude: 77.2203, source: 'openstreetmap' }],
-        [{ code: 'NDLS', name: 'New Delhi', latitude: 28.64177, longitude: 77.22027, source: 'railradar' }],
+        [{ code: 'NDLS', name: 'New Delhi', latitude: 28.64177, longitude: 77.22027, source: 'ntes' }],
       ],
       28.64,
       77.22
@@ -335,7 +335,7 @@ describe('station candidate normalization and nearby detection', () => {
 
     assert.equal(merged.length, 1);
     assert.equal(merged[0].code, 'NDLS');
-    assert.equal(merged[0].source, 'railradar');
+    assert.equal(merged[0].source, 'ntes');
     assert.ok(merged[0].distanceKm >= 0 && merged[0].distanceKm < 1);
   });
 

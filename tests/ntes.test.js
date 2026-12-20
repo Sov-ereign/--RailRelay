@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createNtesClient, createNtesCrypto, formatIrctcDate, formatNtesDate } from '../backend/ntes.js';
+import { createApp } from '../backend/server.js';
+import { createStore } from '../backend/aws.js';
+import { createFcmClient } from '../backend/fcm.js';
+
+async function startTestServer(app) {
+  const server = await new Promise((resolve, reject) => {
+    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+    listening.once('error', reject);
+  });
+  return {
+    baseUrl: `http://127.0.0.1:${server.address().port}`,
+    close: () => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())),
+  };
+}
 
 test('NTESCrypto encrypts, signs, and decodes payloads matching ntes-client format', () => {
   const crypto = createNtesCrypto();
@@ -186,4 +200,72 @@ test('createNtesClient adapts NTES, IRCTC, and Nominatim responses to RailRelay 
   const beforeExc = calls.length;
   await assert.rejects(() => client.rail('/trains/12301/exceptions'), err => err.code === 'NTES_ALERT');
   assert.equal(calls.length - beforeExc, 1);
+});
+
+test('NTES rejects HTTP 400 and 503 responses with a stable safe provider error', async () => {
+  for (const status of [400, 503]) {
+    let calls = 0;
+    const client = createNtesClient({
+      retries: 1,
+      postImpl: async () => {
+        calls += 1;
+        return { ok: false, status, text: async () => JSON.stringify({ AlertMsg: 'private provider body' }) };
+      },
+    });
+    await assert.rejects(client.rail('/stations/NDLS/live'), error =>
+      error.status === 502 && error.code === 'NTES_PROVIDER_ERROR' && error.message === 'NTES provider returned an error response.'
+    );
+    assert.equal(calls, 2, 'existing retry count should apply to provider failures');
+  }
+});
+
+test('NTES rejects unexpected response structures while preserving valid object formats', async () => {
+  for (const payload of ['{}', '[]', '"unexpected"', '{"unrelated":true}']) {
+    const client = createNtesClient({ retries: 0, postImpl: async () => ({ ok: true, status: 200, text: async () => payload }) });
+    await assert.rejects(client.rail('/stations/NDLS/live'), error =>
+      error.status === 502 && error.code === 'INVALID_RESPONSE' && error.message === 'NTES returned an invalid response.'
+    );
+  }
+
+  const validClient = createNtesClient({
+    retries: 0,
+    postImpl: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ TrainsAtStation: [] }) }),
+  });
+  const valid = await validClient.rail('/stations/NDLS/live');
+  assert.equal(valid.success, true);
+  assert.deepEqual(valid.data.trains, []);
+});
+
+test('NTES transport errors retain timeout and retry behavior without exposing exception messages', async () => {
+  for (const [name, error, expected] of [
+    ['network', new Error('private socket detail'), { status: 502, code: 'NTES_ERROR', message: 'Could not reach NTES.' }],
+    ['timeout', Object.assign(new Error('private timeout detail'), { name: 'TimeoutError' }), { status: 504, code: 'NETWORK_TIMEOUT', message: 'NTES request timed out.' }],
+  ]) {
+    let calls = 0;
+    const client = createNtesClient({ retries: 1, postImpl: async () => { calls += 1; throw error; } });
+    await assert.rejects(client.rail('/stations/NDLS/live'), actual =>
+      actual.status === expected.status && actual.code === expected.code && actual.message === expected.message
+    , name);
+    assert.equal(calls, 2);
+  }
+});
+
+test('NTES provider failures serialize as safe JSON API errors', async () => {
+  const client = createNtesClient({
+    retries: 0,
+    postImpl: async () => ({ ok: false, status: 503, text: async () => '{"detail":"private provider body"}' }),
+  });
+  const app = createApp({ store: createStore(), fcm: createFcmClient({ credentials: null }), railClient: client });
+  const server = await startTestServer(app);
+  try {
+    const response = await fetch(`${server.baseUrl}/api/stations/NDLS/live`);
+    const body = await response.json();
+    assert.equal(response.status, 502);
+    assert.deepEqual(body, {
+      error: 'NTES provider returned an error response.', code: 'NTES_PROVIDER_ERROR', details: null, traceId: null, source: 'ntes',
+    });
+    assert.doesNotMatch(JSON.stringify(body), /private provider body/);
+  } finally {
+    await server.close();
+  }
 });

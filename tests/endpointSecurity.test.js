@@ -89,6 +89,7 @@ test('protected paid and high-amplification endpoints reject missing and invalid
       { method: 'POST', path: '/api/stations/coordinates', body: { stations: [{ code: 'NDLS' }] } },
       { method: 'POST', path: '/api/journeys/plan', body: { stops: ['NDLS', 'MMCT'], maxTransfers: 0 } },
       { method: 'GET', path: '/api/stations/nearby?latitude=28.64&longitude=77.22' },
+      { method: 'POST', path: '/api/fog/reroute', body: { currentTrain: '12919', destination: 'MMCT' } },
     ];
 
     for (const t of targets) {
@@ -136,6 +137,57 @@ test('protected paid and high-amplification endpoints reject missing and invalid
     });
     assert.equal(planRes.status, 200);
     assert.ok(railClient.calls.length >= 2);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Fog Mode requires device authentication and applies IP and device limits with JSON errors', async () => {
+  const railClient = makeFakeRailClient();
+  const app = createApp({
+    store: createStore(), fcm: createFcmClient({ credentials: null }), railClient,
+    devicePepper: 'pepper-fog', getMonitorSecret: () => 'monitor-secret-fog',
+    rateLimits: { fogIpMax: 4, fogDeviceMax: 1 },
+  });
+  const srv = await startTestServer(app);
+  try {
+    const unauth = await fetch(`${srv.baseUrl}/api/fog/reroute`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ currentTrain: '12919', destination: 'MMCT' }) });
+    assert.equal(unauth.status, 401);
+    const device = await registerDevice(srv.baseUrl);
+    const request = () => fetch(`${srv.baseUrl}/api/fog/reroute`, { method: 'POST', headers: device.headers, body: JSON.stringify({ currentTrain: '12919', destination: 'MMCT' }) });
+    const normal = await request();
+    assert.equal(normal.status, 200);
+    assert.ok((await normal.json()).triggered === false);
+    const limited = await request();
+    assert.equal(limited.status, 429);
+    assert.equal((await limited.json()).code, 'RATE_LIMITED');
+    assert.ok(Number(limited.headers.get('retry-after')) >= 1);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Fog Mode upstream failures return a safe JSON error response', async () => {
+  const railClient = makeFakeRailClient();
+  railClient.rail = async () => { throw Object.assign(new Error('provider unavailable'), { status: 503, code: 'NTES_UNAVAILABLE' }); };
+  railClient.fetchTrainLiveStatus = async () => { throw Object.assign(new Error('provider unavailable'), { status: 503, code: 'NTES_UNAVAILABLE' }); };
+  const app = createApp({
+    store: createStore(), fcm: createFcmClient({ credentials: null }), railClient,
+    devicePepper: 'pepper-fog-error', getMonitorSecret: () => 'monitor-secret-fog-error',
+  });
+  const srv = await startTestServer(app);
+  try {
+    const device = await registerDevice(srv.baseUrl);
+    const response = await fetch(`${srv.baseUrl}/api/fog/reroute`, {
+      method: 'POST',
+      headers: device.headers,
+      body: JSON.stringify({ currentTrain: '12919', destination: 'MMCT' }),
+    });
+    assert.equal(response.status, 503);
+    assert.match(response.headers.get('content-type') || '', /application\/json/);
+    assert.deepEqual(await response.json(), {
+      error: 'provider unavailable', code: 'NTES_UNAVAILABLE', details: null, traceId: null, source: 'ntes',
+    });
   } finally {
     await srv.close();
   }
@@ -905,7 +957,7 @@ test('all five station-code route groups reject traversal and malformed inputs w
       await nonStringSrv.close();
     }
 
-    // Valid existing codes (including lowercase, stationCode fallback, and omitted stops) continue to work
+    // Valid existing codes (including lowercase and stationCode fallback) continue to work
     assert.equal((await fetch(`${srv.baseUrl}/api/stations/ndls/live`)).status, 200);
     assert.equal((await fetch(`${srv.baseUrl}/api/stations/DDJ/trains`)).status, 200);
     assert.equal((await fetch(`${srv.baseUrl}/api/trains/between/PDX/BT`)).status, 200);
@@ -921,7 +973,8 @@ test('all five station-code route groups reject traversal and malformed inputs w
       headers: dev.headers,
       body: JSON.stringify({ maxTransfers: 1 }),
     });
-    assert.equal(omittedStopsPlan.status, 200);
+    assert.equal(omittedStopsPlan.status, 400);
+    assert.equal((await omittedStopsPlan.json()).code, 'VALIDATION_ERROR');
     const validCoords = await fetch(`${srv.baseUrl}/api/stations/coordinates`, {
       method: 'POST',
       headers: dev.headers,
@@ -941,6 +994,67 @@ test('all five station-code route groups reject traversal and malformed inputs w
     assert.ok(coordQueries.includes('NDLS'));
     assert.ok(coordQueries.includes('A1B2C3D4E5'));
     assert.ok(!coordQueries.includes('ABCDEFGHIJ'));
+  } finally {
+    await srv.close();
+  }
+});
+
+test('journey planning validates limits, fields and calendar dates before upstream calls', async () => {
+  const railClient = makeFakeRailClient();
+  const app = createApp({
+    store: createStore(),
+    fcm: createFcmClient({ credentials: null }),
+    railClient,
+    devicePepper: 'planner-boundary-pepper',
+    rateLimits: { planIpMax: 100, planDeviceMax: 100 },
+  });
+  const srv = await startTestServer(app);
+  try {
+    const device = await registerDevice(srv.baseUrl);
+    const plan = (body, headers = device.headers) => fetch(`${srv.baseUrl}/api/journeys/plan`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+
+    const validBase = { stops: ['NDLS', 'MMCT'], maxTransfers: 0 };
+    assert.equal((await plan(validBase, { 'Content-Type': 'application/json' })).status, 401, 'missing authentication is rejected');
+    assert.equal((await plan(validBase, { 'Content-Type': 'application/json', 'X-Device-Id': generateDeviceId(), Authorization: `Bearer ${generateDeviceSecret()}` })).status, 401, 'invalid authentication is rejected');
+    assert.equal(railClient.calls.length, 0, 'authentication failures do not call upstream');
+
+    for (const maxTransfers of [0, 2]) {
+      const response = await plan({ ...validBase, maxTransfers });
+      assert.equal(response.status, 200, `maxTransfers ${maxTransfers} is allowed`);
+    }
+    const maxStops = await plan({ stops: ['NDLS', 'GWL', 'BPL', 'JHS', 'AGC', 'MMCT'], maxTransfers: 0 });
+    assert.equal(maxStops.status, 200, 'six stations is the maximum allowed stop count');
+
+    const upstreamCount = railClient.calls.length;
+    const invalidBodies = [
+      {},
+      { stops: ['NDLS'], maxTransfers: 0 },
+      { stops: ['NDLS', 'GWL', 'BPL', 'JHS', 'AGC', 'MMCT', 'BCT'], maxTransfers: 0 },
+      { stops: ['NDLS', 'MMCT'], maxTransfers: -1 },
+      { stops: ['NDLS', 'MMCT'], maxTransfers: 3 },
+      { stops: ['NDLS', 'MMCT'], maxTransfers: 1.5 },
+      { stops: ['NDLS', 'MMCT'], maxTransfers: '2' },
+      { stops: ['NDLS', 'MMCT'], maxTransfers: 1, minTransfers: 2 },
+      { stops: ['NDLS', 'MMCT'], unknownOption: true },
+      { stops: ['NDLS', 'MMCT'], date: '20-12-2026' },
+      { stops: ['NDLS', 'MMCT'], date: '2026-02-30' },
+      { stops: ['NDLS', 'MMCT'], date: '2026-13-01' },
+    ];
+    for (const body of invalidBodies) {
+      const response = await plan(body);
+      assert.equal(response.status, 400, `invalid body rejected: ${JSON.stringify(body)}`);
+      assert.equal((await response.json()).code, 'VALIDATION_ERROR');
+    }
+    assert.equal(railClient.calls.length, upstreamCount, 'invalid requests do not call upstream providers');
+
+    for (const date of ['0001-01-01', '9999-12-31']) {
+      const response = await plan({ ...validBase, date });
+      assert.equal(response.status, 200, `valid calendar boundary ${date} is accepted`);
+    }
   } finally {
     await srv.close();
   }
@@ -1068,6 +1182,202 @@ test('centralized Express error handler returns safe JSON for malformed URLs, in
     const live = await fetch(`${srv.baseUrl}/api/stations/NDLS/live`);
     assert.equal(live.status, 200);
     assert.equal(railClient.calls.length, 1);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('route error wrapper hides unexpected internal exception details, logs server-side, and preserves safe API errors', async t => {
+  const logged = [];
+  t.mock.method(console, 'error', (...args) => { logged.push(args); });
+
+  let nextBehavior = () => {};
+  const railClient = makeFakeRailClient();
+  railClient.rail = () => nextBehavior();
+
+  const baseStore = createStore();
+  let listJourneysError = null;
+  const store = {
+    ...baseStore,
+    listDeviceJourneys: async deviceId => {
+      if (listJourneysError) throw listJourneysError;
+      return baseStore.listDeviceJourneys(deviceId);
+    },
+  };
+
+  const app = createApp({
+    store,
+    fcm: createFcmClient({ credentials: null }),
+    railClient,
+    devicePepper: 'pepper-safe-errors',
+    getMonitorSecret: () => 'monitor-secret-safe-errors',
+  });
+  const srv = await startTestServer(app);
+
+  try {
+    const assertNoLeak = (rawBody, secrets) => {
+      for (const secret of secrets) {
+        assert.ok(!rawBody.includes(secret), `Response leaked "${secret}": ${rawBody}`);
+      }
+      assert.doesNotMatch(rawBody, /\/home\/|node_modules|at Object\.|TypeError|stack/i);
+    };
+
+    const unexpectedCases = [
+      {
+        name: 'plain Error without status/code',
+        throwFn: () => { throw new Error('secret-db-password=supersecret on 10.0.0.9'); },
+        expectedStatus: 500,
+        expectedCode: 'INTERNAL_ERROR',
+        expectedError: 'Internal server error.',
+        secrets: ['secret-db-password', 'supersecret', '10.0.0.9'],
+      },
+      {
+        name: 'Node syscall error with code but no status',
+        throwFn: () => { throw Object.assign(new Error('connect ECONNREFUSED 10.0.0.5:6379'), { code: 'ECONNREFUSED' }); },
+        expectedStatus: 500,
+        expectedCode: 'INTERNAL_ERROR',
+        expectedError: 'Internal server error.',
+        secrets: ['ECONNREFUSED', '10.0.0.5', '6379'],
+      },
+      {
+        name: 'status 500 error with code and sensitive details/traceId (not expose:true)',
+        throwFn: () => {
+          throw Object.assign(new Error('internal-iam-arn-leak'), {
+            status: 500,
+            code: 'DB_FAILURE',
+            details: { table: 'secret-table' },
+            traceId: 'internal-trace-xyz',
+          });
+        },
+        expectedStatus: 500,
+        expectedCode: 'INTERNAL_ERROR',
+        expectedError: 'Internal server error.',
+        secrets: ['internal-iam-arn-leak', 'DB_FAILURE', 'secret-table', 'internal-trace-xyz'],
+      },
+      {
+        name: 'status 502 error without code (not expose:true)',
+        throwFn: () => { throw Object.assign(new Error('socket hang up internal-proxy.local'), { status: 502 }); },
+        expectedStatus: 502,
+        expectedCode: 'UPSTREAM_ERROR',
+        expectedError: 'The upstream request failed.',
+        secrets: ['socket hang up', 'internal-proxy.local'],
+      },
+      {
+        name: 'status 400 error explicitly marked expose:false',
+        throwFn: () => {
+          throw Object.assign(new Error('raw-internal-parser-hint'), {
+            status: 400,
+            code: 'INTERNAL_PARSE',
+            expose: false,
+          });
+        },
+        expectedStatus: 400,
+        expectedCode: 'BAD_REQUEST',
+        expectedError: 'Invalid request.',
+        secrets: ['raw-internal-parser-hint', 'INTERNAL_PARSE'],
+      },
+      {
+        name: 'non-Error primitive throw',
+        throwFn: () => { throw 'raw-primitive-secret-token'; },
+        expectedStatus: 500,
+        expectedCode: 'INTERNAL_ERROR',
+        expectedError: 'Internal server error.',
+        secrets: ['raw-primitive-secret-token'],
+      },
+    ];
+
+    for (const tc of unexpectedCases) {
+      logged.length = 0;
+      nextBehavior = tc.throwFn;
+      const res = await fetch(`${srv.baseUrl}/api/stations/NDLS/live`);
+      const rawBody = await res.text();
+      assert.equal(res.status, tc.expectedStatus, tc.name);
+      assert.match(res.headers.get('content-type') || '', /application\/json/i, tc.name);
+      assertNoLeak(rawBody, tc.secrets);
+      assert.deepEqual(JSON.parse(rawBody), {
+        error: tc.expectedError,
+        code: tc.expectedCode,
+        details: null,
+        traceId: null,
+        source: 'ntes',
+      }, tc.name);
+      assert.equal(logged.length, 1, `Expected server-side log for: ${tc.name}`);
+      assert.match(String(logged[0][0]), /\[API Error\] GET \/api\/stations\/NDLS\/live \(ntes\)/);
+    }
+
+    // Synchronous throw inside route handler
+    logged.length = 0;
+    nextBehavior = () => { throw new TypeError('sync-secret-internal-failure'); };
+    const syncRes = await fetch(`${srv.baseUrl}/api/stations/NDLS/live`);
+    const syncBody = await syncRes.text();
+    assert.equal(syncRes.status, 500);
+    assertNoLeak(syncBody, ['sync-secret-internal-failure']);
+    assert.deepEqual(JSON.parse(syncBody), {
+      error: 'Internal server error.',
+      code: 'INTERNAL_ERROR',
+      details: null,
+      traceId: null,
+      source: 'ntes',
+    });
+    assert.equal(logged.length, 1);
+
+    // Store exception inside authenticated route (non-ntes source)
+    const device = await registerDevice(srv.baseUrl);
+    logged.length = 0;
+    listJourneysError = new Error('DynamoDB AccessDenied arn:aws:iam::123456789012:role/secret');
+    const storeRes = await fetch(`${srv.baseUrl}/api/journeys`, { headers: device.headers });
+    const storeBody = await storeRes.text();
+    listJourneysError = null;
+    assert.equal(storeRes.status, 500);
+    assertNoLeak(storeBody, ['DynamoDB', 'AccessDenied', '123456789012']);
+    assert.deepEqual(JSON.parse(storeBody), {
+      error: 'Internal server error.',
+      code: 'INTERNAL_ERROR',
+      details: null,
+      traceId: null,
+      source: 'store',
+    });
+    assert.equal(logged.length, 1);
+    assert.match(String(logged[0][0]), /\[API Error\] GET \/api\/journeys \(store\)/);
+
+    // Intentional safe API error (status + code, not 500) is preserved and not logged as unexpected
+    logged.length = 0;
+    nextBehavior = async () => {
+      throw Object.assign(new Error('Station feed temporarily unavailable.'), {
+        status: 503,
+        code: 'NTES_UNAVAILABLE',
+      });
+    };
+    const safeRes = await fetch(`${srv.baseUrl}/api/stations/NDLS/live`);
+    assert.equal(safeRes.status, 503);
+    assert.deepEqual(await safeRes.json(), {
+      error: 'Station feed temporarily unavailable.',
+      code: 'NTES_UNAVAILABLE',
+      details: null,
+      traceId: null,
+      source: 'ntes',
+    });
+    assert.equal(logged.length, 0);
+
+    // Explicitly exposed error (expose: true) preserves message and status
+    logged.length = 0;
+    nextBehavior = async () => {
+      throw Object.assign(new Error('Service temporarily undergoing maintenance.'), {
+        status: 503,
+        code: 'MAINTENANCE',
+        expose: true,
+      });
+    };
+    const exposedRes = await fetch(`${srv.baseUrl}/api/stations/NDLS/live`);
+    assert.equal(exposedRes.status, 503);
+    assert.deepEqual(await exposedRes.json(), {
+      error: 'Service temporarily undergoing maintenance.',
+      code: 'MAINTENANCE',
+      details: null,
+      traceId: null,
+      source: 'ntes',
+    });
+    assert.equal(logged.length, 0);
   } finally {
     await srv.close();
   }

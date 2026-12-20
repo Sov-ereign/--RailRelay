@@ -90,7 +90,7 @@ Journey details, notification preferences, and history are saved on the device u
 - **UI:** React 19, Vite 6, Lucide icons, custom responsive CSS
 - **Mobile:** Capacitor 9 for Android and iOS, with Preferences, notifications, sharing, app lifecycle, status bar, and keyboard plugins
 - **API:** Node.js, Express 5, and `serverless-http`
-- **Train data:** NTES API, with server-side caching and periodic polling
+- **Train data:** Indian Railways NTES API, with server-side caching and periodic polling
 - **Weather:** Open-Meteo
 - **Assistant:** Local rule-based responses, with optional Gemini integration
 - **AWS option:** API Gateway, Lambda, EventBridge, DynamoDB, and SNS, defined with AWS SAM
@@ -116,6 +116,8 @@ The API listens at `http://localhost:4000`. Copy [`.env.example`](.env.example) 
 | --- | --- |
 | `VITE_API_BASE_URL` | Public HTTPS origin of a separately deployed API. Leave blank for local development, where Vite proxies `/api` to port 4000. |
 | `CORS_ORIGINS` | Comma-separated frontend origins permitted by the API. Include your Vercel deployment and any preview origins you use. |
+| `NTES_CACHE_MS` | Optional backend cache duration for train and station data. |
+| `NTES_TIMEOUT_MS` | Optional timeout for NTES requests. |
 | `GEMINI_API_KEY` | Optional Gemini-powered briefings and alert summaries. Keep it on the backend. |
 | `AWS_REGION` | AWS region for optional persistence and notification services. |
 | `DYNAMODB_TABLE` | Optional DynamoDB table for journeys, snapshots, and alerts. |
@@ -139,7 +141,7 @@ sam build -t aws/template.yaml
 sam deploy --guided
 ```
 
-Configure any optional Gemini/SNS settings when prompted. Use the stack’s `ApiUrl` output as `VITE_API_BASE_URL`. For local development against AWS storage, set the relevant AWS variables in `.env`.
+Configure any optional Gemini/SNS settings when prompted. NTES does not require an API key. Use the stack’s `ApiUrl` output as `VITE_API_BASE_URL`. For local development against AWS storage, set the relevant AWS variables in `.env`.
 
 ## Mobile app
 
@@ -184,7 +186,7 @@ tests/               Node test files for journey, location, and integrations
 
 ## Data and service notes
 
-- Live status depends on NTES availability. Cached provider responses may be shown to reduce requests and reduce upstream traffic.
+- Live status depends on NTES availability. Cached provider responses may be shown to reduce upstream requests.
 - Monitoring runs while the app is open, at five-minute intervals, and refreshes when the app returns to the foreground. The AWS EventBridge monitor is separately configurable.
 - Weather is a nearby station estimate from Open-Meteo; it does not indicate a train delay. Forecast availability depends on the selected travel date and provider coverage.
 - AWS persistence and SMS delivery are optional. Local development can use in-memory backend storage and on-device preferences.
@@ -232,7 +234,7 @@ For SAM, optionally configure `GeminiApiKey`, `AlertEmail`, and `MonitorSchedule
 
 ## Station weather and fog details
 
-The dashboard requests Open-Meteo conditions for each distinct station in the active journey: temperature, feels-like temperature, relative humidity, visibility, WMO condition, wind speed, and precipitation. The backend resolves journey station codes through the local station directory and passes those station coordinates to Open-Meteo; it does not substitute the passenger's location or use city-name geocoding. Current conditions and station coordinates are cached for ten minutes. The journey-date hourly forecast is shown when Open-Meteo provides it (up to 16 forecast days); otherwise the UI explains that it is unavailable. Fog alerts use WMO fog codes 45/48, and poor-visibility alerts use the returned visibility value. Conditions are nearby estimates and do not imply a train delay.
+The dashboard requests Open-Meteo conditions for each distinct station in the active journey: temperature, feels-like temperature, relative humidity, visibility, WMO condition, wind speed, and precipitation. The backend resolves journey station codes through NTES station lookup and passes those station coordinates to Open-Meteo; it does not substitute the passenger's location or use city-name geocoding. Current conditions and station coordinates are cached for ten minutes. The journey-date hourly forecast is shown when Open-Meteo provides it (up to 16 forecast days); otherwise the UI explains that it is unavailable. Fog alerts use WMO fog codes 45/48, and poor-visibility alerts use the returned visibility value. Conditions are nearby estimates and do not imply a train delay.
 
 ### Train name suggestions
 

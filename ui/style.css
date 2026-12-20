@@ -1936,3 +1936,103 @@ button,a,input,select,textarea{-webkit-tap-highlight-color:transparent}
  .bottom-nav.bottom-nav-planner .bottom-nav-item.active,.bottom-nav.bottom-nav-planner .bottom-nav-item.active svg,.bottom-nav.bottom-nav-explore .bottom-nav-item.active,.bottom-nav.bottom-nav-explore .bottom-nav-item.active svg{color:#fff}
 }
 
+/* Winter glassmorphic Spot Train & WIMT live timeline view */
+.layout-spot,.layout-spot .main,.screen-spot,.spot-page{background:radial-gradient(120% 55% at 50% 100%,rgba(176,202,236,.52) 0%,rgba(220,232,248,0) 65%),linear-gradient(180deg,#d8e6f7 0%,#e5eef9 46%,#dde9f8 100%);color:#10234c}
+.spot-picker-page{background:linear-gradient(135deg,rgba(10,23,54,.84) 0%,rgba(14,31,68,.58) 52%,rgba(18,40,84,.28) 100%),url('./assets/imp_top.jpg') 64% 42%/cover no-repeat;color:#fff}
+.spot-picker-page .wimt-nav-btn{border:1px solid rgba(255,255,255,.42);background:rgba(220,234,255,.22);color:#fff;box-shadow:0 4px 14px rgba(10,24,58,.18),inset 0 1px 0 rgba(255,255,255,.42);backdrop-filter:blur(14px) saturate(165%);-webkit-backdrop-filter:blur(14px) saturate(165%)}
+.spot-picker-card{border:1px solid rgba(255,255,255,.32);border-radius:24px;background:linear-gradient(155deg,rgba(14,31,72,.72) 0%,rgba(20,42,92,.58) 100%);color:#fff;box-shadow:0 22px 54px rgba(7,16,42,.38),inset 0 1px 0 rgba(255,255,255,.34);backdrop-filter:blur(20px) saturate(165%);-webkit-backdrop-filter:blur(20px) saturate(165%)}
+.spot-picker-eyebrow{background:rgba(220,236,255,.18);border:1px solid rgba(255,255,255,.3);color:#dceeff}
+.spot-picker-card h1{color:#fff}
+.spot-picker-card>p{color:rgba(232,242,255,.9)}
+.spot-input-wrap{border:1px solid rgba(255,255,255,.68);border-radius:14px;background:rgba(255,255,255,.92);color:#10234c}
+.spot-input-wrap svg{color:#214a91}
+.spot-submit-btn{border-radius:14px;background:linear-gradient(95deg,#15306b 0%,#234b92 64%,#9b783c 100%);color:#fff;box-shadow:0 10px 24px rgba(10,24,58,.32)}
+.spot-quick-chip{border:1px solid rgba(255,255,255,.28);border-radius:14px;background:rgba(255,255,255,.14);color:#fff}
+.spot-quick-chip:hover{background:rgba(255,255,255,.22)}
+.spot-quick-icon{background:rgba(220,236,255,.2);color:#dceeff}
+.spot-quick-chip small{color:rgba(225,238,255,.82)}
+.spot-resume-btn{border-color:rgba(255,255,255,.32);border-radius:12px;color:#eaf3ff}
+.spot-history{border-top-color:rgba(255,255,255,.2)}
+.spot-picker-page .spot-history-title,.spot-picker-page .spot-history-clear{color:rgba(225,238,255,.88)}
+.spot-picker-page .spot-history-item{border-color:rgba(255,255,255,.24);border-radius:13px;background:rgba(255,255,255,.12);color:#fff}
+.spot-picker-page .spot-history-badge{background:rgba(220,236,255,.22);color:#fff}
+.spot-picker-page .spot-history-meta small,.spot-picker-page .spot-history-remove{color:rgba(225,238,255,.78)}
+.spot-loading-spinner{border-color:rgba(255,255,255,.32);background:rgba(220,236,255,.18);color:#eaf3ff}
+
+.wimt-shell{border:1px solid rgba(255,255,255,.82);border-radius:20px;background:linear-gradient(155deg,rgba(255,255,255,.78) 0%,rgba(235,244,255,.6) 100%);box-shadow:0 12px 32px rgba(17,37,82,.09);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px)}
+.wimt-shell.is-fullscreen{border:0;border-radius:0;box-shadow:none;background:radial-gradient(120% 55% at 50% 100%,rgba(176,202,236,.52) 0%,rgba(220,232,248,0) 65%),linear-gradient(180deg,#d8e6f7 0%,#e5eef9 46%,#dde9f8 100%)}
+.wimt-shell.is-fullscreen .wimt-top-anchor{background:transparent;box-shadow:none}
+.wimt-header{background-color:#0e214a;background-image:linear-gradient(96deg,rgba(10,23,54,.84) 0%,rgba(14,31,68,.54) 48%,rgba(18,40,84,.12) 100%),linear-gradient(180deg,rgba(9,20,48,.46) 0%,rgba(12,26,58,.12) 45%,rgba(14,30,68,.44) 100%),url('./assets/imp_top.jpg');background-size:cover;background-position:64% 44%;background-repeat:no-repeat;color:#fff;border-bottom:0}
+.wimt-shell.is-fullscreen .wimt-header{padding:calc(12px + env(safe-area-inset-top,0px)) clamp(14px,3.5vw,28px) 26px}
+.wimt-nav-btn{border:1px solid rgba(255,255,255,.42);background:rgba(220,234,255,.22);color:#fff;box-shadow:0 4px 14px rgba(10,24,58,.18),inset 0 1px 0 rgba(255,255,255,.42);backdrop-filter:blur(14px) saturate(165%);-webkit-backdrop-filter:blur(14px) saturate(165%)}
+.wimt-nav-btn:hover{background:rgba(255,255,255,.9);color:#142b5c}
+.wimt-train-no{border-color:rgba(255,255,255,.32);background:rgba(220,236,255,.18);color:#fff;backdrop-filter:blur(8px)}
+.wimt-title-group h2{color:#fff;text-shadow:0 1px 12px rgba(7,16,42,.5)}
+.wimt-title-group p{color:rgba(232,242,255,.92);text-shadow:0 1px 8px rgba(7,16,42,.4)}
+.run-days span{background:rgba(255,255,255,.2);color:rgba(232,242,255,.82);backdrop-filter:blur(6px)}
+.run-days .runs{background:#9ff3c8;color:#0b3b2e}
+.wimt-pill,.run-date-row button,.run-calendar{border:1px solid rgba(255,255,255,.36);background:linear-gradient(135deg,rgba(220,236,255,.24) 0%,rgba(15,34,78,.34) 100%);color:#fff;box-shadow:0 4px 14px rgba(9,20,50,.18),inset 0 1px 0 rgba(255,255,255,.36);backdrop-filter:blur(12px) saturate(165%);-webkit-backdrop-filter:blur(12px) saturate(165%)}
+.wimt-pill:hover,.run-date-row button:hover,.run-calendar:hover{background:rgba(255,255,255,.32)}
+.wimt-pill.is-active,.run-date-row button[aria-pressed=true]{background:#fff;color:#10234c;border-color:#fff}
+.wimt-position-summary,.wimt-alarm-drawer{border:1px solid rgba(255,255,255,.28);background:rgba(13,29,68,.54);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+.wimt-status-pill.is-gps{background:#0e9468;color:#fff}
+.wimt-status-pill.is-ontime{background:#d9f8ea;color:#055f42}
+.wimt-status-pill.is-late{background:#e54868;color:#fff}
+.wimt-status-pill.is-neutral{background:rgba(220,234,255,.24);border-color:rgba(255,255,255,.34);color:#fff}
+
+.wimt-shell.is-fullscreen .wimt-header+*{margin-top:-14px;border-radius:22px 22px 0 0}
+.wimt-shell.is-fullscreen .wimt-coach-strip,.wimt-shell.is-fullscreen .wimt-gps-banner,.wimt-shell.is-fullscreen .wimt-columns{width:calc(100% - clamp(20px,5vw,56px));max-width:980px;margin-inline:auto;border-inline:1px solid rgba(255,255,255,.86);backdrop-filter:blur(18px) saturate(165%);-webkit-backdrop-filter:blur(18px) saturate(165%)}
+.wimt-columns{background:linear-gradient(180deg,rgba(255,255,255,.88) 0%,rgba(241,247,255,.78) 100%);border-bottom:1px solid rgba(196,214,240,.65);color:#10234c}
+.wimt-columns .wimt-col-date{color:#1d4691}
+.wimt-coach-strip{background:rgba(244,248,255,.86);border-bottom-color:rgba(196,214,240,.65)}
+.wimt-coach-strip p{color:#3f5173}
+.wimt-gps-banner{border-bottom-color:rgba(196,214,240,.65)}
+.wimt-gps-banner.is-loading{background:rgba(241,247,255,.88);color:#142c5c}
+.wimt-gps-banner.is-locked{background:rgba(227,248,240,.9);color:#065f46}
+.wimt-gps-banner.is-fallback{background:rgba(255,248,230,.92);color:#78520e}
+.wimt-gps-banner.is-error{background:rgba(254,242,242,.92);color:#a42846}
+
+.wimt-scroll-area{background:linear-gradient(180deg,rgba(244,248,255,.78) 0%,rgba(232,241,252,.66) 100%)}
+.wimt-shell.is-fullscreen .wimt-scroll-area{width:calc(100% - clamp(20px,5vw,56px));max-width:980px;margin:0 auto;border-inline:1px solid rgba(255,255,255,.82);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);padding-bottom:84px}
+.wimt-timeline{padding-top:10px}
+.wimt-stop-row{margin-bottom:6px;padding-inline:4px;border:1px solid rgba(255,255,255,.84);border-radius:16px;background:linear-gradient(135deg,rgba(255,255,255,.78) 0%,rgba(240,247,255,.54) 100%);box-shadow:0 4px 14px rgba(17,37,82,.05)}
+.wimt-stop-row:hover{background:linear-gradient(135deg,rgba(255,255,255,.92) 0%,rgba(235,244,255,.78) 100%)}
+.wimt-stop-row.is-current{background:linear-gradient(135deg,rgba(219,234,254,.92) 0%,rgba(239,246,255,.82) 100%);border-color:rgba(147,197,253,.88);box-shadow:0 8px 22px rgba(29,70,145,.12)}
+.wimt-stop-row:not(:last-child) .wimt-station-col{border-bottom:0}
+.wimt-stop-row .wimt-rail-line.top{top:-5px;height:calc(50% + 5px)}
+.wimt-stop-row .wimt-rail-line.bottom{top:50%;bottom:-5px}
+.wimt-rail-line{background:#c8daf2}
+.wimt-rail-line.is-filled{background:linear-gradient(180deg,#1d4691 0%,#2d68cf 100%)}
+.wimt-intermediate-group .wimt-rail-line{background:#d8e6f7}
+.wimt-intermediate-group .wimt-rail-line.is-filled{background:#4f80db}
+.wimt-dot{border-color:#7d98c4}
+.wimt-dot.is-filled{border-color:#1d4691;background:#f5f9ff}
+.wimt-dot.is-active{background:#1d4691;box-shadow:0 0 0 4px rgba(29,70,145,.22)}
+.wimt-dot.is-gps{background:#0e9468;box-shadow:0 0 0 4px rgba(14,148,104,.28)}
+.wimt-train-marker.is-api{background:linear-gradient(135deg,#163675,#2b60c2)}
+.wimt-train-marker.is-gps{background:linear-gradient(135deg,#0d8760,#1bb885)}
+.wimt-station-title b,.wimt-time-col b{color:#10234c}
+.wimt-code,.wimt-badge-api,.wimt-directions-btn{background:#eaf2ff;border-color:#c2d7f6;color:#183b80}
+.wimt-platform{border-color:#cfdcf2;background:#f3f8ff;color:#10234c}
+.wimt-badge-gps{background:#e2f8ee;color:#056646}
+.wimt-time-col small.is-delayed,.wimt-delay-tag{color:#c92a4a}
+.wimt-time-col small.is-ontime{color:#057a55}
+
+.wimt-shell.is-fullscreen .wimt-bottom-dock{left:0;right:0;width:calc(100% - clamp(20px,5vw,56px));max-width:980px;margin-inline:auto}
+.wimt-shell.is-fullscreen .wimt-gps-row{width:100%;padding:8px 10px calc(10px + env(safe-area-inset-bottom,0px))}
+@media(max-width:600px){
+ .wimt-shell.is-fullscreen .wimt-gps-card{width:100%;max-width:100%;justify-content:space-between}
+}
+.wimt-shell.is-fullscreen .wimt-gps-card,.wimt-gps-card{border:1px solid rgba(255,255,255,.88);border-radius:18px;background:linear-gradient(155deg,rgba(255,255,255,.88) 0%,rgba(235,244,255,.76) 100%);color:#10234c;box-shadow:0 10px 28px rgba(17,37,82,.14),inset 0 1px 0 rgba(255,255,255,.94);backdrop-filter:blur(18px) saturate(165%);-webkit-backdrop-filter:blur(18px) saturate(165%)}
+.wimt-gps-card.is-on{border-color:rgba(134,239,172,.9);background:linear-gradient(155deg,rgba(236,253,245,.94) 0%,rgba(220,252,231,.84) 100%)}
+.wimt-gps-label{color:#10234c}
+.wimt-switch-input:checked+.wimt-switch-track{background:#1d4691}
+.wimt-gps-card.is-on .wimt-switch-input:checked+.wimt-switch-track{background:#0e9468}
+.wimt-footer{border-top:1px solid rgba(203,218,240,.85);background:linear-gradient(180deg,rgba(255,255,255,.88) 0%,rgba(238,246,255,.78) 100%);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+.wimt-footer-headline b{color:#10234c}
+.wimt-footer-copy small{color:#4d6185}
+.wimt-source-badge.is-api{background:#1d4691;color:#fff}
+.wimt-source-badge.is-gps{background:#e2f8ee;color:#056646}
+.wimt-source-badge.is-sched{background:#e5eef9;color:#41567d}
+.wimt-refresh-btn{background:linear-gradient(135deg,#1d4691,#15306b);border-color:transparent;box-shadow:0 4px 12px rgba(21,48,107,.24)}
+

@@ -31,6 +31,7 @@ function hhmm(value) {
 export default function SpotTrainView({
   inline = false,
   initialTrain = '',
+  initialDate = '',
   activeJourney = null,
   onBack,
   onOpenMenu,
@@ -60,9 +61,8 @@ export default function SpotTrainView({
     if (!train) return;
     const seq = ++loadSeqRef.current;
     const isCurrent = () => loadSeqRef.current === seq;
+    const switching = Boolean(requested) && loadedTrainRef.current === train;
     loadedTrainRef.current = train;
-
-    const switching = Boolean(requested);
     if (!switching) {
       setSelected(train);
       setInput(train);
@@ -151,9 +151,9 @@ export default function SpotTrainView({
       return;
     }
     if (trimmed !== loadedTrainRef.current) {
-      loadTrain(trimmed);
+      loadTrain(trimmed, initialDate);
     }
-  }, [initialTrain, loadTrain]);
+  }, [initialTrain, initialDate, loadTrain]);
 
   // Periodically refresh live status while visible.
   useEffect(() => {

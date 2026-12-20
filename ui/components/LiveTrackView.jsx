@@ -10,9 +10,7 @@ import {
   Compass,
   LocateFixed,
   MapPin,
-  Menu,
   RefreshCw,
-  Search,
   Share2,
   TrainFront,
   TriangleAlert,
@@ -360,51 +358,9 @@ export default function LiveTrackView({
     >
       <div className="wimt-top-anchor">
         <header className="wimt-header">
-          {fullScreen && (
-            <div className="wimt-nav-row">
-              {onBack && (
-                <button
-                  type="button"
-                  className="wimt-nav-btn"
-                  onClick={onBack}
-                  aria-label="Go back"
-                >
-                  <ArrowLeft size={18} aria-hidden="true" />
-                </button>
-              )}
-              <span className="wimt-nav-kicker">
-                <TrainFront size={14} aria-hidden="true" />
-                Spot Train
-              </span>
-              <div className="wimt-nav-actions">
-                {onChangeTrain && (
-                  <button
-                    type="button"
-                    className="wimt-nav-btn"
-                    onClick={onChangeTrain}
-                    aria-label="Search another train"
-                    title="Search another train"
-                  >
-                    <Search size={17} aria-hidden="true" />
-                  </button>
-                )}
-                {onOpenMenu && (
-                  <button
-                    type="button"
-                    className="wimt-nav-btn"
-                    onClick={onOpenMenu}
-                    aria-label="Open menu"
-                    title="Open menu"
-                  >
-                    <Menu size={18} aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
           <div className="wimt-header-layout">
           <div className="wimt-header-top">
+            {fullScreen && onBack && <button type="button" className="wimt-nav-btn wimt-inline-back" onClick={onBack} aria-label="Go back"><ArrowLeft size={18} aria-hidden="true" /></button>}
             <div className="wimt-title-group">
               <div className="wimt-train-meta">
                 <span className="wimt-train-no">{selected}</span>
@@ -431,20 +387,22 @@ export default function LiveTrackView({
 
           </div>
 
-          {onDateChange && live?.isLive && !completed && (
-            <div className="wimt-position-summary">
-              <LocateFixed size={17} aria-hidden="true" />
-              <div><b>{statusHeadline}</b>
-              {(live.nextStoppage?.stationName || live.nextHalt?.stationName) &&
-                <small>Next stop · {live.nextStoppage?.stationName || live.nextHalt?.stationName}</small>}</div>
-            </div>
-          )}
+          <div className="wimt-mobile-header-tools">
+            {onDateChange && live?.isLive && !completed && (
+              <div className="wimt-position-summary">
+                <LocateFixed size={17} aria-hidden="true" />
+                <div><b>{statusHeadline}</b>
+                {(live.nextStoppage?.stationName || live.nextHalt?.stationName) &&
+                  <small>Next stop · {live.nextStoppage?.stationName || live.nextHalt?.stationName}</small>}</div>
+              </div>
+            )}
+            {onDateChange && <RunDatePicker date={date} onChange={onDateChange} busy={dateLoading} error={dateError}/>}
+          </div>
           <div className="wimt-header-actions">
-          {onDateChange && <RunDatePicker date={date} onChange={onDateChange} busy={dateLoading} error={dateError}/>}
           {!noRun && <div className="wimt-actions" role="toolbar" aria-label="Train actions">
             <span className="wimt-pill is-date">
               <CalendarDays size={13} aria-hidden="true" />
-              {onDateChange && 'Train start date · '}{formatJourneyDateChip(displayDate)}{onDateChange && ' · ' + date.slice(0,4)}
+              {formatJourneyDateChip(displayDate)}{onDateChange && ' · ' + date.slice(0,4)}
             </span>
             <button
               type="button"

@@ -624,7 +624,7 @@ export function createApp({
           onlyUpcoming,
           minDepartureMinutes: cutoffMins,
         });
-        const merged = mergeAndRankConnectingItineraries(railItineraries, fallback.itineraries, limit, { prioritizeEarliestArrival: cutoffMins !== null });
+        const merged = mergeAndRankConnectingItineraries(railItineraries, fallback.itineraries, limit, { prioritizeEarliestArrival: cutoffMins !== null, keepLongerTransfers: fallback.source === 'sqlite-raptor' });
         if (merged.length > 0 || !planError) {
           const topHub = merged[0]?.hub || merged[0]?.transfers?.[0]?.station || fallback.bestHub || null;
           const nextPlan = {
@@ -636,6 +636,7 @@ export function createApp({
             bestHub: topHub,
             hubsChecked: fallback.hubsChecked,
             fallbackSource: fallback.source || 'hub-discovery',
+            tableVerification: fallback.tableVerification || null,
             onlyUpcoming: cutoffMins !== null,
           };
           const nextSegments = Array.isArray(response?.data?.segments) && response.data.segments.length

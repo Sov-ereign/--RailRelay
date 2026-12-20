@@ -72,6 +72,7 @@ export default function JourneyEditor({ journey, onSave, onClose, inline = false
   };
 
   const addLeg = () => {
+    if (draft.legs.length >= 3) return;
     const prev = draft.legs.at(-1);
     setDraft(j => ({
       ...j,
@@ -98,7 +99,30 @@ export default function JourneyEditor({ journey, onSave, onClose, inline = false
     }));
   };
 
-  const deleteLeg = id => setDraft(j => ({ ...j, legs: j.legs.filter(l => l.id !== id) }));
+  const withoutLeg = (j, id) => {
+    const removedIndex = j.legs.findIndex(leg => leg.id === id);
+    if (removedIndex <= 0) return j;
+    const legs = j.legs.filter(leg => leg.id !== id).map(leg => ({ ...leg }));
+    const previous = legs[removedIndex - 1];
+    const next = legs[removedIndex];
+    if (previous && next) {
+      previous.to = next.from;
+      previous.toCode = next.stationFromCode || next.fromCode || '';
+      previous.stationToCode = previous.toCode;
+    }
+    const first = legs[0];
+    const last = legs.at(-1);
+    const updated = { ...j, source: first?.from || '', destination: last?.to || '', legs };
+    return updated;
+  };
+
+  const deleteLeg = id => {
+    setError('');
+    setDraft(withoutLeg(draft, id));
+    if (inline && journey?.legs.findIndex(l => l.id === id) > 0) {
+      onSave?.(withoutLeg(journey, id));
+    }
+  };
 
   const autoFillLeg = async leg => {
     const trainNo = String(leg.train || '').trim();
@@ -221,9 +245,19 @@ export default function JourneyEditor({ journey, onSave, onClose, inline = false
             setError(`Leg ${i + 1}: on train ${l.train}, ${l.fromCode} must come before ${l.toCode}.`);
             return;
           }
+          if (inline) {
+            const from = route[fromIdx], to = route[toIdx];
+            l.departure = toHHMM(from.scheduledDeparture || from.departure) || l.departure;
+            l.arrival = toHHMM(to.scheduledArrival || to.arrival) || l.arrival;
+            l.routeArrivalDate = undefined;
+            l.rideDays = Math.max(0, Number(to.day || 1) - Number(from.day || 1));
+          }
           if (!l.trainName && data.trainName) l.trainName = data.trainName;
         }
       }
+    } catch (err) {
+      setError(err.message || 'Could not verify this journey.');
+      return;
     } finally {
       setSaving(false);
     }
@@ -234,7 +268,7 @@ export default function JourneyEditor({ journey, onSave, onClose, inline = false
       ...draft,
       source: first.from,
       destination: last.to,
-      legs: normalizedLegs.map(leg => leg.boardingDate
+      legs: inline ? dateItinerary({date:draft.date,legs:normalizedLegs}).legs : normalizedLegs.map(leg => leg.boardingDate
         ? dateItinerary({date:leg.journeyDate, legs:[leg]}).legs[0] : leg),
     });
     onClose?.();
@@ -246,7 +280,7 @@ export default function JourneyEditor({ journey, onSave, onClose, inline = false
     const isMulti = Boolean(leg2);
     const l1FromCode = extractStationCode(leg1?.from) || '';
     const l1ToCode = extractStationCode(leg1?.to) || '';
-    const l2ToCode = extractStationCode(leg2?.to) || '';
+
     const isFillingAny = autofillingId !== null;
     return (
       <form className="rr-fg-form" onSubmit={submit}>
@@ -277,7 +311,7 @@ export default function JourneyEditor({ journey, onSave, onClose, inline = false
             />
           </label>
           <label className="rr-fg-label">
-            {isMulti ? 'Interchange station' : 'Destination'}
+            {draft.legs.length === 3 ? 'Interchange station 1' : isMulti ? 'Interchange station' : 'Destination'}
             <StationAutocomplete
               value={leg1?.to || ''}
               excludeCode={l1FromCode}
@@ -285,54 +319,52 @@ export default function JourneyEditor({ journey, onSave, onClose, inline = false
                 if (!leg1) return;
                 const code = extractStationCode(v) || '';
                 updateLeg(leg1.id, { to: v, toCode: code, stationToCode: code });
-                if (leg2) updateLeg(leg2.id, { from: v, fromCode: code, stationFromCode: code });
+                if (leg2 && !leg1.changeStations) updateLeg(leg2.id, { from: v, fromCode: code, stationFromCode: code });
               }}
               placeholder="Station name or code"
               required
             />
           </label>
-          {isMulti ? (
-            <>
+          {draft.legs.slice(1).map((leg, i) => {
+            const next = draft.legs[i + 2];
+            return <React.Fragment key={leg.id}>
               <label className="rr-fg-label">
-                Leg 2 train
-                <TrainInput
-                  placeholder="Train name or number"
-                  value={leg2.train || ''}
-                  onValue={train => updateLeg(leg2.id, { train })}
-                  required
-                />
+                Leg {i + 2} train
+                <TrainInput placeholder="Train name or number" value={leg.train || ''}
+                  onValue={train => updateLeg(leg.id, { train, trainName: '' })} required />
               </label>
               <label className="rr-fg-label">
-                Destination
-                <StationAutocomplete
-                  value={leg2.to || ''}
-                  excludeCode={l1ToCode}
-                  onChange={v => updateLeg(leg2.id, { to: v, toCode: extractStationCode(v) || '', stationToCode: extractStationCode(v) || '' })}
-                  placeholder="Station name or code"
-                  required
-                />
-              </label>
-            </>
-          ) : (
-            <>
-              <label className="rr-fg-label">
-                Journey date
-                <input
-                  className="rr-fg-field"
-                  type="date"
-                  value={draft.date}
-                  onChange={e => setDraft(j => ({ ...j, date: e.target.value }))}
-                  required
-                />
+                {next ? 'Interchange station 2' : 'Destination'}
+                <StationAutocomplete value={leg.to || ''} excludeCode={extractStationCode(leg.from) || ''}
+                  onChange={v => {
+                    const code = extractStationCode(v) || '';
+                    updateLeg(leg.id, { to:v, toCode:code, stationToCode:code });
+                    if (next && !leg.changeStations) updateLeg(next.id, { from:v, fromCode:code, stationFromCode:code });
+                  }} placeholder="Station name or code" required />
               </label>
               <div className="rr-fg-label">
-                <span>Add leg</span>
-                <button type="button" className="secondary-button rr-fg-add-btn" onClick={addLeg}>
-                  <Plus size={14} /> Add connecting train
+                <span>Boards at {leg.from || 'the previous stop'}</span>
+                <button type="button" className="secondary-button rr-fg-add-btn" disabled={saving}
+                  onClick={() => deleteLeg(leg.id)}>
+                  <Trash2 size={14}/> Remove leg {i + 2}
                 </button>
               </div>
-            </>
-          )}
+            </React.Fragment>;
+          })}
+          <label className="rr-fg-label">
+            Journey date
+            <input className="rr-fg-field" type="date" value={draft.date}
+              onChange={e => {
+                const date = e.target.value;
+                setDraft(j => ({...j,date,legs:j.legs.map(l=>({...l,journeyDate:date,travelDate:date,routeArrivalDate:undefined}))}));
+              }} required />
+          </label>
+          {draft.legs.length < 3 && <div className="rr-fg-label">
+            <span>Connecting train</span>
+            <button type="button" className="secondary-button rr-fg-add-btn" onClick={addLeg} disabled={saving}>
+              <Plus size={14}/> Add leg {draft.legs.length + 1}
+            </button>
+          </div>}
           <label className="rr-fg-label rr-buffer-field">
             <span>Transfer buffer <output className="rr-buffer-output">{draft.buffer} min</output></span>
             <input
@@ -363,11 +395,6 @@ export default function JourneyEditor({ journey, onSave, onClose, inline = false
               <RefreshCw size={13} className={isFillingAny ? 'spin' : ''} />
               {isFillingAny ? 'Loading…' : 'Auto-fill'}
             </button>
-            {isMulti && (
-              <button type="button" className="secondary-button" onClick={() => deleteLeg(leg2.id)}>
-                <Trash2 size={13} /> Remove leg 2
-              </button>
-            )}
           </div>
           <button className="primary-button" disabled={saving}>
             {saving ? 'Verifying route…' : 'Save journey'} <ArrowRight size={14} />
@@ -444,7 +471,7 @@ export default function JourneyEditor({ journey, onSave, onClose, inline = false
 
         <div className="legs-head">
           <span className="label">TRAIN LEGS ({draft.legs.length})</span>
-          <button type="button" className="add-leg" onClick={addLeg}>
+          <button type="button" className="add-leg" onClick={addLeg} disabled={draft.legs.length >= 3}>
             <Plus size={13} /> Add connecting train
           </button>
         </div>
@@ -461,7 +488,7 @@ export default function JourneyEditor({ journey, onSave, onClose, inline = false
                     <TrainFront size={13} aria-hidden="true" /> Leg {i + 1}
                     {l.trainName ? <small>· {l.trainName}</small> : null}
                   </span>
-                  {draft.legs.length > 1 && (
+                  {i > 0 && (
                     <button type="button" className="mj-leg-remove" onClick={() => deleteLeg(l.id)} aria-label="Remove leg">
                       <Trash2 size={13} /> Remove
                     </button>

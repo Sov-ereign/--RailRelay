@@ -1,3 +1,4 @@
+import { runDateISO, shiftDate } from './domain/runDate.js';
 import { loadJourneyWeather } from './services/journeyWeather.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, ArrowDown, ArrowRight, ArrowUpRight, Bell, BellRing, CalendarDays, Check, ChevronDown, CircleHelp, Clock3, History, Home, MapPin, Menu, Plus, RefreshCw, Search, Settings2, ShieldAlert, SlidersHorizontal, TrainFront, Trash2, TriangleAlert, X } from 'lucide-react';
@@ -14,7 +15,7 @@ import { apiErrorMessage, apiFetch, authenticatedApiFetch, syncDevicePushToken }
 import { usePersistentState } from './hooks/usePersistentState.js';
 import { getNotificationPermission, isNative, listenForNativeResume, refreshNativePushToken, registerLocalNotificationActionHandler, registerNativePush, requestNotificationAccess, resolveNotificationNavigation, resolveRiskNotificationChannel, scheduleDeviceNotification } from './platform/native.js';
 import { dismissRingingAlarm, getTrainAlarmSnapshot, initializeTrainAlarms, subscribeTrainAlarms } from './services/trainAlarm.js';
-import { repairItinerary, DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, formatMinutes as fmt, getHighestRiskConnection, getJourneyRiskSummary, mergeServerAlerts, minutesOfDay as mins } from './domain/journey.js';
+import { splitStopTime, repairItinerary, DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, formatMinutes as fmt, getHighestRiskConnection, getJourneyRiskSummary, mergeServerAlerts, minutesOfDay as mins } from './domain/journey.js';
 
 const LIVE_POLL_MS = 5 * 60 * 1000;
 const isIndianTrain = t => /^[0-9A-Za-z\s_/-]{1,20}$/.test(String(t || '').trim());
@@ -51,8 +52,11 @@ export default function App(){
  pushStatusRef.current=pushStatus;
  const activeJourneyIdRef=useRef(activeJourney?.id||'');
  activeJourneyIdRef.current=activeJourney?.id||'';
+ const [spotDate,setSpotDate]=useState('');
+ const [reports,setReports]=useState([]);
  const trackedKey=activeJourney?`${activeJourney.date}:${activeJourney.destination}|`+activeJourney.legs.map(l=>`${l.train}:${l.boardingDate||''}:${l.from}:${l.to}:${l.stationFromCode||l.fromCode||''}:${l.stationToCode||l.toCode||''}`).join('|'):'';
 
+ useEffect(()=>{setReports([]);setStatusData(null);},[trackedKey,activeJourney?.id]);
  const refreshId=useRef(0);
  useEffect(()=>()=>{refreshId.current++;},[trackedKey,activeJourney?.id]);
  const refreshStatus=useCallback(async(fresh=false)=>{
@@ -62,18 +66,26 @@ export default function App(){
   setRefreshing(true);
   lastFetchRef.current=Date.now();
   try{
-   const targets=legs.filter((l,i)=>i===0||isIndianTrain(l.train));
-   const statusRequest=Promise.all(targets.map(async(leg)=>{
-    const params=new URLSearchParams({train:leg.train||'',...(leg.boardingDate?{boardingDate:leg.boardingDate}:{}),fromCode:leg.stationFromCode||leg.fromCode||'',toCode:leg.stationToCode||leg.toCode||'',...(fresh?{fresh:'1'}:{})});
+   const targets=legs.map((leg,i)=>({leg,index:i})).filter(({leg,index})=>index===0||isIndianTrain(leg.train));
+   const statusRequest=Promise.all(targets.map(async({leg,index})=>{
+    const journeyRunDate=leg.boardingDate||leg.departureDate||leg.travelDate||activeJourney.date||'';
+    const params=new URLSearchParams({train:leg.train||'',...(journeyRunDate?{boardingDate:journeyRunDate}:{}),fromCode:leg.stationFromCode||leg.fromCode||'',toCode:leg.stationToCode||leg.toCode||'',...(fresh?{fresh:'1'}:{})});
+    try{
     const r=await apiFetch(`/api/status?${params}`);
     const body=await r.json().catch(()=>({}));
-    return {legId:leg.id,ok:r.ok,status:r.status,body};
+    return {index,ok:r.ok,status:r.status,body};
+    }catch(error){return {index,ok:false,body:{error:error.message}};}
    }));
    const showUpcomingWeather=loadJourneyWeather(legs,activeJourney.date,apiFetch,partial=>{
     if(id===refreshId.current)setWeather(partial);
    });
    const statusResults=await statusRequest;
    if(id!==refreshId.current)return;
+   const byLeg=[];
+   for(const result of statusResults){
+    byLeg[result.index]=result.ok?result.body:{available:false,source:'error',error:apiErrorMessage(result.body,result.status)};
+   }
+   setReports(byLeg);
    const first=statusResults[0];
    if(first){
     if(first.body?.quota)setQuota(first.body.quota);
@@ -86,34 +98,29 @@ export default function App(){
    const updates=new Map();
    for(const res of statusResults){
     if(res.body?.quota)setQuota(res.body.quota);
-    if(res.ok&&res.body?.available&&res.body?.source==='ntes')updates.set(res.legId,res.body);
+    if(res.ok&&res.body?.available&&res.body?.source==='ntes')updates.set(res.index,res.body);
    }
    if(updates.size>0){
-    const parseNtesStopDate=(raw,startDate)=>{
-     const m=String(raw||'').match(/(\d{2})-([A-Za-z]{3})/);
-     if(!m)return '';
-     const months=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
-     const mi=months.indexOf(m[2].toLowerCase());
-     if(mi<0)return '';
-     const yrMatch=String(startDate||'').match(/(\d{4})/);
-     const yr=yrMatch?Number(yrMatch[1]):new Date().getFullYear();
-     return `${yr}-${String(mi+1).padStart(2,'0')}-${m[1]}`;
-    };
     setJourney(j=>{
      if(!j)return j;
      j=repairItinerary(j);
      let changed=false;
-     const nextLegs=j.legs.map(l=>{
-      const u=updates.get(l.id);
+     const nextLegs=j.legs.map((l,i)=>{
+      const u=updates.get(i);
       if(!u)return l;
       const liveDelay=u.overallDelayMinutes!=null&&Number.isFinite(Number(u.overallDelayMinutes))?Number(u.overallDelayMinutes):Number(u.delayMinutes||0);
       const nextDelay=(u.isLive||u.toStop?.delayArrival!=null)?Math.max(0,liveDelay):l.delay;
       const nextPlatform=u.platform||l.platform;
-      const nextArrDate=l.boardingDate?l.arrivalDate:parseNtesStopDate(u.toStop?.scheduledArrival||u.toStop?.arrival,u.startDate)||l.arrivalDate||'';
-      const nextDepDate=l.boardingDate||parseNtesStopDate(u.fromStop?.scheduledDeparture||u.fromStop?.departure,u.startDate)||l.departureDate||'';
-      if(nextDelay===l.delay&&nextPlatform===l.platform&&nextArrDate===(l.arrivalDate||'')&&nextDepDate===(l.departureDate||''))return l;
+      const ref=l.boardingDate||l.departureDate||l.travelDate||j.date;
+      const dep=splitStopTime(u.fromStop?.scheduledDeparture||u.fromStop?.departure||l.departure,ref);
+      const arr=splitStopTime(u.toStop?.scheduledArrival||u.toStop?.arrival||l.arrival,dep.date||ref);
+      const nextDeparture=dep.time;
+      const nextArrival=arr.time;
+      const nextArrDate=arr.date||l.arrivalDate||'';
+      const nextDepDate=dep.date||ref||'';
+      if(nextDelay===l.delay&&nextPlatform===l.platform&&nextDeparture===l.departure&&nextArrival===l.arrival&&nextArrDate===(l.arrivalDate||'')&&nextDepDate===(l.departureDate||''))return l;
       changed=true;
-      return {...l,delay:nextDelay,platform:nextPlatform,...(nextArrDate?{arrivalDate:nextArrDate}:{}),...(nextDepDate?{departureDate:nextDepDate}:{})};
+      return {...l,departure:nextDeparture,arrival:nextArrival,delay:nextDelay,platform:nextPlatform,...(nextArrDate?{arrivalDate:nextArrDate}:{}),...(nextDepDate?{departureDate:nextDepDate}:{})};
      });
      return changed?{...j,legs:nextLegs}:j;
     });
@@ -160,6 +167,7 @@ export default function App(){
    setAssistant(false);
    if(nav.tab==='spot'){
     setNotificationsOpen(false);
+    setSpotDate('');
     if(nav.train)setSpotTrain(nav.train);
     setTab('spot');
     return;
@@ -354,7 +362,20 @@ export default function App(){
   }
  };
  const [previousJourneys,setPreviousJourneys]=useState([]);
- const switchFogTrain=opt=>{if(!opt?.trainNumber||!activeJourney)return;setPreviousJourneys(prev=>[...prev,activeJourney]);const optDest=String(opt.destinationStation?.code||'').trim().toUpperCase();const newLeg={id:Date.now(),from:opt.boardingStation?.name||opt.boardingStation?.code||activeJourney.source,fromCode:opt.boardingStation?.code||'',stationFromCode:opt.boardingStation?.code||'',to:opt.destinationStation?.name||opt.destinationStation?.code||activeJourney.destination,toCode:optDest,stationToCode:optDest,operator:opt.trainType||'Indian Railways',train:opt.trainNumber,trainName:opt.trainName||'',departure:opt.expectedDeparture||opt.scheduledDeparture||'00:00',arrival:opt.expectedArrival||opt.scheduledArrival||'00:00',delay:Number(opt.delayMinutes||0),platform:opt.platform||''};setJourney(prev=>{if(!prev)return prev;const leg1Dest=String(prev.legs?.[0]?.stationToCode||prev.legs?.[0]?.toCode||'').trim().toUpperCase();const keepOnward=prev.legs.length>1&&optDest&&leg1Dest&&optDest===leg1Dest;const nextLegs=keepOnward?[newLeg,...prev.legs.slice(1)]:[newLeg];return {...prev,source:nextLegs[0].from,destination:nextLegs.at(-1).to,legs:nextLegs};});setAlert(`Switched to ${opt.trainNumber} · ${opt.trainName||''} from ${newLeg.from}.`);};
+ const fogOptionLeg=opt=>({id:Date.now(),from:opt.boardingStation?.name||opt.boardingStation?.code||activeJourney?.source,fromCode:opt.boardingStation?.code||'',stationFromCode:opt.boardingStation?.code||'',to:opt.destinationStation?.name||opt.destinationStation?.code||activeJourney?.destination,toCode:opt.destinationStation?.code||'',stationToCode:opt.destinationStation?.code||'',operator:opt.trainType||'Indian Railways',train:opt.trainNumber,trainName:opt.trainName||'',departure:opt.expectedDeparture||opt.scheduledDeparture||'00:00',arrival:opt.expectedArrival||opt.scheduledArrival||'00:00',delay:Number(opt.delayMinutes||0),platform:opt.platform||''});
+ const switchFogTrain=(opt,index=0)=>{if(!opt?.trainNumber||!activeJourney)return;setPreviousJourneys(prev=>[...prev,activeJourney]);const newLeg=fogOptionLeg(opt);setJourney(prev=>{if(!prev)return prev;const nextLegs=[...prev.legs];const old=nextLegs[index];const connects=old&&(old.stationToCode||old.toCode)===(newLeg.stationToCode||newLeg.toCode);if(connects)nextLegs.splice(index,1,newLeg);else nextLegs.splice(index,nextLegs.length-index,newLeg);return {...prev,source:nextLegs[0].from,destination:nextLegs.at(-1).to,legs:nextLegs};});setAlert(`Replaced leg ${index+1} with ${opt.trainNumber} · ${opt.trainName||''}.`);};
+ const addFogLeg=(opt,index=0)=>{
+  if(!opt?.trainNumber||!activeJourney||activeJourney.legs.length>=3)return;
+  const newLeg=fogOptionLeg(opt);
+  setJourney(prev=>{
+   if(!prev?.legs[index]||prev.legs.length>=3)return prev;
+   const nextLegs=[...prev.legs];
+   nextLegs[index]={...nextLegs[index],to:newLeg.from,toCode:newLeg.fromCode,stationToCode:newLeg.stationFromCode};
+   nextLegs.splice(index+1,0,newLeg);
+   return {...prev,destination:nextLegs.at(-1).to,legs:nextLegs};
+  });
+  setAlert(`Added ${opt.trainNumber} after leg ${index+1}. Leg ${index+1} now connects to ${newLeg.from}.`);
+ };
  const undoFogSwitch=()=>{setPreviousJourneys(prev=>{if(!prev.length)return prev;const last=prev[prev.length-1];setJourney(last);const t=last?.legs?.[0];setAlert(`Switched back to ${t?.train||'previous train'}${t?.trainName?` · ${t.trainName}`:''}.`);return prev.slice(0,-1);});};
  const clearJourney=()=>{const prevId=activeJourney?.id;if(prevId){authenticatedApiFetch(`/api/journeys/${encodeURIComponent(prevId)}/push`,{method:'DELETE'}).catch(()=>{});}setPreviousJourneys([]);setJourney(null);setStatusData(null);setAlternatives(null);setWeather(null);setBaseline(null);setAlert('Cleared active journey.');};
  const enableNotifications=async()=>{const allowed=await requestNotificationAccess().catch(()=>false);const p=await getNotificationPermission().catch(()=>allowed?'granted':'denied');setPermission(p);if(allowed&&isNative())await setupPushRegistration({requestPermission:true});setAlert(allowed?'Device notifications enabled for connection risk changes.':'Device notifications were not enabled.');};
@@ -371,21 +392,30 @@ export default function App(){
   setAlert(`${sampleAlert.title} — ${sampleAlert.body}`);
   if(p==='granted'){scheduleDeviceNotification({id:Date.now()%2147483647,title:`RailRelay: ${sampleAlert.title}`,body:sampleAlert.body,at:new Date(),channelId:resolveRiskNotificationChannel(sampleAlert.level,sampleAlert.kind),extra:{kind:'test',level:sampleAlert.level,alertId:sampleAlert.id,journeyId:activeJourney?.id||'',targetTab:'journey'}}).catch(()=>{});}
  };
- const fetchAlternatives=useCallback(async({nextDay=false,fresh=false}={})=>{
+ const altRequest=useRef(0);
+ const targetIndex=activeJourney?.legs?.length>1?(risk.index??0)+1:0;
+ const incoming=activeJourney?.legs?.[targetIndex-1];
+ const fetchAlternatives=useCallback(async({fresh=false}={})=>{
   const legs=legsRef.current;
   if(!legs.length||!activeJourney)return;
-  const hasConnection=legs.length>=2;
-  const targetIndex=hasConnection?1:0;
   const targetLeg=legs[targetIndex];
-  const after=hasConnection?fmt(mins(legs[0].arrival||'00:00')+Number(legs[0].delay||0)):(targetLeg.departure||'00:00');
-  setAlternatives(prev=>({...prev,loading:true,error:''}));
+  if(!targetLeg)return;
+  const request=++altRequest.current;
+  const boarding=targetLeg.boardingDate||targetLeg.departureDate||targetLeg.travelDate||activeJourney.date;
+  const eta=incoming?mins(incoming.arrival)+Number(incoming.delay||0):mins(targetLeg.departure);
+  const arrivalDay=incoming&&Number.isFinite(risk.transferWindow)
+   ?shiftDate(boarding,Math.floor((mins(targetLeg.departure)-risk.transferWindow)/1440))
+   :shiftDate(incoming?.arrivalDate||boarding,Math.floor(eta/1440));
+  const nextDay=boarding>arrivalDay;
+  const after=fmt(eta);
+  setAlternatives({targetIndex,loading:true,error:''});
   try{
    const params=new URLSearchParams({
     from:targetLeg.from||'',
     to:targetLeg.to||'',
     fromCode:targetLeg.stationFromCode||targetLeg.fromCode||'',
     toCode:targetLeg.stationToCode||targetLeg.toCode||'',
-    date:activeJourney.date||new Date().toISOString().slice(0,10),
+    date:nextDay?shiftDate(boarding,-1):arrivalDay,
     after,
     buffer:String(activeJourney.buffer||8),
     excludeTrain:targetLeg.train||'',
@@ -394,21 +424,25 @@ export default function App(){
    });
    const r=await apiFetch(`/api/alternatives?${params}`);
    const body=await r.json().catch(()=>({}));
+   if(request!==altRequest.current)return;
    if(body?.quota)setQuota(body.quota);
    if(!r.ok)throw new Error(body.error||`Alternatives lookup failed (${r.status})`);
-   setAlternatives({loading:false,targetIndex,after,...body});
+   if(body.date&&body.date!==(nextDay?boarding:arrivalDay))throw new Error('Backup date does not match this connection.');
+   setAlternatives({...body,loading:false,targetIndex,after});
   }catch(e){
-   setAlternatives({loading:false,available:false,error:e.message||'Could not load alternative trains.'});
+   if(request!==altRequest.current)return;
+   setAlternatives({targetIndex,loading:false,available:false,error:e.message||'Could not load alternative trains.'});
   }
- },[activeJourney?.date,activeJourney?.buffer]);
+ },[activeJourney?.date,activeJourney?.buffer,targetIndex,risk.transferWindow,incoming?.arrival,incoming?.arrivalDate,incoming?.delay]);
  useEffect(()=>{
+  altRequest.current++;
   setAlternatives(null);
   lastAutoAltKeyRef.current='';
- },[trackedKey,activeJourney?.date]);
+ },[trackedKey,fetchAlternatives]);
  useEffect(()=>{
   if(!activeJourney||activeJourney.legs.length<2)return;
   if(!['HIGH RISK','MISSED'].includes(risk.level))return;
-  const leg0=activeJourney.legs[0],leg1=activeJourney.legs[1];
+  const leg0=incoming,leg1=activeJourney.legs[targetIndex];
   const canQuery=isIndianTrain(leg0?.train)||isIndianTrain(leg1?.train)||Boolean(leg1?.stationFromCode||leg1?.fromCode);
   if(!canQuery)return;
   const autoKey=`${trackedKey}:${activeJourney.date}:${risk.level}`;
@@ -418,7 +452,10 @@ export default function App(){
  },[risk.level,trackedKey,activeJourney?.date,fetchAlternatives]);
  const applyAlternative=alt=>{
   if(!activeJourney)return;
-  const targetIdx=activeJourney.legs.length>=2?1:0;
+  const targetIdx=alternatives?.targetIndex;
+  if(targetIdx!==targetIndex)return;
+  const day=alternatives.date||activeJourney.legs[targetIdx].boardingDate||activeJourney.date;
+  const rideDays=Math.max(0,Math.round((Number(alt.durationMinutes||0)+mins(alt.departure)-mins(alt.arrival))/1440),Number(mins(alt.arrival)<mins(alt.departure)));
   setJourney(j=>({
    ...j,
    legs:j.legs.map((l,i)=>i!==targetIdx?l:{
@@ -432,6 +469,8 @@ export default function App(){
     to:alt.toName||l.to,
     toCode:alt.toCode||l.toCode,
     stationToCode:alt.toCode||l.stationToCode,
+    boardingDate:day,departureDate:day,travelDate:day,journeyDate:day,
+    arrivalDate:shiftDate(day,rideDays),routeArrivalDate:shiftDate(day,rideDays),rideDays,
     departure:alt.departure,
     arrival:alt.arrival,
     delay:Number(alt.delayMinutes||0),
@@ -466,18 +505,22 @@ export default function App(){
   const raw=new URLSearchParams(globalThis.location?.search||'').get('train');
   const trimmed=String(raw||'').trim();
   if(trimmed&&/^[A-Za-z0-9]{1,10}$/.test(trimmed)){
+   setSpotDate('');
    setSpotTrain(trimmed);
    setPreviousTab('explore');
    setTab('spot');
   }
  },[]);
- const openSpotTrain=(trainNo='')=>{
+ const openSpotTrain=(trainNo='',date='')=>{
+  setSpotDate(runDateISO(date));
+  const returnTab=tab==='spot'?'explore':tab;
   setProfileOpen(false);
   setMenuOpen(false);
   setNotificationsOpen(false);
   setAssistant(false);
-  setTrackSeed(String(trainNo).trim() || ':picker');
-  setTab('explore');
+  setPreviousTab(returnTab);
+  setSpotTrain(String(trainNo).trim());
+  setTab('spot');
  };
  const previousView=useRef(null);
  useEffect(()=>{
@@ -497,7 +540,7 @@ export default function App(){
  const unreadAlerts=alerts.filter(a=>!a.read);
  const hasCriticalAlert=unreadAlerts.some(a=>a.level==='HIGH RISK'||a.level==='MISSED'||a.kind==='delay-surge');
  return <AppShell activeTab={tab} onNavigate={navigateTab} hasRisk={Boolean(activeJourney&&riskSummary.worst.level!=='LOW')} unreadCount={unreadAlerts.length} hasCriticalAlert={hasCriticalAlert} notificationsOpen={notificationsOpen} assistantOpen={assistant} profileOpen={profileOpen} setProfileOpen={setProfileOpen} menuOpen={menuOpen} setMenuOpen={setMenuOpen} onNotifications={toggleNotifications} onToggleMonitoring={()=>setMonitoringEnabled(v=>!v)} monitoringEnabled={monitoringEnabled} onHelp={()=>{setNotificationsOpen(false);setProfileOpen(false);setMenuOpen(false);setAssistant(v=>!v);}}>
- {tab==='spot'?<SpotTrainView initialTrain={spotTrain} activeJourney={activeJourney} onBack={()=>setTab(previousTab==='spot'?'home':previousTab)} onOpenMenu={()=>{setProfileOpen(false);setNotificationsOpen(false);setAssistant(false);setMenuOpen(true);}} onSave={savePlan} onNotify={setAlert}/>:tab==='home'?<LiveHub key="planner" plannerOnly initialSearch={searchSeed} onInitialSearchUsed={()=>setSearchSeed('')} onSave={savePlan}/>:tab==='history'?<HistoryView journeys={history}/>:tab==='explore'?<LiveHub key="search" initialTrain={trackSeed} onInitialTrainUsed={()=>setTrackSeed('')} activeJourney={activeJourney} onNotify={setAlert} onSave={savePlan}/>:<JourneyDashboard journey={activeJourney} setJourney={setJourney} risk={risk} lastUpdate={lastUpdate} statusData={statusData} alternatives={alternatives} onFindAlternatives={fetchAlternatives} onSelectAlternative={applyAlternative} onSwitchFogTrain={switchFogTrain} previousFogTrain={previousJourneys.at(-1)?.legs?.[0]||null} onUndoFogSwitch={undoFogSwitch} refreshing={refreshing} refreshStatus={refreshStatus} quota={quota} awsInfo={awsInfo} weather={weather} saveHistory={saveHistory} updateLeg={updateLeg} setEditing={setEditing} onOpenPlanner={()=>openSearch('')} onOpenLiveStatus={openSpotTrain} onQuickTrack={quickTrackTrain} quickTracking={quickTracking} onClearJourney={clearJourney} monitoringEnabled={monitoringEnabled} onToggleMonitoring={()=>setMonitoringEnabled(v=>!v)}/>}
+ {tab==='spot'?<SpotTrainView initialDate={spotDate} initialTrain={spotTrain} activeJourney={activeJourney} onBack={()=>setTab(previousTab==='spot'?'home':previousTab)} onOpenMenu={()=>{setProfileOpen(false);setNotificationsOpen(false);setAssistant(false);setMenuOpen(true);}} onSave={savePlan} onNotify={setAlert}/>:tab==='home'?<LiveHub key="planner" plannerOnly initialSearch={searchSeed} onInitialSearchUsed={()=>setSearchSeed('')} onSave={savePlan}/>:tab==='history'?<HistoryView journeys={history}/>:tab==='explore'?<LiveHub key="search" initialTrain={trackSeed} onInitialTrainUsed={()=>setTrackSeed('')} onOpenSpotTrain={openSpotTrain} activeJourney={activeJourney} onNotify={setAlert} onSave={savePlan}/>:<JourneyDashboard reports={reports} journey={activeJourney} setJourney={setJourney} risk={risk} lastUpdate={lastUpdate} statusData={statusData} alternatives={alternatives} onFindAlternatives={fetchAlternatives} onSelectAlternative={applyAlternative} onSwitchFogTrain={switchFogTrain} onAddFogLeg={addFogLeg} previousFogTrain={previousJourneys.at(-1)?.legs?.[0]||null} onUndoFogSwitch={undoFogSwitch} refreshing={refreshing} refreshStatus={refreshStatus} quota={quota} awsInfo={awsInfo} weather={weather} saveHistory={saveHistory} updateLeg={updateLeg} setEditing={setEditing} onOpenPlanner={()=>openSearch('')} onOpenLiveStatus={openSpotTrain} onQuickTrack={quickTrackTrain} quickTracking={quickTracking} onClearJourney={clearJourney} monitoringEnabled={monitoringEnabled} onToggleMonitoring={()=>setMonitoringEnabled(v=>!v)}/>}
  {editing&&<JourneyEditor journey={activeJourney} onSave={draft=>setJourney(draft)} onClose={()=>setEditing(false)}/>}{alarmState.ringingAlarm&&<div className="alarm-ringing-banner" role="alertdialog" aria-live="assertive" aria-label="Station approach alarm"><div className="alarm-ringing-info"><BellRing size={18}/><div><b>Train {alarmState.ringingAlarm.train} approaching {alarmState.ringingAlarm.stopName} ({alarmState.ringingAlarm.stopCode})</b><small>{alarmState.ringingAlarm.minutesBefore} min before scheduled arrival · Loud train alert</small></div></div><button type="button" className="alarm-stop-btn" onClick={dismissRingingAlarm}>Stop alarm</button></div>}{alert&&<div className="toast"><Check size={15}/>{alert}<button onClick={()=>setAlert('')}><X size={14}/></button></div>}<NotificationCenter open={notificationsOpen} onClose={()=>setNotificationsOpen(false)} alerts={alerts} onMarkAllRead={()=>setAlerts(prev=>prev.map(a=>a.read?a:{...a,read:true}))} onClear={()=>setAlerts([])} prefs={notifyPrefs} onUpdatePrefs={setNotifyPrefs} permission={permission} pushStatus={pushStatus} onEnablePermission={enableNotifications} onSendTest={sendTestNotification} onOpenSummary={openAlertSummary} awsInfo={awsInfo} passengerPhone={passengerPhone} onSavePhone={saveCloudPhone} onTestSms={sendTestSms}/><TravelAssistant open={assistant} mode={assistantMode} onChangeMode={setAssistantMode} onClose={()=>setAssistant(false)} journey={activeJourney} riskSummary={riskSummary} statusData={statusData} weather={weather} alternatives={alternatives} alerts={alerts} onAction={handleAssistantAction}/></AppShell>
 }
 

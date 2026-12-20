@@ -38,7 +38,7 @@ function getSharedTrainFromSearch(search) {
   return /^[0-9A-Za-z\s_/-]{1,20}$/.test(trimmed) ? trimmed : '';
 }
 
-export default function LiveHub({plannerOnly=false,onSave,onNotify,activeJourney,initialSearch='',onInitialSearchUsed,initialTrain='',onInitialTrainUsed}){
+export default function LiveHub({plannerOnly=false,onSave,onNotify,activeJourney,initialSearch='',onInitialSearchUsed,initialTrain='',onInitialTrainUsed,onOpenSpotTrain}){
  const [attempt,setAttempt]=useState(0);
  const [mode,setMode]=useState(plannerOnly?'plan':'track'),[trainNo,setTrainNo]=useState(''),[station,setStation]=useState(''),[results,setResults]=useState([]),[error,setErrorMessage]=useState(''),[feedbackVersion,setFeedbackVersion]=useState(0),[busy,setBusy]=useState(false),[selected,setSelected]=useState(''),[selectedNearbyKey,setSelectedNearbyKey]=useState(''),[plannerPicks,setPlannerPicks]=useState({from:null,to:null}),[plannerStations,setPlannerStations]=useState({from:'',to:''}),[unencodedStationInput,setUnencodedStationInput]=useState('');
  const setError=message=>{setErrorMessage(message);if(message)setFeedbackVersion(version=>version+1)};
@@ -75,6 +75,7 @@ export default function LiveHub({plannerOnly=false,onSave,onNotify,activeJourney
  const track=n=>{
   const train=String(n||'').trim();
   if(!train)return;
+  if(onOpenSpotTrain){onOpenSpotTrain(train);return;}
   setMode('track');
   setTrainNo(train);
   setSelected(train);
@@ -145,7 +146,7 @@ export default function LiveHub({plannerOnly=false,onSave,onNotify,activeJourney
  {plannerOnly&&<JourneyPlanner onSave={onSave} stationPicks={plannerPicks} savedStations={plannerStations} onConsumeStationPick={consumePlannerPick} onStationChange={updatePlannerStation} onBeforeFind={clearError}/>}
  {error&&<div className="api-error"><TriangleAlert size={15}/> <span>{error}</span></div>}
 
- {mode==='track'&&<form className="track-form" onSubmit={e=>{e.preventDefault();track(trainNo)}}><label>TRAIN NAME OR NUMBER<TrainInput placeholder="e.g. Tapaswini or 18451" value={trainNo} onValue={setTrainNo} required/></label><button className="primary-button" disabled={busy}>{busy?'Checking…':'Spot train'}</button>{results.length>0&&<button type="button" className="secondary-button" onClick={()=>setMode('station')}><ArrowLeft size={14}/> Back to results ({results.length})</button>}</form>}
+ {mode==='track'&&<form className="track-form" onSubmit={e=>{e.preventDefault();track(trainNo)}}><label>TRAIN NAME OR NUMBER<TrainInput placeholder="e.g. Tapaswini or 18451" value={trainNo} onValue={setTrainNo} required/></label><button className="primary-button" disabled={busy}>{busy?'Checking…':'Spot train'}</button></form>}
  {!plannerOnly&&mode==='station'&&!boardLabel&&<form className="track-form" onSubmit={stationBoard}><label>STATION CODE<StationAutocomplete value={station} onChange={v=>{setStation(v);setUnencodedStationInput('');setSelectedNearbyKey('');setError('');}} placeholder="e.g. NDLS"/></label><button className="primary-button" disabled={busy}>Show live board</button></form>}
  {mode==='station'&&boardLabel&&<div className="nearby-board-heading">
   <strong>Live board · {boardLabel}</strong>
@@ -176,6 +177,6 @@ export default function LiveHub({plannerOnly=false,onSave,onNotify,activeJourney
   })}
  </section>}
 
- {mode==='track'&&selected&&<SpotTrainView inline key={attempt} initialTrain={selected} activeJourney={activeJourney} onSave={onSave} onNotify={onNotify}/>}
+ {!onOpenSpotTrain&&mode==='track'&&selected&&<SpotTrainView inline key={attempt} initialTrain={selected} activeJourney={activeJourney} onSave={onSave} onNotify={onNotify}/>}
  </div>
 }

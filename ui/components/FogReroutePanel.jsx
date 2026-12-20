@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, CloudFog, RefreshCw, TrainFront, TriangleAlert } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CloudFog, Plus, RefreshCw, TriangleAlert } from 'lucide-react';
 import { apiFetch } from '../services/api.js';
 import { extractStationCode } from '../services/location.js';
 
@@ -26,13 +26,13 @@ function resolveDestCode(journey) {
  * - Shows earliest-arrival live backup trains from the current or next halt to the final destination.
  * - Lets the passenger switch freely (no max-change limit).
  */
-export default function FogReroutePanel({ journey, statusData, onSwitchTrain, previousTrain = null, onUndoSwitch = null, onOpenLiveStatus = null }) {
+export default function FogReroutePanel({ journey, activeLegIndex = 0, statusData, onSwitchTrain, onAddLeg, previousTrain = null, onUndoSwitch = null, onOpenLiveStatus = null }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
   const autoCheckedKeyRef = useRef('');
 
-  const activeLeg = journey?.legs?.[0] || null;
+  const activeLeg = journey?.legs?.[activeLegIndex] || null;
   const activeTrain = String(activeLeg?.train || '').trim();
   const leg1DestCode = resolveStopCode(activeLeg, 'to');
   const finalDestCode = resolveDestCode(journey);
@@ -175,7 +175,7 @@ export default function FogReroutePanel({ journey, statusData, onSwitchTrain, pr
                       {opt.timeSavedMinutes > 0 && (
                         <span className="fog-badge is-live">Saves {opt.timeSavedMinutes} min</span>
                       )}
-                      <span className={`fog-badge ${opt.liveVerified ? 'is-live' : 'is-est'}`}>
+                      <span className={`fog-badge ${opt.liveVerified ? (opt.delayMinutes > 0 ? 'is-late' : 'is-live') : 'is-est'}`}>
                         {opt.liveVerified ? (opt.delayMinutes > 0 ? `+${opt.delayMinutes}m late` : 'LIVE ON TIME') : 'EST. (NOT LIVE YET)'}
                       </span>
                     </div>
@@ -211,13 +211,9 @@ export default function FogReroutePanel({ journey, statusData, onSwitchTrain, pr
                         Live status
                       </button>
                     )}
-                    <button
-                      type="button"
-                      className="add-service fog-switch-btn"
-                      onClick={() => onSwitchTrain?.(opt)}
-                    >
-                      <TrainFront size={13} aria-hidden="true" /> Switch
-                    </button>
+                    {typeof onAddLeg === 'function' && <button type="button" className="secondary-button fog-add-leg-btn" disabled={(journey?.legs?.length || 0) >= 3} onClick={() => onAddLeg(opt, activeLegIndex)}>
+                      <Plus size={13} aria-hidden="true" /> Add this train as leg
+                    </button>}
                   </div>
                 </article>
               ))}

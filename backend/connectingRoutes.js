@@ -1,3 +1,4 @@
+import { raptorPaths } from './raptor.js';
 import { corridors, interchangePairs } from './railNetwork.js';
 import { isValidTrainIdentifier, normalizeStationCode } from './ntes.js';
 
@@ -491,20 +492,35 @@ export function scanServices(groups, date, minWait, cutoff, limit, sortOptions) 
   return labels.sort((a,b)=>compareItineraries(a,b,sortOptions)).slice(0,limit);
 }
 
-async function searchNetwork(paths, between, date, minWait, cutoff, limit, sortOptions) {
+async function searchNetwork(paths, between, date, minWait, cutoff, limit, sortOptions, verifyAll = false, verification = null) {
   const results = [];
   // Verify the short list in bounded batches, preferring fewer changes.
   for (let i=0; i<paths.length; i+=2) {
     const batch = await Promise.all(paths.slice(i,i+2).map(async pairs => {
-      const groups = await Promise.all(pairs.map(([a,b])=>between(a,b)));
-      if (groups.some(group=>!group.length)) return [];
-      return scanServices(groups,date,minWait,cutoff,limit,sortOptions);
+      const groups = await Promise.all(pairs.map(edge=>between(edge.from||edge[0],edge.to||edge[1])));
+      if (verification) verification.checkedPaths += 1;
+      if (groups.some(group=>!group.length)) {
+        if (verification) {
+          verification.rejectedPaths += 1;
+          verification.noNtesService += 1;
+        }
+        return [];
+      }
+      const feasible = scanServices(groups,date,minWait,cutoff,limit,sortOptions);
+      if (verification) {
+        if (feasible.length) verification.acceptedPaths += 1;
+        else {
+          verification.rejectedPaths += 1;
+          verification.noFeasibleConnection += 1;
+        }
+      }
+      return feasible;
     }));
     results.push(...batch.flat());
-    if (results.length && (results.length >= limit || results.some(it=>!hasCrossStationTransfer(it)) && paths[i+2]?.length===3)) break;
+    if (!verifyAll && results.length && (results.length >= limit || results.some(it=>!hasCrossStationTransfer(it)) && paths[i+2]?.length===3)) break;
     if (i+2<paths.length && between.exhausted()) break;
   }
-  return mergeAndRankConnectingItineraries([],results,limit,sortOptions);
+  return mergeAndRankConnectingItineraries([],results,limit,{...sortOptions,keepLongerTransfers:verifyAll});
 }
 
 /**
@@ -534,6 +550,7 @@ export async function findConnectingRoutes({
 
   const segments = new Map();
   const checked = new Set();
+  const tableVerification = { checkedPaths:0, acceptedPaths:0, rejectedPaths:0, noNtesService:0, noFeasibleConnection:0 };
   let partial = false;
   const deadline = Date.now() + 12000;
   function between(start, end) {
@@ -544,7 +561,7 @@ export async function findConnectingRoutes({
       if (start!==from) checked.add(start);
       if (end!==to) checked.add(end);
       const request = Promise.resolve().then(() => rail(`/trains/between/${encodeURIComponent(start)}/${encodeURIComponent(end)}`, {
-        query: { date, live: 'true' },
+        query: { date, live: 'false' },
         cacheMsOverride: BETWEEN_CACHE_MS,
       })).then(response => (response?.data?.trains || []).filter(t =>
         (!t.from?.code || t.from.code === start) && (!t.to?.code || t.to.code === end))
@@ -562,11 +579,28 @@ export async function findConnectingRoutes({
   };
   if (maxTransfers < 1) return {itineraries:[],hubsChecked:[]};
   maxHubs ??= maxTransfers === 1 ? Infinity : MAX_HUBS_TO_QUERY;
+  // The snapshot proposes paths only. NTES supplies each displayed service.
+  const proposed = raptorPaths(from,to,date,maxTransfers,minTransferMinutes,cutoffMins);
+  const today = getIstNow(nowMs);
+  if (proposed.length && cutoffMins === null && date === today.date) {
+    const seen = new Set(proposed.map(path=>JSON.stringify(path)));
+    for (const path of raptorPaths(from,to,date,maxTransfers,minTransferMinutes,today.minutes)) {
+      if (!seen.has(JSON.stringify(path))) proposed.push(path);
+    }
+  }
+  const scheduled = await searchNetwork(proposed,between,date,minTransferMinutes,cutoffMins,maxItineraries,sortOptions,true,tableVerification);
+  if (scheduled.length && (maxTransfers >= 2 || new Set(scheduled.map(it=>it.hub.code)).size>1)) {
+    return {
+      itineraries:scheduled, bestHub:scheduled[0].hub, source:'sqlite-raptor',
+      from:{code:from},to:{code:to},partial,tableVerification,hubsChecked:[...checked].map(code=>({code})),
+    };
+  }
   const paths = corridors(from,to,maxTransfers);
-  const matches = await searchNetwork(paths,between,date,minTransferMinutes,cutoffMins,maxItineraries,sortOptions);
+  const extra = await searchNetwork(paths,between,date,minTransferMinutes,cutoffMins,maxItineraries,sortOptions);
+  const matches = mergeAndRankConnectingItineraries(scheduled,extra,maxItineraries,sortOptions);
   const networkResult = {
     itineraries:matches, bestHub:matches[0]?.hub, source:'rail-network',
-    from:{code:from},to:{code:to}, partial,hubsChecked:[...checked].map(code=>({code})),
+    from:{code:from},to:{code:to}, partial,tableVerification,hubsChecked:[...checked].map(code=>({code})),
   };
 
   if (matches.length && (maxTransfers >= 2 || new Set(matches.map(m=>m.hub.code)).size > 1)) return networkResult;
@@ -784,6 +818,7 @@ export async function findConnectingRoutes({
   return {
     itineraries: finalItineraries,
     partial,
+    tableVerification,
     hubsChecked: [...checked].map(code=>hubsChecked.find(h=>h.code===code)||{code}),
     bestHub,
     from: fromStation,
@@ -930,6 +965,7 @@ export function mergeAndRankConnectingItineraries(
   const sameStation = all.filter(it => !hasCrossStationTransfer(it));
   const pool = sameStation.length ? sameStation : all;
 
+  if (sortOptions.keepLongerTransfers) return deduplicateAndSortItineraries(pool,maxItineraries,sortOptions);
   const tightWait = pool.filter(
     it => !it?.transfers?.some(t => t?.longWait) && maxWaitMinutesOf(it) <= PREFERRED_MAX_WAIT_MINUTES
   );

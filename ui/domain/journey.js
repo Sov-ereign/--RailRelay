@@ -76,7 +76,34 @@ function toFiniteOptionalNumber(value) {
   return Number.isFinite(n) ? n : null;
 }
 
+const datedClock = /^(\d{1,2}:\d{2}(?::\d{2})?)\s+(\d{1,2})-([A-Za-z]{3})(?:-(\d{4}))?$/;
+const months = 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ');
+
+export function splitStopTime(raw, referenceDate) {
+  const match = String(raw ?? '').trim().match(datedClock);
+  if (!match) return { time: raw };
+  const [, clock, day, name, explicitYear] = match;
+  const month = months.indexOf(name.toLowerCase()) + 1;
+  const minutes = parseClock(clock);
+  if (!month || minutes === null) return { time: raw };
+  const reference = parseIsoDateDay(referenceDate);
+  let year = Number(explicitYear || String(referenceDate || '').slice(0, 4) || 2000);
+  // A December run can reach a January stop in the following year.
+  if (!explicitYear && reference !== null) {
+    const diff = month - Number(referenceDate.slice(5, 7));
+    if (diff < -6) year++;
+    if (diff > 6) year--;
+  }
+  const date = [year, String(month).padStart(2,'0'), day.padStart(2,'0')].join('-');
+  if (parseIsoDateDay(date) === null) return { time: raw };
+  return { time: formatMinutes(minutes), date: explicitYear || reference !== null ? date : undefined };
+}
+
 function parseMinutesOfDay(value) {
+  return parseClock(splitStopTime(value).time);
+}
+
+function parseClock(value) {
   if (typeof value !== 'string' && typeof value !== 'number') return null;
   const match = String(value).match(/^\s*(\d{1,2}):(\d{2})(?::\d{2})?\s*$/);
   if (!match) return null;
@@ -654,7 +681,7 @@ export function dateItinerary(journey) {
     day = Math.max(day, parseIsoDateDay(leg.travelDate) ?? base);
     const departureDate = iso(day);
     const scheduledDay = day - base;
-    if (arr < dep) day++;
+    day += Math.max(arr < dep ? 1 : 0, leg.rideDays || 0);
     day = Math.max(day,parseIsoDateDay(leg.routeArrivalDate) ?? day);
     previous = arr;
     return { ...leg, scheduledDay, boardingDate: departureDate, departureDate,
@@ -664,7 +691,18 @@ export function dateItinerary(journey) {
 }
 
 export function repairItinerary(journey) {
-  const legs = journey?.legs;
+  let legs = journey?.legs;
+  if (legs?.some(l => datedClock.test(String(l.departure).trim()) || datedClock.test(String(l.arrival).trim()))) {
+    legs = legs.map(l => {
+      const ref = l.boardingDate || l.departureDate || l.travelDate || journey.date;
+      const dep = splitStopTime(l.departure, ref);
+      const arr = splitStopTime(l.arrival, dep.date || ref);
+      return { ...l, departure: dep.time, arrival: arr.time,
+        departureDate: dep.date || l.departureDate || ref,
+        arrivalDate: arr.date || l.arrivalDate };
+    });
+    journey = { ...journey, legs };
+  }
   return legs?.length > 1 && legs.every(l => l.travelDate && !l.journeyDate && l.scheduledDay === 0)
     ? dateItinerary(journey) : journey;
 }

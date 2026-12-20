@@ -289,7 +289,13 @@ export async function findFogReroute({
 
   const requestedThreshold = Number(delayThresholdMin);
   const threshold = Math.max(0, Number.isFinite(requestedThreshold) ? requestedThreshold : DEFAULT_FOG_DELAY_THRESHOLD_MIN);
-  const buffer = Math.max(0, Number(bufferMinutes) ?? DEFAULT_FOG_BUFFER_MIN);
+  const hasExplicitBuffer =
+    bufferMinutes !== null &&
+    bufferMinutes !== undefined &&
+    !(typeof bufferMinutes === 'string' && bufferMinutes.trim() === '') &&
+    typeof bufferMinutes !== 'boolean';
+  const requestedBuffer = hasExplicitBuffer ? Number(bufferMinutes) : NaN;
+  const buffer = Math.max(0, Number.isFinite(requestedBuffer) ? requestedBuffer : DEFAULT_FOG_BUFFER_MIN);
   const minSavings = Math.max(1, Number(minSavingsMinutes) || DEFAULT_MIN_SAVINGS_MIN);
 
   // 1. Fetch live status (with live route including WTTSTNS + stop statuses) + schedule fallback

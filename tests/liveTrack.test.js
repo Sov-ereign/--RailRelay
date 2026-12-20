@@ -13,6 +13,7 @@ import {
   matchGpsToRoute,
   projectPointToSegmentKm,
   resolveApiPosition,
+  resolveCoachBoardingStation,
 } from '../ui/domain/liveTrack.js';
 import { watchCoordinates } from '../ui/services/location.js';
 
@@ -166,9 +167,58 @@ describe('liveTrack formatters and directions URL', () => {
 
     assert.equal(extractCoachPositionText({ data: { coachPosition: 'ENG-GEN-S1-S2-B1-A1' } }), 'ENG-GEN-S1-S2-B1-A1');
     assert.equal(extractCoachPositionText({ data: { coaches: [{ code: 'ENG' }, { code: 'S1' }] } }), 'ENG · S1');
+    assert.equal(extractCoachPositionText({ data: { coaches: [{ coachName: 'ENG' }, { coachName: 'A1' }, { coachName: 'B2' }] } }), 'ENG · A1 · B2');
+    assert.equal(extractCoachPositionText({ data: { composition: [{ coachName: 'S1' }, { code: 'S2' }, { label: 'S3' }, { name: 'GEN' }] } }), 'S1 · S2 · S3 · GEN');
+    assert.equal(extractCoachPositionText({ data: { coaches: [{ coachName: '' }, {}] } }), '');
     assert.equal(extractCoachPositionText({ data: { coachPosition: '' } }), '');
     assert.equal(extractCoachPositionText({ data: { coachPosition: 'Unavailable' } }), '');
     assert.equal(extractCoachPositionText(null), '');
+  });
+
+  it('resolves coach boarding station from matching journey leg or route origin without guessing', () => {
+    assert.equal(
+      resolveCoachBoardingStation({
+        train: '12951',
+        activeJourney: { legs: [{ train: '12301', stationFromCode: 'HWH' }, { train: '12951', stationFromCode: 'ndls' }] },
+        liveData: { route: [{ stationCode: 'MMCT' }] },
+      }),
+      'NDLS'
+    );
+    assert.equal(
+      resolveCoachBoardingStation({
+        train: '12951',
+        activeJourney: { legs: [{ train: '12301', stationFromCode: 'HWH' }] },
+        liveData: { route: [{ stationCode: 'bct' }] },
+        schedData: { route: [{ stationCode: 'NDLS' }] },
+      }),
+      'BCT'
+    );
+    assert.equal(
+      resolveCoachBoardingStation({
+        train: '12951',
+        liveData: { route: [] },
+        schedData: { route: [{ station: { code: 'PNBE' } }] },
+      }),
+      'PNBE'
+    );
+    assert.equal(
+      resolveCoachBoardingStation({
+        train: '12951',
+        liveData: { fromCode: 'NDLS' },
+      }),
+      'NDLS'
+    );
+    // Rejects invalid / missing codes rather than guessing
+    assert.equal(
+      resolveCoachBoardingStation({
+        train: '12951',
+        activeJourney: { legs: [{ train: '12951', stationFromCode: 'NDLS/../BAD' }] },
+        liveData: { route: [{ stationCode: '' }] },
+        schedData: { route: [{ stationName: 'New Delhi' }] },
+      }),
+      ''
+    );
+    assert.equal(resolveCoachBoardingStation({ train: '12951' }), '');
   });
 });
 
@@ -302,6 +352,81 @@ describe('isMobileSpotViewport responsive routing threshold', () => {
     assert.equal(isMobileSpotViewport({ matchMedia: () => ({ matches: false }) }), false);
     assert.equal(isMobileSpotViewport({ innerWidth: 760 }), true);
     assert.equal(isMobileSpotViewport({ innerWidth: 761 }), false);
+  });
+});
+
+describe('SpotTrainView coach composition probe', () => {
+  it('includes boardingStation when valid, handles coachName/403 cleanly, and skips when station code is missing or invalid', async () => {
+    const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+    try {
+      const { probeCoachComposition } = await server.ssrLoadModule('/ui/components/SpotTrainView.jsx');
+
+      // 1. Valid matching journey leg station code -> included in coaches API query and parses coachName
+      const calls = [];
+      const coachOutputs = [];
+      const okPromise = probeCoachComposition({
+        train: '12951',
+        date: '2026-12-20',
+        activeJourney: { legs: [{ train: '12951', stationFromCode: 'ndls' }] },
+        liveData: { route: [{ stationCode: 'MMCT' }] },
+        fetchImpl: async url => {
+          calls.push(url);
+          return {
+            ok: true,
+            json: async () => ({ data: { coaches: [{ coachName: 'ENG' }, { coachName: 'A1' }] } }),
+          };
+        },
+        onCoachText: text => coachOutputs.push(text),
+      });
+      assert.ok(okPromise);
+      await okPromise;
+      assert.equal(calls.length, 1);
+      const parsedUrl = new URL(calls[0], 'http://localhost');
+      assert.equal(parsedUrl.pathname, '/api/trains/12951/coaches');
+      assert.equal(parsedUrl.searchParams.get('date'), '2026-12-20');
+      assert.equal(parsedUrl.searchParams.get('boardingStation'), 'NDLS');
+      assert.deepEqual(coachOutputs, ['ENG · A1']);
+
+      // 2. Falls back to route origin code and clears coach text cleanly on upstream 403
+      calls.length = 0;
+      coachOutputs.length = 0;
+      const fallbackPromise = probeCoachComposition({
+        train: '12951',
+        date: '2026-12-20',
+        liveData: { route: [{ stationCode: 'bct' }] },
+        fetchImpl: async url => {
+          calls.push(url);
+          return { ok: false, status: 403, json: async () => ({ code: 'IRCTC_ERROR' }) };
+        },
+        onCoachText: text => coachOutputs.push(text),
+      });
+      assert.ok(fallbackPromise);
+      await fallbackPromise;
+      assert.equal(calls.length, 1);
+      assert.equal(new URL(calls[0], 'http://localhost').searchParams.get('boardingStation'), 'BCT');
+      assert.deepEqual(coachOutputs, ['']);
+
+      // 3. Skips request entirely when no valid station code exists
+      calls.length = 0;
+      coachOutputs.length = 0;
+      const skipped = probeCoachComposition({
+        train: '12951',
+        date: '2026-12-20',
+        activeJourney: { legs: [{ train: '12951', stationFromCode: 'BAD/CODE' }] },
+        liveData: { route: [{ stationName: 'New Delhi' }] },
+        schedData: { route: [{ stationCode: '' }] },
+        fetchImpl: async url => {
+          calls.push(url);
+          throw new Error('Should not call coaches API without valid boardingStation');
+        },
+        onCoachText: text => coachOutputs.push(text),
+      });
+      assert.equal(skipped, null);
+      assert.equal(calls.length, 0);
+      assert.deepEqual(coachOutputs, []);
+    } finally {
+      await server.close();
+    }
   });
 });
 

@@ -2,7 +2,7 @@ import { dateItinerary } from '../domain/journey.js';
 import { apiErrorMessage, apiFetch, authenticatedApiFetch } from '../services/api.js';
 import { extractStationCode } from '../services/location.js';
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Clock3 } from 'lucide-react';
+import { ArrowRight, ArrowUpDown, Clock3, MapPin, TrainFront } from 'lucide-react';
 import StationAutocomplete from './StationAutocomplete.jsx';
 const getIstNowIso=()=>new Date(Date.now()+330*60_000).toISOString();
 const getIstToday=()=>getIstNowIso().slice(0,10);
@@ -187,11 +187,18 @@ export default function JourneyPlanner({onSave,stationPicks=null,savedStations=n
  const ordered=fastestFirst
   ? [...routeOptions].sort((a,b)=>(a.totalDurationMinutes||Infinity)-(b.totalDurationMinutes||Infinity))
   : routeOptions;
+ const swapStations=()=>{
+  const nextFrom=to,nextTo=from;
+  setFrom(nextFrom);
+  setTo(nextTo);
+  onStationChange?.('from',nextFrom);
+  onStationChange?.('to',nextTo);
+ };
  const fastest=routeOptions.reduce((best,option)=>{
   const duration=option.totalDurationMinutes;
   return duration>0&&(!best||duration<best.totalDurationMinutes)?option:best;
  },null);
- return <section className="planner"><form className="search-form planner-search" onSubmit={find}><label>FROM STATION<StationAutocomplete value={from} excludeCode={extractStationCode(to)} onChange={v=>{setFrom(v);onStationChange?.('from',v);}} placeholder="Station name or code" required/></label><ArrowRight size={16}/><label>TO STATION<StationAutocomplete value={to} excludeCode={extractStationCode(from)} onChange={v=>{setTo(v);onStationChange?.('to',v);}} placeholder="Station name or code" required/></label><label className="date-field">JOURNEY STARTING DATE<input type="date" value={date} onChange={e=>setDate(e.target.value)} required/></label><label className="transfer-limit">MAX CHANGES<select value={maxTransfers} onChange={e=>setMaxTransfers(Number(e.target.value))}><option value={0}>Direct only</option><option value={1}>Up to 1 change</option><option value={2}>Up to 2 changes</option></select></label>{date===getIstToday()&&<button type="button" className={`catchable-toggle ${onlyUpcoming?'is-active':''}`} aria-pressed={onlyUpcoming} disabled={busy} onClick={toggleUpcoming} title="Filter today's trains to departures after the current IST clock"><Clock3 size={14}/>{onlyUpcoming?`Catchable now (${getIstClock()})`:'All today trains'}</button>}<button className="primary-button" disabled={busy}>{busy?'Planning…':'Find journeys'}</button></form>
+ return <section className="planner"><form className="search-form planner-search" onSubmit={find}><div className="planner-route-box"><label className="planner-station-field planner-from-field"><span className="planner-field-label"><TrainFront size={15} className="planner-field-icon" aria-hidden="true"/>FROM STATION</span><StationAutocomplete value={from} excludeCode={extractStationCode(to)} onChange={v=>{setFrom(v);onStationChange?.('from',v);}} placeholder="Station name or code" required/></label><ArrowRight size={16}/><button type="button" className="planner-swap-btn" onClick={swapStations} aria-label="Swap origin and destination stations" title="Swap stations"><ArrowUpDown size={15} aria-hidden="true"/></button><label className="planner-station-field planner-to-field"><span className="planner-field-label"><MapPin size={15} className="planner-field-icon" aria-hidden="true"/>TO STATION</span><StationAutocomplete value={to} excludeCode={extractStationCode(from)} onChange={v=>{setTo(v);onStationChange?.('to',v);}} placeholder="Station name or code" required/></label><small className="planner-route-hint">Pick a station suggestion to use its code.</small></div><div className="planner-meta-grid"><label className="date-field">JOURNEY STARTING DATE<input type="date" value={date} onChange={e=>setDate(e.target.value)} required/></label><label className="transfer-limit">MAX CHANGES<select value={maxTransfers} onChange={e=>setMaxTransfers(Number(e.target.value))}><option value={0}>Direct only</option><option value={1}>Up to 1 change</option><option value={2}>Up to 2 changes</option></select></label></div>{date===getIstToday()&&<button type="button" className={`catchable-toggle ${onlyUpcoming?'is-active':''}`} aria-pressed={onlyUpcoming} disabled={busy} onClick={toggleUpcoming} title="Filter today's trains to departures after the current IST clock"><Clock3 size={14}/>{onlyUpcoming?`Catchable now (${getIstClock()})`:'All today trains'}</button>}<button className="primary-button" disabled={busy}><span>{busy?'Planning…':'Find journeys'}</span><ArrowRight size={16} className="planner-cta-arrow" aria-hidden="true"/></button></form>
  {message&&<div className={`planner-message ${routeOptions.length>0?'success':''}`}><span>{message}</span>{emptyUpcoming&&<button type="button" className="show-all-today-btn" onClick={showAllToday}>Show all today&apos;s trains</button>}</div>}
  {suggestion&&<div className="planner-message next-journey" role="status">
   {suggestion.date?<><span>The next matching journey is on <strong>{displayDate(suggestion.date)}</strong>. Would you like to see the trains?</span>

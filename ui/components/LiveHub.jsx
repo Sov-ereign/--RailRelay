@@ -1,6 +1,6 @@
 import TrainInput from './TrainInput.jsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Building2, ChevronRight, History, TrainFront, TriangleAlert, X } from 'lucide-react';
+import { ArrowLeft, Building2, ChevronRight, History, Search, Snowflake, TrainFront, TriangleAlert, X } from 'lucide-react';
 import JourneyPlanner from './JourneyPlanner.jsx';
 import NearbyStations from './NearbyStations.jsx';
 import SpotTrainView, { MAX_SPOT_HISTORY, removeSpotHistoryItem, SPOT_HISTORY_KEY } from './SpotTrainView.jsx';
@@ -39,7 +39,7 @@ function getSharedTrainFromSearch(search) {
   return /^[0-9A-Za-z\s_/-]{1,20}$/.test(trimmed) ? trimmed : '';
 }
 
-export default function LiveHub({plannerOnly=false,onSave,onNotify,activeJourney,initialSearch='',onInitialSearchUsed,initialTrain='',onInitialTrainUsed,onOpenSpotTrain}){
+export default function LiveHub({plannerOnly=false,onSave,onNotify,activeJourney,initialSearch='',onInitialSearchUsed,initialTrain='',onInitialTrainUsed,onOpenSpotTrain,onOpenExploreMode}){
  const [attempt,setAttempt]=useState(0);
  const [spotHistory,setSpotHistory]=usePersistentState(SPOT_HISTORY_KEY,[]);
  const [mode,setMode]=useState(plannerOnly?'plan':'track'),[trainNo,setTrainNo]=useState(''),[station,setStation]=useState(''),[results,setResults]=useState([]),[error,setErrorMessage]=useState(''),[feedbackVersion,setFeedbackVersion]=useState(0),[busy,setBusy]=useState(false),[selected,setSelected]=useState(''),[selectedNearbyKey,setSelectedNearbyKey]=useState(''),[plannerPicks,setPlannerPicks]=useState({from:null,to:null}),[plannerStations,setPlannerStations]=useState({from:'',to:''}),[unencodedStationInput,setUnencodedStationInput]=useState('');
@@ -137,9 +137,25 @@ export default function LiveHub({plannerOnly=false,onSave,onNotify,activeJourney
  },[]);
  const clearError=useCallback(()=>setError(''),[]);
 
- useEffect(()=>{const t=String(initialTrain||'').trim();if(!t)return;onInitialTrainUsedRef.current?.();if(t===':picker')setMode('track');else track(t);},[initialTrain]);
+ useEffect(()=>{const t=String(initialTrain||'').trim();if(!t)return;onInitialTrainUsedRef.current?.();if(t===':picker')setMode('track');else if(t===':station')setMode('station');else track(t);},[initialTrain]);
  useEffect(()=>{if(plannerOnly)return;const sharedTrain=getSharedTrainFromSearch(globalThis.location?.search||'');if(!sharedTrain||autoTrackedTrainRef.current===sharedTrain)return;autoTrackedTrainRef.current=sharedTrain;track(sharedTrain);},[]);
- return <div className="content live-hub">
+ return <div className={`content live-hub${plannerOnly?' live-hub-planner':''}`}>
+ {plannerOnly&&<>
+  <header className="planner-mobile-hero">
+   <div className="planner-hero-copy">
+    <h1>Plan your <em>journey.</em></h1>
+    <p>Choose stations and date, then build a trip from scheduled winter train services.</p>
+    <span className="planner-hero-badge"><Snowflake size={13} aria-hidden="true"/><span>NTES Live · Winter &amp; Fog Schedule</span></span>
+   </div>
+  </header>
+  <div className="planner-mobile-tabs" role="navigation" aria-label="Journey planner shortcuts">
+   <button type="button" className="planner-pill-tab is-active" aria-current="page"><span className="planner-pill-dot" aria-hidden="true"/><span>Journey planner</span></button>
+   <button type="button" className="planner-pill-tab" onClick={()=>onOpenSpotTrain?.('')}><span>Spot your train</span></button>
+   <button type="button" className="planner-pill-tab" onClick={()=>onOpenExploreMode?.('station')}><span>Station board</span></button>
+  </div>
+ </>}
+ {!plannerOnly&&<header className="explore-mobile-hero" aria-hidden="true"/>}
+ <div className={plannerOnly?'planner-mobile-body':'explore-mobile-body'}>
  {!plannerOnly&&<div className="hub-tabs" role="group" aria-label="Search tools" style={{'--hub-index':mode==='station'?1:0}}>
   <span className="hub-tabs-indicator" aria-hidden="true"/>
   <button type="button" className={mode==='track'?'active':''} aria-pressed={mode==='track'} onClick={()=>{setMode('track');setError('');}}><TrainFront size={15} aria-hidden="true"/>Spot your train</button>
@@ -149,7 +165,7 @@ export default function LiveHub({plannerOnly=false,onSave,onNotify,activeJourney
  {plannerOnly&&<JourneyPlanner onSave={onSave} stationPicks={plannerPicks} savedStations={plannerStations} onConsumeStationPick={consumePlannerPick} onStationChange={updatePlannerStation} onBeforeFind={clearError}/>}
  {error&&<div className="api-error"><TriangleAlert size={15}/> <span>{error}</span></div>}
 
- {mode==='track'&&<form className="track-form" onSubmit={e=>{e.preventDefault();track(trainNo)}}><label>TRAIN NAME OR NUMBER<TrainInput placeholder="e.g. Tapaswini or 18451" value={trainNo} onValue={setTrainNo} required/></label><button className="primary-button" disabled={busy}>{busy?'Checking…':'Spot train'}</button></form>}
+ {mode==='track'&&<form className="track-form" onSubmit={e=>{e.preventDefault();track(trainNo)}}><label><span className="track-field-label">TRAIN NAME OR NUMBER</span><span className="track-input-wrap"><Search size={18} className="track-input-icon" aria-hidden="true"/><TrainInput placeholder="e.g. Tapaswini or 18451" value={trainNo} onValue={setTrainNo} required/></span></label><button className="primary-button" disabled={busy}><TrainFront size={18} className="track-cta-icon" aria-hidden="true"/><span>{busy?'Checking…':'Spot train'}</span></button></form>}
  {!plannerOnly&&mode==='track'&&Array.isArray(spotHistory)&&spotHistory.length>0&&<section className="spot-history live-hub-spot-history" aria-label="Recent spotted trains">
   <div className="spot-history-head">
    <span className="spot-history-title"><History size={14} aria-hidden="true"/> Recent trains</span>
@@ -200,5 +216,6 @@ export default function LiveHub({plannerOnly=false,onSave,onNotify,activeJourney
  </section>}
 
  {!onOpenSpotTrain&&mode==='track'&&selected&&<SpotTrainView inline key={attempt} initialTrain={selected} activeJourney={activeJourney} onSave={onSave} onNotify={onNotify}/>}
+ </div>
  </div>
 }

@@ -16,7 +16,7 @@ export default function AppShell({activeTab,onNavigate,hasRisk,unreadCount=0,has
  const activeNavIndex=navItems.findIndex(([id])=>id===activeTab);
  return <div className={`layout${modeClass}${nativeClass}`}>
   <main className="main">
-   {!isSpot&&<header className="topbar">
+   {!isSpot&&<header className={`topbar${activeTab==='home'?' topbar-planner':activeTab==='explore'?' topbar-explore':activeTab==='history'?' topbar-history':activeTab==='journey'?' topbar-journey':''}`}>
     {activeTab==='home'?<a className="brand" href="#home" onClick={e=>{e.preventDefault();go('home')}}><span className="brand-mark brand-mark-logo"><img src={BRAND_LOGO_URL} alt="RailRelay logo"/></span><span>RailRelay</span></a>:<div className="screen-title"><button type="button" className="header-back" onClick={()=>go('home')} aria-label="Back to Journey Planner"><ArrowLeft size={18}/></button><h1>{titles[activeTab]||'RailRelay'}</h1></div>}
     <div className="top-actions">
      <button type="button" className={`icon-button monitor-toggle ${monitoringEnabled?'enabled':'paused'}`} onClick={onToggleMonitoring} aria-pressed={monitoringEnabled} title={monitoringEnabled?'Pause automatic journey monitoring':'Resume automatic journey monitoring'} aria-label={monitoringEnabled?'Pause live monitoring':'Resume live monitoring'}><Activity size={17}/></button>
@@ -26,7 +26,7 @@ export default function AppShell({activeTab,onNavigate,hasRisk,unreadCount=0,has
     </div>
    </header>}
    <div key={activeTab} className={`screen screen-${activeTab==='home'?'planner':activeTab}`}>{children}</div>
-   {!isSpot&&<nav className="bottom-nav" aria-label="Main navigation" style={{'--nav-index':activeNavIndex>=0?activeNavIndex:0}}>
+   {!isSpot&&<nav className={`bottom-nav${activeTab==='home'?' bottom-nav-planner':activeTab==='explore'?' bottom-nav-explore':activeTab==='history'?' bottom-nav-history':activeTab==='journey'?' bottom-nav-journey':''}`} aria-label="Main navigation" style={{'--nav-index':activeNavIndex>=0?activeNavIndex:0}}>
     {activeNavIndex>=0&&<span className="bottom-nav-indicator" aria-hidden="true"/>}
     {navItems.map(([id,Icon,label])=><button type="button" key={id} className={`bottom-nav-item ${activeTab===id?'active':''}`} aria-current={activeTab===id?'page':undefined} onClick={()=>go(id)}><Icon size={19}/><span>{label}</span>{id==='journey'&&hasRisk&&<i className="nav-risk-dot"/>}</button>)}
    </nav>}

@@ -1893,4 +1893,46 @@ button,a,input,select,textarea{-webkit-tap-highlight-color:transparent}
  .live-hub-planner .planner-pill-tab.is-active{background:linear-gradient(135deg,rgba(42,84,158,.88) 0%,rgba(19,45,98,.95) 100%);border-color:rgba(255,255,255,.36);color:#fff;text-shadow:none;box-shadow:0 6px 16px rgba(15,36,84,.28),inset 0 1px 0 rgba(255,255,255,.35)}
  .live-hub-planner .planner-pill-dot{width:7px;height:7px;border-radius:50%;background:#f59e0b;box-shadow:0 0 0 2px rgba(245,158,11,.28);flex:0 0 auto}
 
+ .live-hub-planner .planner-mobile-body{display:flex;flex-direction:column;gap:16px;width:min(1120px,calc(100% - clamp(32px,6vw,96px)));margin:0 auto;padding:10px 0 0}
+
+ .live-hub-planner .nearby-panel{padding:16px 20px;border:1px solid rgba(255,255,255,.86);border-radius:20px;background:linear-gradient(155deg,rgba(255,255,255,.8) 0%,rgba(238,246,255,.6) 100%);box-shadow:0 12px 32px rgba(17,37,82,.08),inset 0 1px 0 rgba(255,255,255,.92);backdrop-filter:blur(18px) saturate(165%);-webkit-backdrop-filter:blur(18px) saturate(165%)}
+ .live-hub-planner .nearby-title strong{color:#10234c}
+ .live-hub-planner .nearby-title .nearby-sub{color:#4c628a}
+ .live-hub-planner .nearby-head-actions :is(.nearby-detect-btn,.icon-button){border:1px solid #d0def2;border-radius:12px;background:linear-gradient(180deg,#fff 0%,#f1f6ff 100%);color:#16336e;font-weight:700}
+ .live-hub-planner .nearby-station{border-color:rgba(203,218,240,.9);border-radius:14px;background:rgba(255,255,255,.72)}
+ .live-hub-planner .nearby-station.selected{border-color:#26509a;background:#edf4ff}
+ .live-hub-planner .nearby-code{border-color:#bfd6f6;background:#eaf2ff;color:#163b80}
+ .live-hub-planner .nearby-pick-btn{border-color:#d0def2;border-radius:10px;background:#fff;color:#10234c}
+ .live-hub-planner .nearby-pick-btn.primary{border-color:#16336e;background:#16336e;color:#fff}
+
+ .live-hub-planner .planner-search{padding:20px 22px;gap:12px;border:1px solid rgba(255,255,255,.88);border-radius:22px;background:linear-gradient(155deg,rgba(255,255,255,.86) 0%,rgba(238,246,255,.68) 100%);box-shadow:0 14px 36px rgba(17,37,82,.1),inset 0 1px 0 rgba(255,255,255,.94);backdrop-filter:blur(18px) saturate(165%);-webkit-backdrop-filter:blur(18px) saturate(165%)}
+ .live-hub-planner .planner-route-box>svg{display:none}
+ .live-hub-planner .planner-route-box>label,.live-hub-planner .planner-meta-grid>label{color:#4c6086;font-weight:800;letter-spacing:.06em}
+ .live-hub-planner .planner-route-box>label{min-width:190px}
+ .live-hub-planner .planner-swap-btn{display:grid;place-items:center;flex:0 0 42px;width:42px;height:42px;min-width:42px;min-height:42px;margin-bottom:4px;border:1px solid #d0def2;border-radius:50%;background:rgba(255,255,255,.94);color:#214a91;box-shadow:0 4px 12px rgba(17,37,82,.08)}
+ .live-hub-planner .planner-swap-btn:hover{background:#fff;border-color:#93b7ea;color:#143678}
+ .live-hub-planner .planner-search input,.live-hub-planner .planner-search .transfer-limit select{border-color:rgba(196,214,240,.92);border-radius:12px;background:rgba(255,255,255,.82);color:#10234c}
+ .live-hub-planner .planner-search input:focus,.live-hub-planner .planner-search .transfer-limit select:focus{border-color:#26509a;background:#fff;box-shadow:0 0 0 3px rgba(38,80,154,.14)}
+ .live-hub-planner .stn-ac.is-selected input{background:#eef4ff;border-color:#bfd4f2;color:#10234c}
+ .live-hub-planner .stn-ac-menu{border-color:#d0def2;background:rgba(255,255,255,.98);color:#10234c}
+ .live-hub-planner .stn-ac-item:hover,.live-hub-planner .stn-ac-item.is-active{background:#eff5ff}
+ .live-hub-planner .stn-ac-code{border-color:#bfd6f6;background:#eaf2ff;color:#163b80}
+ .live-hub-planner .stn-ac-item.is-active .stn-ac-code{background:#16336e;color:#fff}
+ .live-hub-planner .catchable-toggle{border-color:#cfe0f5;border-radius:12px;background:rgba(242,247,255,.88);color:#1d4287}
+ .live-hub-planner .catchable-toggle.is-active{border-color:#93c5fd;background:#e3eeff;color:#133575}
+ .live-hub-planner .planner-search>.primary-button{min-height:50px;margin-left:auto;padding-inline:22px;display:inline-flex;align-items:center;gap:8px;border:0;border-radius:12px;background:linear-gradient(95deg,#15306b 0%,#234b92 64%,#9b783c 100%);color:#fff;font-weight:700;box-shadow:0 8px 22px rgba(18,42,92,.24)}
+ .live-hub-planner .planner-search>.primary-button:hover{filter:brightness(1.06)}
+ .live-hub-planner .planner-cta-arrow{display:inline-flex}
+
+ .live-hub-planner .results.planner-results,.live-hub-planner .planner-message{border:1px solid rgba(255,255,255,.88);border-radius:20px;background:linear-gradient(155deg,rgba(255,255,255,.84) 0%,rgba(238,246,255,.68) 100%);box-shadow:0 12px 32px rgba(17,37,82,.09);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px)}
+ .live-hub-planner .planner-message{color:#10234c}
+ .live-hub-planner .planner-message.success{border-color:rgba(167,243,208,.85);background:linear-gradient(155deg,rgba(236,253,245,.88) 0%,rgba(220,252,231,.72) 100%);color:#065f46}
+ .live-hub-planner .add-service,.live-hub-planner .connection-info,.live-hub-planner .leg-index{border-color:#bfd6f6;background:#ebf3ff;color:#163b80}
+ .live-hub-planner .fastest-toggle[aria-checked=true] span{background:#1d4691}
+
+ .bottom-nav.bottom-nav-planner,.bottom-nav.bottom-nav-explore{background:linear-gradient(180deg,rgba(255,255,255,.82) 0%,rgba(238,246,255,.68) 100%);border:1px solid rgba(255,255,255,.92);box-shadow:0 12px 32px rgba(16,37,82,.16),inset 0 1px 0 rgba(255,255,255,.95);backdrop-filter:blur(20px) saturate(175%);-webkit-backdrop-filter:blur(20px) saturate(175%)}
+ .bottom-nav.bottom-nav-planner .bottom-nav-indicator,.bottom-nav.bottom-nav-explore .bottom-nav-indicator{background:linear-gradient(145deg,#2b549c 0%,#152e66 100%);box-shadow:0 6px 16px rgba(21,46,102,.28)}
+ .bottom-nav.bottom-nav-planner .bottom-nav-item,.bottom-nav.bottom-nav-explore .bottom-nav-item{color:#4d5f82}
+ .bottom-nav.bottom-nav-planner .bottom-nav-item.active,.bottom-nav.bottom-nav-planner .bottom-nav-item.active svg,.bottom-nav.bottom-nav-explore .bottom-nav-item.active,.bottom-nav.bottom-nav-explore .bottom-nav-item.active svg{color:#fff}
 }
+

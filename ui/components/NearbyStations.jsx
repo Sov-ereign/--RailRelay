@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, LocateFixed, RefreshCw, TrainFront, TriangleAlert } from 'lucide-react';
+import { ArrowRight, ChevronDown, ChevronUp, LocateFixed, MapPin, RefreshCw, TrainFront, TriangleAlert } from 'lucide-react';
 import {
   findNearbyStations,
   formatDistance,
@@ -80,6 +80,13 @@ export default function NearbyStations({
           </span>
         </div>
 
+        <div className="nearby-mobile-summary">
+          <p>Find real railway stations near your current location, sorted nearest first.</p>
+          <span className="nearby-radar-badge" aria-hidden="true">
+            <MapPin size={18} />
+          </span>
+        </div>
+
         <div className="nearby-head-actions">
           {coords && !loading && (
             <button
@@ -106,9 +113,14 @@ export default function NearbyStations({
             <span>
               {blocked ? 'Unavailable' : loading ? 'Locating…' : error ? 'Try again' : coords ? 'Refresh' : 'Use my location'}
             </span>
+            <ArrowRight size={14} className="nearby-mobile-arrow" aria-hidden="true" />
           </button>
         </div>
       </div>
+
+      <p className="nearby-mobile-caption">
+        Searches passenger railway stations within 25 km and sorts them by distance. Location is requested only when you tap the button.
+      </p>
 
       {expanded && !loading && (
         <div className="nearby-body">

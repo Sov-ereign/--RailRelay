@@ -2036,3 +2036,44 @@ button,a,input,select,textarea{-webkit-tap-highlight-color:transparent}
 .wimt-source-badge.is-sched{background:#e5eef9;color:#41567d}
 .wimt-refresh-btn{background:linear-gradient(135deg,#1d4691,#15306b);border-color:transparent;box-shadow:0 4px 12px rgba(21,48,107,.24)}
 
+/* Winter glassmorphic overlays: Notifications, AI Assistant, and Traveler Profile */
+.profile-backdrop,.modal-backdrop{background:rgba(10,22,52,.4);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+.notify-panel,.assistant-panel,.profile-sheet{border:1px solid rgba(255,255,255,.86);border-radius:24px;background:linear-gradient(155deg,rgba(255,255,255,.9) 0%,rgba(235,245,255,.8) 100%);color:#10234c;box-shadow:0 22px 56px rgba(10,24,58,.24),inset 0 1px 0 rgba(255,255,255,.95);backdrop-filter:blur(24px) saturate(175%);-webkit-backdrop-filter:blur(24px) saturate(175%)}
+.notify-head,.notify-perm,.notify-rules,.notify-cloud,.assistant-tabs,.assistant-prompts,.profile-sheet-head,.profile-setting,.profile-action{border-color:rgba(190,210,238,.68)}
+.notify-head h3,.profile-sheet-head h2,.profile-setting b,.profile-action,.notify-item b,.assistant-summary{color:#10234c}
+:is(.notify-panel,.assistant-panel,.profile-sheet) .label{color:#1d4691}
+.notify-head .icon-button,.profile-sheet-head .icon-button,.assistant-refresh{border:1px solid #cdddf3;background:rgba(255,255,255,.85);color:#1d4691;box-shadow:0 3px 10px rgba(17,37,82,.08)}
+.notify-head .icon-button:hover,.profile-sheet-head .icon-button:hover,.assistant-refresh:hover{background:#eaf2ff;color:#10234c}
+
+.notify-perm-info small,.notify-rule-row,.notify-check,.notify-feed-actions button,.notify-item p,.notify-item-top small,.notify-empty,.assistant-muted,.assistant-digest p,.profile-setting small{color:#4c6086}
+.notify-feed-actions button:hover{color:#1d4691}
+.notify-check input{accent-color:#1d4691}
+.notify-chip-btn{border:1px solid #cdddf3;border-radius:11px;background:rgba(255,255,255,.86);color:#16336e;box-shadow:0 2px 6px rgba(17,37,82,.05)}
+.notify-chip-btn:hover:not(:disabled){background:#eaf2ff;border-color:#93c5fd;color:#10234c}
+.notify-chip-btn.primary,.notify-chip-btn.active{border:0;background:linear-gradient(135deg,#1d4691 0%,#15306b 100%);color:#fff;box-shadow:0 6px 16px rgba(21,48,107,.24)}
+.notify-seg{border:1px solid #cdddf3;border-radius:11px;background:rgba(240,246,255,.78)}
+.notify-seg button{min-height:34px;padding:6px 10px;background:transparent;color:#4c6086;font-size:11px;font-weight:650}
+.notify-seg button.active,.assistant-tabs button.active{border-color:transparent;background:linear-gradient(135deg,#1d4691 0%,#15306b 100%);color:#fff;box-shadow:0 4px 12px rgba(21,48,107,.22)}
+.notify-empty,.notify-digest,.notify-item,.assistant-digest{border:1px solid rgba(196,214,240,.82);border-radius:15px;background:rgba(255,255,255,.72)}
+.notify-empty svg{color:#1d4691}
+.notify-item.unread{border-color:#93c5fd;background:rgba(235,244,255,.88)}
+.notify-item.unread.kind-missed,.notify-item.unread.kind-high-risk{border-color:#f4a8b8;background:rgba(254,242,242,.92)}
+
+.assistant-tabs button{min-height:36px;padding:7px 11px;border-radius:11px;color:#4c6086;font-size:12px;font-weight:650}
+.assistant-tabs button:hover:not(.active){background:rgba(255,255,255,.55);color:#10234c}
+.assistant-prompt-chip{min-height:38px;padding:7px 12px;border:1px solid #cdddf3;border-radius:999px;background:rgba(255,255,255,.84);color:#16336e;font-size:11.5px;font-weight:600}
+.assistant-prompt-chip:hover{border-color:#93c5fd;background:#eaf2ff;color:#10234c}
+.assistant-form input,.notify-cloud-form input{border:1px solid #cdddf3;border-radius:12px;background:rgba(255,255,255,.88);color:#10234c}
+.assistant-form input:focus,.notify-cloud-form input:focus{border-color:#26509a;background:#fff;box-shadow:0 0 0 3px rgba(38,80,154,.14)}
+.assistant-form .primary-button,.assistant-actions .primary-button{border:0;border-radius:12px;background:linear-gradient(95deg,#15306b 0%,#234b92 64%,#9b783c 100%);color:#fff;box-shadow:0 6px 18px rgba(18,42,92,.22)}
+.assistant-actions .secondary-button{border:1px solid #cdddf3;border-radius:12px;background:rgba(255,255,255,.86);color:#10234c}
+
+.profile-avatar{border:2px solid rgba(246,204,122,.88);background:linear-gradient(145deg,#1d4691 0%,#12295c 100%);color:#fff;box-shadow:0 4px 14px rgba(17,37,82,.22)}
+.profile-sheet .monitor-dot{background:#10b981;box-shadow:0 0 0 4px rgba(16,185,129,.18)}
+.profile-sheet .monitor-dot.is-off{background:#64748b;box-shadow:0 0 0 4px rgba(100,116,139,.16)}
+.profile-sheet .text-action{color:#1d4691;min-height:36px;padding:6px 10px;border-radius:10px}
+.profile-sheet .text-action:hover{background:#eaf2ff}
+.profile-action span svg{color:#1d4691}
+.profile-action>svg{color:#5a6d90}
+.profile-action{min-height:48px;padding:12px 8px}
+.profile-action:hover{background:rgba(235,244,255,.55);border-radius:12px}

@@ -17,3 +17,13 @@ export function shiftDate(iso, delta) {
   date.setUTCDate(date.getUTCDate() + delta);
   return date.toISOString().slice(0, 10);
 }
+
+export const weekdays = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
+
+export function runningWeekdays(raw) {
+  const text = String(raw || '').toLowerCase().trim();
+  if (text === 'daily') return weekdays;
+  const parts = text.split(/[,\s/]+/).filter(Boolean);
+  const days = parts.map(part => weekdays.find(day => day.toLowerCase() === part || day.slice(0,3).toLowerCase() === part));
+  return days.length && days.every(Boolean) ? days : [];
+}

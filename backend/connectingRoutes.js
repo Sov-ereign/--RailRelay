@@ -1,3 +1,4 @@
+import { corridors, interchangePairs } from './railNetwork.js';
 import { isValidTrainIdentifier, normalizeStationCode } from './ntes.js';
 
 const STATION_TRAINS_CACHE_MS = 30 * 60 * 1000;
@@ -149,8 +150,9 @@ function normalizeBetweenLeg(raw, fallbackFrom, fallbackTo, date) {
   const rawDelay = raw?.live?.delayMinutes ?? raw?.expectedDelayMinutes;
   const delayKnown = rawDelay !== undefined && rawDelay !== null && Number.isFinite(Number(rawDelay));
   const expectedDelayMinutes = delayKnown ? Math.max(0, Math.round(Number(rawDelay))) : 0;
+  const travel = /^(\d+):([0-5]\d)$/.exec(String(raw?.travelTime || '').trim());
   const durationMinutes = computeLegDurationMinutes({
-    duration: raw?.duration ?? raw?.durationMinutes,
+    duration: raw?.duration ?? raw?.durationMinutes ?? (travel ? Number(travel[1]) * 60 + Number(travel[2]) : undefined),
     from: { departure },
     to: { arrival },
   });
@@ -423,6 +425,88 @@ export function buildConnectingItineraries({
     .slice(0, maxPerHub);
 }
 
+export function serviceOnDate(train, date) {
+  return runsOn(train.daysOfRun, new Date(date).getUTCDay());
+}
+
+// Each round boards one more service. Times are absolute IST minutes from
+// midnight on the search date, so even a two-night ride keeps its actual day.
+export function scanServices(groups, date, minWait, cutoff, limit, sortOptions) {
+  const epoch = Date.parse(date);
+  const iso = minutes => new Date(epoch + Math.floor(minutes/1440)*86400000).toISOString().slice(0,10);
+  let labels = [{ legs: [], transfers: [], arrivalSortMinutes: 0 }];
+  for (const services of groups) {
+    const next = [];
+    for (const raw of services) {
+      const leg = normalizeBetweenLeg(raw, raw.from, raw.to, date);
+      if (!leg || !leg.durationMinutes) continue;
+      const clock = parseClockMinutes(leg.from.departure);
+      if (clock === null) continue;
+      const options = [];
+      for (const prev of labels) {
+        const last = prev.legs.at(-1);
+        if (prev.legs.some(l => l.train.number === leg.train.number || l.from.code === leg.to.code)) continue;
+        const arrival = prev.arrivalSortMinutes;
+        const start = last ? clock + 1440*Math.ceil((arrival - leg.expectedDelayMinutes - clock)/1440) : clock;
+        if (start < 0 || (!last && start + leg.expectedDelayMinutes < (cutoff ?? 0))) continue;
+        if (!serviceOnDate(raw, iso(start))) continue;
+        const transfers = [...prev.transfers];
+        if (last) {
+          const road = last.to.code !== leg.from.code;
+          const local = /suburban|local|memu|emu/i.test(last.train.type);
+          const required = road ? Math.max(120,minWait) : local ? Math.min(8,minWait) : minWait;
+          const wait = start + leg.expectedDelayMinutes - arrival;
+          if (wait < required || wait > 720) continue;
+          const station = { code:last.to.code, name:last.to.name };
+          const risk = classifyTransferRisk(wait);
+          transfers.push({
+            station, waitMinutes:wait, scheduledWaitMinutes:start-arrival+last.expectedDelayMinutes,
+            conservativeWaitMinutes:start-arrival, delayDependent:start-arrival < required,
+            risk:road || start-arrival < required ? 'high' : risk.risk,
+            ...(road ? {changeStations:{from:station,to:{code:leg.from.code,name:leg.from.name}}} : {}),
+          });
+        }
+        const end = start + leg.durationMinutes;
+        const legs = [...prev.legs, {...leg, from:{...leg.from,date:iso(start)}, to:{...leg.to,date:iso(end)}}];
+        const arrivalSortMinutes = end + leg.expectedDelayMinutes;
+        options.push({
+          kind:'connection', legs, transfers, hub:transfers[0]?.station,
+          overallRisk:overallRiskOf(transfers), arrivalSortMinutes,
+          totalDurationMinutes:arrivalSortMinutes - parseClockMinutes(legs[0].from.departure),
+          effectiveArrivalClock:leg.to.expectedArrival,
+        });
+      }
+      // Retain alternatives per service and boarding day, not just the first departure.
+      const counts = new Map();
+      for (const option of options.sort((a,b)=>compareItineraries(a,b,sortOptions))) {
+        const day = option.legs.at(-1).from.date;
+        if ((counts.get(day)||0) >= limit) continue;
+        counts.set(day,(counts.get(day)||0)+1);
+        next.push(option);
+      }
+    }
+    labels = next;
+    if (!labels.length) break;
+  }
+  return labels.sort((a,b)=>compareItineraries(a,b,sortOptions)).slice(0,limit);
+}
+
+async function searchNetwork(paths, between, date, minWait, cutoff, limit, sortOptions) {
+  const results = [];
+  // Verify the short list in bounded batches, preferring fewer changes.
+  for (let i=0; i<paths.length; i+=2) {
+    const batch = await Promise.all(paths.slice(i,i+2).map(async pairs => {
+      const groups = await Promise.all(pairs.map(([a,b])=>between(a,b)));
+      if (groups.some(group=>!group.length)) return [];
+      return scanServices(groups,date,minWait,cutoff,limit,sortOptions);
+    }));
+    results.push(...batch.flat());
+    if (results.length && (results.length >= limit || results.some(it=>!hasCrossStationTransfer(it)) && paths[i+2]?.length===3)) break;
+    if (i+2<paths.length && between.exhausted()) break;
+  }
+  return mergeAndRankConnectingItineraries([],results,limit,sortOptions);
+}
+
 /**
  * Discover X -> Y -> Z connecting itineraries when direct trains return empty.
  * Ranks candidate transfer hubs Y by shortest total distance and returns fastest itineraries first.
@@ -434,7 +518,8 @@ export async function findConnectingRoutes({
   date,
   minTransferMinutes = 10,
   maxItineraries = MAX_ITINERARIES,
-  maxHubs = MAX_HUBS_TO_QUERY,
+  maxHubs,
+  maxTransfers = 1,
   onlyUpcoming = false,
   minDepartureMinutes = null,
   nowMs = Date.now(),
@@ -447,10 +532,51 @@ export async function findConnectingRoutes({
     return { itineraries: [], hubsChecked: [], from: { code: from, name: from }, to: { code: to, name: to } };
   }
 
+  const segments = new Map();
+  const checked = new Set();
+  let partial = false;
+  const deadline = Date.now() + 12000;
+  function between(start, end) {
+    const key = start + '>' + end;
+    if (!segments.has(key)) {
+      // Bound external work independently of the number of offline candidates.
+      if (between.exhausted()) return Promise.resolve([]);
+      if (start!==from) checked.add(start);
+      if (end!==to) checked.add(end);
+      const request = Promise.resolve().then(() => rail(`/trains/between/${encodeURIComponent(start)}/${encodeURIComponent(end)}`, {
+        query: { date, live: 'true' },
+        cacheMsOverride: BETWEEN_CACHE_MS,
+      })).then(response => (response?.data?.trains || []).filter(t =>
+        (!t.from?.code || t.from.code === start) && (!t.to?.code || t.to.code === end))
+        .map(t=>({...t,from:{code:start,...t.from},to:{code:end,...t.to}})))
+        .catch(() => { partial=true; return []; });
+      segments.set(key, request);
+    }
+    return segments.get(key);
+  }
+
+  between.exhausted = () => {
+    if (segments.size < 48 && Date.now() <= deadline) return false;
+    partial = true;
+    return true;
+  };
+  if (maxTransfers < 1) return {itineraries:[],hubsChecked:[]};
+  maxHubs ??= maxTransfers === 1 ? Infinity : MAX_HUBS_TO_QUERY;
+  const paths = corridors(from,to,maxTransfers);
+  const matches = await searchNetwork(paths,between,date,minTransferMinutes,cutoffMins,maxItineraries,sortOptions);
+  const networkResult = {
+    itineraries:matches, bestHub:matches[0]?.hub, source:'rail-network',
+    from:{code:from},to:{code:to}, partial,hubsChecked:[...checked].map(code=>({code})),
+  };
+
+  if (matches.length && (maxTransfers >= 2 || new Set(matches.map(m=>m.hub.code)).size > 1)) return networkResult;
   const [originResp, destResp] = await Promise.all([
     rail(`/stations/${encodeURIComponent(from)}/trains`, { cacheMsOverride: STATION_TRAINS_CACHE_MS }),
     rail(`/stations/${encodeURIComponent(to)}/trains`, { cacheMsOverride: STATION_TRAINS_CACHE_MS }),
-  ]);
+  ]).catch(error => {
+    if (!matches.length) throw error;
+    return [];
+  });
 
   const originData = originResp?.data || {};
   const destData = destResp?.data || {};
@@ -470,7 +596,7 @@ export async function findConnectingRoutes({
   };
 
   if (!originTrains.length && !destTrains.length) {
-    return { itineraries: [], hubsChecked: [], from: fromStation, to: toStation };
+    return {...networkResult, from:fromStation, to:toStation};
   }
 
   // 1) Fast shared terminal hubs (0 extra API calls)
@@ -479,6 +605,7 @@ export async function findConnectingRoutes({
 
   // 2) Discover intermediate junctions (e.g. Dum Dum DDJ on PDX->BT, or junctions when
   //    X and Z share no terminal) using at most 2 cached route lookups.
+  const liveForward = new Set(), liveBackward = new Set();
   let intersectedHubs = [];
   const anchorHub = sharedTerminals[0];
   const sampleOrigin =
@@ -501,6 +628,10 @@ export async function findConnectingRoutes({
     ]);
     const route1 = Array.isArray(r1?.data?.route) ? r1.data.route : [];
     const route2 = Array.isArray(r2?.data?.route) ? r2.data.route : [];
+    const originIndex = route1.findIndex(stop=>stopCode(stop)===from);
+    const destIndex = route2.findIndex(stop=>stopCode(stop)===to);
+    if (originIndex>=0) for (const stop of route1.slice(originIndex+1)) liveForward.add(stopCode(stop));
+    if (destIndex>=0) for (const stop of route2.slice(0,destIndex)) liveBackward.add(stopCode(stop));
     if (route1.length && route2.length) {
       intersectedHubs = findInterchangeStopsFromRoutes(route1, route2, from, to, sharedMap);
     }
@@ -556,26 +687,18 @@ export async function findConnectingRoutes({
   }
 
   // 3) Query actual scheduled/live trains for each candidate hub (X->Y and Y->Z).
-  const allItineraries = [];
+  const allItineraries = [...matches];
   const hubsChecked = [];
 
   for (const hub of candidates) {
+    if (between.exhausted() || allItineraries.length >= maxItineraries && hubsChecked.length >= PRIMARY_HUBS) break;
     const hubCode = normalizeCode(hub?.code);
     if (!hubCode) continue;
     hubsChecked.push({ code: hubCode, name: hub.name, estimatedDistanceKm: hub.estimatedDistanceKm ?? null });
     try {
-      const [leg1Resp, leg2Resp] = await Promise.all([
-        rail(`/trains/between/${encodeURIComponent(from)}/${encodeURIComponent(hubCode)}`, {
-          query: { date, live: 'true' },
-          cacheMsOverride: BETWEEN_CACHE_MS,
-        }),
-        rail(`/trains/between/${encodeURIComponent(hubCode)}/${encodeURIComponent(to)}`, {
-          query: { date, live: 'true' },
-          cacheMsOverride: BETWEEN_CACHE_MS,
-        }),
+      const [leg1Trains, leg2Trains] = await Promise.all([
+        between(from, hubCode), between(hubCode, to),
       ]);
-      const leg1Trains = Array.isArray(leg1Resp?.data?.trains) ? leg1Resp.data.trains : [];
-      const leg2Trains = Array.isArray(leg2Resp?.data?.trains) ? leg2Resp.data.trains : [];
       const effectiveMinWait = leg1Trains.some(t => /suburban|local|memu|emu/i.test(String(t?.train?.type || t?.train?.name || '')))
         ? Math.min(minTransferMinutes, 8)
         : minTransferMinutes;
@@ -596,29 +719,72 @@ export async function findConnectingRoutes({
     }
   }
 
-  // Deduplicate and rank across all hubs Y!
-  // For identical train pairs that share multiple hubs (e.g. DDJ and SDAH), prefer the hub
-  // with less riding time / no backtracking (DDJ over SDAH) instead of filtering it out on wait alone.
-  const allSorted = [...allItineraries].sort((a, b) => compareItineraries(a, b, sortOptions));
-  const tightAll = allSorted.filter(it => it.transfers.every(t => Number(t.waitMinutes || 0) <= PREFERRED_MAX_WAIT_MINUTES));
-  const bestTightMetric = tightAll.length
-    ? (sortOptions.prioritizeEarliestArrival ? arrivalSortMinutesOf(tightAll[0]) : Number(tightAll[0].totalDurationMinutes ?? Infinity))
-    : Infinity;
-  const candidatePool = tightAll.length
-    ? allSorted.filter(
-        it =>
-          it.transfers.every(t => Number(t.waitMinutes || 0) <= PREFERRED_MAX_WAIT_MINUTES) ||
-          (sortOptions.prioritizeEarliestArrival
-            ? arrivalSortMinutesOf(it) <= bestTightMetric
-            : Number(it.totalDurationMinutes ?? Infinity) <= bestTightMetric)
-      )
-    : allSorted;
+  // Supplement the historical network with current terminals and stops
+  // discovered from station boards, including stations missing in the index.
+  if (!allItineraries.length) {
+    function liveStops(rows, endpoint, stops) {
+      const codes = new Set([...stops].filter(code=>code && code!==from && code!==to));
+      for (const row of rows) {
+        const code = normalizeCode(row.train?.[endpoint]?.code);
+        if (code && code!==from && code!==to) codes.add(code);
+      }
+      return codes;
+    }
+    const starts = liveStops(originTrains,'destination',liveForward);
+    const ends = liveStops(destTrains,'source',liveBackward);
+    const livePaths = interchangePairs(starts,ends).map(([a,b])=>[[from,a],[b,to]]);
+    allItineraries.push(...await searchNetwork(livePaths,between,date,minTransferMinutes,cutoffMins,maxItineraries,sortOptions));
+  }
 
-  const finalItineraries = deduplicateAndSortItineraries(candidatePool, maxItineraries, sortOptions);
+  if (maxTransfers >= 2 && !allItineraries.length) {
+    // Prefer terminals served in the required direction on each board.
+    function sideHubs(board, endpoint) {
+      const counts = new Map();
+      for (const { train } of board) {
+        const code = normalizeCode(train?.[endpoint]?.code);
+        if (!code || code === from || code === to) continue;
+        const hub = counts.get(code) || { code, name: train[endpoint].name || code, count: 0 };
+        hub.count++;
+        counts.set(code, hub);
+      }
+      const sorted = [...counts.values()].sort((a,b) => b.count - a.count);
+      return [...sorted, ...candidates.filter(h => !counts.has(h.code))].slice(0, maxHubs);
+    }
+    async function viable(board, endpoint, first) {
+      const matches = [];
+      for (const hub of sideHubs(board, endpoint)) {
+        const trains = await (first ? between(from, hub.code) : between(hub.code, to));
+        if (trains.length) matches.push({ hub, trains });
+        if (matches.length >= PRIMARY_HUBS) break;
+      }
+      return matches;
+    }
+    const [starts, ends] = await Promise.all([
+      viable(originTrains, 'destination', true), viable(destTrains, 'source', false),
+    ]);
+    for (const start of starts) {
+      for (const end of ends) {
+        if (start.hub.code === end.hub.code) continue;
+        const middle = await between(start.hub.code, end.hub.code);
+        if (!middle.length) continue;
+        const withCodes = (trains,a,b) => trains.map(t=>({...t,
+          from:{...a,...t.from},to:{...b,...t.to},
+        }));
+        allItineraries.push(...scanServices([
+          withCodes(start.trains,fromStation,start.hub),
+          withCodes(middle,start.hub,end.hub),
+          withCodes(end.trains,end.hub,toStation),
+        ],date,minTransferMinutes,cutoffMins,maxItineraries,sortOptions));
+      }
+    }
+  }
+
+  const finalItineraries = mergeAndRankConnectingItineraries([],allItineraries,maxItineraries,sortOptions);
   const bestHub = finalItineraries[0]?.hub || null;
   return {
     itineraries: finalItineraries,
-    hubsChecked,
+    partial,
+    hubsChecked: [...checked].map(code=>hubsChecked.find(h=>h.code===code)||{code}),
     bestHub,
     from: fromStation,
     to: toStation,

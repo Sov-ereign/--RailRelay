@@ -398,3 +398,73 @@ it('keeps a one-sided junction in limited results and respects its running days'
   assert.equal(sat.itineraries[1].transfers[0].waitMinutes, 27);
   assert.ok((await search('2026-12-20')).itineraries.every(x => x.hub.code !== 'RHA'));
 });
+
+it('joins three services only when allowed and checks the final weekday after midnight', async () => {
+  const leg = (number, departure, arrival, daysOfRun) => ({
+    train: { number }, from: { departure }, to: { arrival }, daysOfRun,
+  });
+  const data = {
+    '/stations/AAA/trains': [{ train: { destination: { code: 'BBB' } } }],
+    '/stations/DDD/trains': [{ train: { source: { code: 'CCC' } } }],
+    '/trains/between/AAA/BBB': [leg('10001','21:00','22:00')],
+    '/trains/between/BBB/CCC': [leg('10002','22:20','23:50')],
+    '/trains/between/CCC/DDD': [leg('10003','00:10','01:00','Mon')],
+  };
+  const search = async (maxTransfers, date) => (await findConnectingRoutes({
+    fromCode: 'AAA', toCode: 'DDD', date, maxTransfers, minTransferMinutes: 15,
+    rail: async path => ({ data: { trains: data[path] || [] } }),
+  })).itineraries;
+  assert.deepEqual(await search(1, '2026-12-20'), []);
+  assert.deepEqual(await search(2, '2026-12-21'), []);
+  const [trip] = await search(2, '2026-12-20');
+  assert.deepEqual(trip.transfers.map(t => t.waitMinutes), [20,20]);
+  assert.equal(trip.legs[2].from.date, '2026-12-21');
+  assert.equal(trip.totalDurationMinutes, 240);
+});
+
+it('discovers BT to PDR without station boards and labels the road transfer', async () => {
+  const service = (number, from, departure, to, arrival, travelTime, daysOfRun='Daily') => ({
+    train:{number}, from:{code:from,departure}, to:{code:to,arrival}, travelTime, daysOfRun,
+  });
+  const trains = [
+    service('33534','BT','18:51','SDAH','19:35','00:44'),
+    service('33535','BT','19:01','SDAH','19:45','00:44'),
+    service('13019','HWH','21:40','GD','21:20','23:40'),
+    service('75109','GD','05:00','PDR','05:39','00:39','Tue'),
+  ];
+  const paths = [];
+  const rail = async path => {
+    paths.push(path);
+    return {data:{trains:trains.filter(t=>path==='/trains/between/'+t.from.code+'/'+t.to.code)}};
+  };
+  const {itineraries} = await findConnectingRoutes({
+    rail,fromCode:'BT',toCode:'PDR',date:'2026-12-20',maxTransfers:2,minTransferMinutes:15,
+  });
+  assert.ok(paths.every(p=>p.startsWith('/trains/between/')));
+  assert.equal(itineraries.length,1);
+  const [trip] = itineraries;
+  assert.deepEqual(trip.legs.map(l=>l.train.number),['33534','13019','75109']);
+  assert.deepEqual(trip.transfers.map(t=>t.waitMinutes),[125,460]);
+  assert.equal(trip.transfers[0].changeStations.to.code,'HWH');
+  assert.equal(trip.legs[2].to.date,'2026-12-22');
+  assert.equal(trip.totalDurationMinutes,2088);
+});
+
+it('checks nearby interchanges beyond the first six and enforces two hours for a road transfer', async () => {
+  const services = {
+    '/trains/between/BT/SDAH': ['19:41','19:40'].map((arrival,i)=>({
+      train:{number:String(10001+i)}, from:{code:'BT',departure:'18:50'},to:{code:'SDAH',arrival},
+    })),
+    '/trains/between/KOAA/PDX': [{
+      train:{number:'10003'},from:{code:'KOAA',departure:'21:40'},to:{code:'PDX',arrival:'23:20'},
+    }],
+  };
+  const rail = async path=>({data:{trains:services[path]||[]}});
+  const result = await findConnectingRoutes({rail, fromCode:'BT',toCode:'PDX',date:'2026-12-20',maxTransfers:1});
+  assert.equal(result.itineraries.length,1);
+  const trip = result.itineraries[0];
+  assert.equal(trip.legs.length,2);
+  assert.equal(trip.transfers[0].waitMinutes,120);
+  assert.equal(trip.transfers[0].changeStations.from.code,'SDAH');
+  assert.equal(trip.transfers[0].changeStations.to.code,'KOAA');
+});

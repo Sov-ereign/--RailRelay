@@ -192,7 +192,7 @@ function getScheduledGapMinutes(leg, next) {
  */
 export function getRisk(journey, index = 0) {
   const legs = Array.isArray(journey?.legs) ? journey.legs : [];
-  const requiredBuffer = sanitizeBuffer(journey?.buffer, DEFAULT_BUFFER);
+  const requiredBuffer = legs[index]?.changeStations ? 120 : sanitizeBuffer(journey?.buffer, DEFAULT_BUFFER);
 
   if (legs.length <= 1 || index < 0 || index >= legs.length - 1) {
     return {
@@ -655,6 +655,7 @@ export function dateItinerary(journey) {
     const departureDate = iso(day);
     const scheduledDay = day - base;
     if (arr < dep) day++;
+    day = Math.max(day,parseIsoDateDay(leg.routeArrivalDate) ?? day);
     previous = arr;
     return { ...leg, scheduledDay, boardingDate: departureDate, departureDate,
       journeyDate: departureDate, travelDate: departureDate, arrivalDate: iso(day) };

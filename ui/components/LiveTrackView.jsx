@@ -1,3 +1,4 @@
+import { runningWeekdays, weekdays } from '../domain/runDate.js';
 import RunDatePicker from './RunDatePicker.jsx';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -152,6 +153,8 @@ export default function LiveTrackView({
   const autoScrolledKeyRef = useRef('');
   const coordsLoadStateRef = useRef(createStationCoordsState());
 
+  const noRun = schedule?.noRun;
+  const days = runningWeekdays(schedule?.daysOfRun);
   const detail = live || schedule;
   const route = live?.route || schedule?.route || [];
   const lastStop = route.length ? route[route.length - 1] : null;
@@ -311,7 +314,7 @@ export default function LiveTrackView({
     : !live ? 'SCHEDULED'
     : live.status === 'not-started' ? 'NOT STARTED'
     : !live.isLive || live.stale ? 'LAST REPORT'
-    : delayMin > 0 ? `LIVE · ${delayMin} MIN LATE` : 'LIVE · ON TIME';
+    : delayMin > 0 ? `LATE BY ${delayMin} MIN` : 'ON TIME';
   const chipTone = usingGps ? 'is-gps'
     : completed || !live?.isLive || live.stale || live.status === 'not-started' ? 'is-neutral'
     : delayMin > 0 ? 'is-late' : 'is-ontime';
@@ -403,20 +406,29 @@ export default function LiveTrackView({
           <div className="wimt-header-layout">
           <div className="wimt-header-top">
             <div className="wimt-title-group">
-              <span className="wimt-train-no">{selected}</span>
-              <h2>{trainName}</h2>
+              <div className="wimt-train-meta">
+                <span className="wimt-train-no">{selected}</span>
+                {!noRun && <div className="wimt-header-controls">
+                  <span className={`wimt-status-pill ${chipTone}`}>{chipLabel}</span>
+                  {onDateChange && <button type="button" className="wimt-pill" onClick={onRefresh}
+                    disabled={refreshing} aria-label="Refresh live train status">
+                    <RefreshCw size={16} className={refreshing ? 'spin' : ''} aria-hidden="true" />
+                  </button>}
+                </div>}
+              </div>
+              <div className="run-title">
+                <h2>{trainName}</h2>
+                {days.length > 0 && <span className="run-days" role="img" aria-label={'Runs on '+days.join(', ')}>
+                  {weekdays.map(day => <span key={day} title={day} className={days.includes(day)?'runs':''}>{day[0]}</span>)}
+                </span>}
+              </div>
+              {noRun ? <p className="run-message" role="status">Train is not running on this day.</p> : <>
               <p>
                 {originName && destName ? `${originName} → ${destName}` : detail?.train?.type || 'Indian Railways'}
                 {destEtaRaw && formatClock12(destEtaRaw) !== '---' ? ` · Arrive ${destName || 'destination'} ${formatClock12(destEtaRaw).replace(' ', '\u00a0')}` : ''}
-              </p>
+              </p></>}
             </div>
-            <div className="wimt-header-controls">
-              <span className={`wimt-status-pill ${chipTone}`}>{chipLabel}</span>
-              {onDateChange && <button type="button" className="wimt-pill" onClick={onRefresh}
-                disabled={refreshing} aria-label="Refresh live train status">
-                <RefreshCw size={16} className={refreshing ? 'spin' : ''} aria-hidden="true" />
-              </button>}
-            </div>
+
           </div>
 
           {onDateChange && live?.isLive && !completed && (
@@ -429,7 +441,7 @@ export default function LiveTrackView({
           )}
           <div className="wimt-header-actions">
           {onDateChange && <RunDatePicker date={date} onChange={onDateChange} busy={dateLoading} error={dateError}/>}
-          <div className="wimt-actions" role="toolbar" aria-label="Train actions">
+          {!noRun && <div className="wimt-actions" role="toolbar" aria-label="Train actions">
             <span className="wimt-pill is-date">
               <CalendarDays size={13} aria-hidden="true" />
               {onDateChange && 'Train start date · '}{formatJourneyDateChip(displayDate)}{onDateChange && ' · ' + date.slice(0,4)}
@@ -470,7 +482,7 @@ export default function LiveTrackView({
                 Coaches
               </button>
             )}
-          </div>
+          </div>}
 
           </div>
           </div>
@@ -611,7 +623,7 @@ export default function LiveTrackView({
         )}
 
       </div>
-      <div className="wimt-columns" aria-hidden="true">
+      {!noRun && <><div className="wimt-columns" aria-hidden="true">
           <span>Arrival</span>
           <span className="wimt-col-date">{formatJourneyDateChip(displayDate)}</span>
           <span>Departure</span>
@@ -857,7 +869,7 @@ export default function LiveTrackView({
             <RefreshCw size={18} className={refreshing ? 'spin' : ''} aria-hidden="true" />
           </button>
         </div>}
-      </div>
+      </div></>}
     </section>
   );
 }

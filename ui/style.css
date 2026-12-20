@@ -305,7 +305,8 @@ a{color:inherit}
 .wimt-nav-btn:hover{background:rgba(218,233,255,.24)}
 .wimt-header-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .wimt-title-group{min-width:0;flex:1 1 0}
-.wimt-header-controls{display:flex;align-items:center;gap:6px;flex-shrink:0;max-width:55%}
+.wimt-train-meta{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.wimt-header-controls{display:flex;align-items:center;gap:6px;max-width:100%}
 .wimt-header-controls .wimt-status-pill{min-width:0;white-space:normal;text-align:center}
 .wimt-train-no{display:inline-block;padding:2px 8px;border:1px solid rgba(210,228,255,.25);border-radius:6px;background:rgba(220,234,255,.14);color:#eaf2ff;font:700 11px Manrope,sans-serif;letter-spacing:.55px}
 .wimt-title-group h2{margin:6px 0 4px;color:#fff;font:700 clamp(1.0625rem,0.95rem + 0.6vw,1.375rem)/1.2 Manrope,sans-serif;text-wrap:balance;overflow-wrap:break-word}
@@ -417,7 +418,7 @@ a{color:inherit}
 .wimt-directions-btn:hover{background:#dfebff}
 .wimt-bottom-dock{position:sticky;bottom:calc(96px + env(safe-area-inset-bottom, 0px));z-index:5;display:flex;flex-direction:column;pointer-events:none}
 .wimt-shell.is-fullscreen .wimt-bottom-dock{position:relative;bottom:auto;flex:0 0 auto;background:transparent}
-.wimt-gps-row{display:flex;justify-content:flex-end;padding:8px clamp(12px,3.5vw,28px) 10px;background:linear-gradient(180deg,rgba(246,249,255,0) 0%,rgba(240,245,255,.78) 100%)}
+.wimt-gps-row{display:flex;justify-content:flex-end;padding:8px clamp(12px,3.5vw,28px) 10px;background:transparent}
 .wimt-gps-card{pointer-events:auto;min-height:48px;padding:8px 13px;display:inline-flex;align-items:center;gap:12px;border:1px solid #c6d6f2;border-radius:16px;background:rgba(255,255,255,.95);color:#0f1940;box-shadow:0 8px 24px rgba(15,28,74,.14);backdrop-filter:blur(12px);cursor:pointer;user-select:none}
 .wimt-gps-card.is-on{border-color:#87dcc0;background:rgba(240,252,247,.97)}
 .wimt-gps-label{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;color:#15255a;white-space:nowrap}
@@ -1520,3 +1521,38 @@ button,a,input,select,textarea{-webkit-tap-highlight-color:transparent}
  .editor-head,.editor-actions{background:#fffef9}
  .bottom-nav{box-shadow:0 8px 28px rgba(21,54,51,.12)}
 }
+
+.nearby-panel{padding:12px 16px;box-shadow:none}
+.nearby-panel .nearby-head{flex-direction:row;align-items:center;gap:8px}
+.nearby-title strong{font-size:14px;color:var(--ink)}
+.nearby-title .nearby-sub{margin-top:2px;font-size:12px}
+.nearby-panel .nearby-head-actions{width:auto;gap:6px}
+.nearby-head-actions :is(.nearby-detect-btn,.icon-button){min-height:44px;border:1px solid var(--line);border-radius:10px;background:var(--surface-soft);color:var(--indigo);box-shadow:none;white-space:nowrap;font-size:13px}
+.nearby-head-actions .icon-button{width:44px}
+.nearby-panel .nearby-station-actions{display:flex;gap:6px}
+.nearby-panel .nearby-pick-btn{flex:1;min-height:44px;padding:6px 4px;font-size:12px}
+.nearby-panel .nearby-list{grid-auto-columns:min(92%,300px)}
+.nearby-panel .nearby-list:has(>article:only-child){grid-auto-columns:min(100%,300px)}
+@media(max-width:380px){.nearby-panel{padding:10px}.nearby-head-actions .nearby-detect-btn{padding-inline:8px;font-size:12px}.nearby-title{flex-basis:104px}}
+.nearby-board-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:12px 0;color:var(--ink);font-size:14px}
+.nearby-board-heading button{min-height:44px}
+.station-times .board-service{grid-template-columns:minmax(0,1fr) minmax(350px,1fr);padding:16px 8px;gap:14px}
+.station-times .board-name b{font-size:14px;overflow-wrap:anywhere}
+.station-times .board-name small{font-size:12px}
+.board-grid{display:grid;grid-template-columns:auto 1.3fr 1fr;gap:6px 12px;align-items:baseline;color:var(--muted);font:600 12px Manrope,sans-serif}
+.board-grid time{font:500 13px 'IBM Plex Mono',monospace;color:var(--ink)}
+.board-grid time:nth-child(3n){color:var(--indigo);font-weight:600}
+.board-grid time.is-late{color:var(--danger)}
+@media(max-width:720px){
+ .station-times .board-service{grid-template-columns:minmax(0,1fr);padding:14px 0}
+ .board-grid{gap:6px;font-size:11px}
+ .board-grid time{font-size:12px}
+}
+.board-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.board-delay{color:var(--danger);background:var(--danger-bg);border-radius:16px;padding:4px 9px;font:600 12px/1.4 'IBM Plex Mono',monospace}
+.run-title{display:flex;align-items:center;flex-wrap:wrap;gap:5px 12px;margin:6px 0}
+.run-title h2{margin:0}
+.run-days{display:inline-flex;gap:3px;font:700 11px Manrope,sans-serif}
+.run-days span{display:grid;place-items:center;width:19px;height:21px;border-radius:5px;color:#adc2be;background:#ffffff0e}
+.run-days .runs{color:#103e36;background:#a3debf}
+.wimt-title-group .run-message{color:#ffda83;font-size:14px;font-weight:700;margin-top:8px}

@@ -28,6 +28,7 @@ import {
   mergeAndRankConnectingItineraries,
   resolveMinDepartureMinutes,
   shouldRunHubDiscovery,
+  serviceOnDate,
 } from './connectingRoutes.js';
 import { runMonitorCycle } from '../aws/monitor.mjs';
 
@@ -603,17 +604,20 @@ export function createApp({
     const cutoffMins = resolveMinDepartureMinutes({ date: planDate, onlyUpcoming, minDepartureMinutes: body.minDepartureMinutes });
     const segment = response?.data?.segments?.[0];
     const plan = segment?.plan;
-    const rawDirect = Array.isArray(plan?.direct) ? plan.direct : [];
+    const rawDirect = (Array.isArray(plan?.direct) ? plan.direct : []).filter(t =>
+      serviceOnDate(t, planDate) && (!t.from?.code || t.from.code === stops[0]) &&
+      (!t.to?.code || t.to.code === stops.at(-1)));
     const direct = cutoffMins !== null ? filterUpcomingTrains(rawDirect, cutoffMins, planDate) : rawDirect;
     const hasDirect = direct.length > 0;
     const rawRailItineraries = Array.isArray(plan?.itineraries) ? plan.itineraries : [];
     const railItineraries = cutoffMins !== null ? filterUpcomingItineraries(rawRailItineraries, cutoffMins, planDate) : rawRailItineraries;
-    if (maxTransfers >= 1 && stops.length >= 2 && !hasDirect && shouldRunHubDiscovery(railItineraries)) {
+    if (maxTransfers >= 1 && stops.length >= 2 && (!hasDirect || maxTransfers === 1) && shouldRunHubDiscovery(railItineraries)) {
       try {
         const fallback = await findConnectingRoutes({
           rail,
           fromCode: stops[0],
           toCode: stops[stops.length - 1],
+          maxTransfers,
           date: planDate,
           minTransferMinutes: Number(body.minTransferMinutes || 10),
           maxItineraries: limit,
@@ -621,16 +625,17 @@ export function createApp({
           minDepartureMinutes: cutoffMins,
         });
         const merged = mergeAndRankConnectingItineraries(railItineraries, fallback.itineraries, limit, { prioritizeEarliestArrival: cutoffMins !== null });
-        if (merged.length > 0 || (cutoffMins !== null && !planError)) {
+        if (merged.length > 0 || !planError) {
           const topHub = merged[0]?.hub || merged[0]?.transfers?.[0]?.station || fallback.bestHub || null;
           const nextPlan = {
             ...(plan || { from: fallback.from, to: fallback.to, date: planDate, direct: [] }),
             direct,
             itineraries: merged,
-            count: merged.length,
+            count: direct.length + merged.length,
+            partial: Boolean(fallback.partial),
             bestHub: topHub,
             hubsChecked: fallback.hubsChecked,
-            fallbackSource: 'hub-discovery',
+            fallbackSource: fallback.source || 'hub-discovery',
             onlyUpcoming: cutoffMins !== null,
           };
           const nextSegments = Array.isArray(response?.data?.segments) && response.data.segments.length
@@ -642,7 +647,7 @@ export function createApp({
           });
         }
       } catch {
-        if (!railItineraries.length && !planError) {
+        if (!hasDirect && !railItineraries.length && !planError) {
           return res.status(502).json({
             code: 'CONNECTION_SEARCH_UNAVAILABLE',
             error: 'Could not check connecting trains. Please try again shortly.',
@@ -651,8 +656,8 @@ export function createApp({
       }
     }
     if (planError) throw planError;
-    if (cutoffMins !== null && plan) {
-      const nextPlan = { ...plan, direct, itineraries: railItineraries, count: railItineraries.length, onlyUpcoming: true };
+    if (plan && (cutoffMins !== null || rawDirect.length !== plan.direct?.length)) {
+      const nextPlan = { ...plan, direct, itineraries: railItineraries, count: direct.length + railItineraries.length, onlyUpcoming: cutoffMins !== null };
       const nextSegments = [{ ...segment, plan: nextPlan }, ...(response?.data?.segments?.slice(1) || [])];
       return res.json({ ...response, data: { ...response.data, segments: nextSegments } });
     }

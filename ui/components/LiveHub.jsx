@@ -9,6 +9,27 @@ import { apiErrorMessage, apiFetch } from '../services/api.js';
 import { extractStationCode, getStationSelectionKey } from '../services/location.js';
 
 
+function boardDelay(scheduled, expected, reported) {
+ const clock = value => {
+  const match = String(value || '').match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+  return match ? Number(match[1])*60 + Number(match[2]) : null;
+ };
+ const actual = clock(expected);
+ const planned = clock(scheduled);
+ if (actual === null) return null;
+ if (Number.isFinite(reported)) return Math.max(0, reported);
+ if (planned === null) return null;
+ const difference = actual - planned;
+ return Math.max(0, difference < -720 ? difference + 1440 : difference);
+}
+
+function boardTime(value) {
+ const raw=String(value||'').trim();
+ if(raw==='SRC')return 'Origin';
+ if(['DST','DEST','TER'].includes(raw))return 'Terminus';
+ return raw||'—';
+}
+
 function getSharedTrainFromSearch(search) {
   if (typeof search !== 'string' || !search) return '';
   const raw = new URLSearchParams(search).get('train');
@@ -40,7 +61,17 @@ export default function LiveHub({plannerOnly=false,onSave,onNotify,activeJourney
   setError('');
   onInitialSearchUsedRef.current?.();
  },[initialSearch]);
- const request=async path=>{setBusy(true);setError('');try{const r=await apiFetch(path),j=await r.json().catch(()=>({}));if(!r.ok)throw Error(apiErrorMessage(j,r.status));return j.data??j}catch(e){setError(e.message);return null}finally{setBusy(false)}};
+ const boardRequest=useRef(0);
+ const [boardLabel,setBoardLabel]=useState('');
+ const closeBoard=()=>{
+  boardRequest.current++;
+  setBusy(false);
+  setResults([]);
+  setBoardLabel('');
+  setSelectedNearbyKey('');
+  setError('');
+  if(plannerOnly)setMode('plan');
+ };
  const track=n=>{
   const train=String(n||'').trim();
   if(!train)return;
@@ -50,7 +81,24 @@ export default function LiveHub({plannerOnly=false,onSave,onNotify,activeJourney
   setAttempt(value=>value+1);
   setError('');
  };
- const loadStationBoard=async input=>{const trimmed=String(input||'').trim();const blockedUnencoded=unencodedStationInput&&trimmed===unencodedStationInput;const code=blockedUnencoded?'':extractStationCode(trimmed,{allowLowercase:true});if(!code){setError(trimmed?`"${trimmed}" does not have a supported station code yet. Pick a station from the suggestions or enter a station code (e.g. NDLS).`:'Enter or select a valid station code to view its live board.');return;}const d=await request(`/api/stations/${encodeURIComponent(code)}/live?hours=4`);if(d){setResults(d.trains||[]);}};
+ const loadStationBoard=async input=>{const trimmed=String(input||'').trim();const blockedUnencoded=unencodedStationInput&&trimmed===unencodedStationInput;const code=blockedUnencoded?'':extractStationCode(trimmed,{allowLowercase:true});if(!code){setError(trimmed?`"${trimmed}" does not have a supported station code yet. Pick a station from the suggestions or enter a station code (e.g. NDLS).`:'Enter or select a valid station code to view its live board.');return;}
+  const id=++boardRequest.current;
+  setBoardLabel(trimmed);
+  setResults([]);
+  setBusy(true);
+  setError('');
+  try{
+   const response=await apiFetch(`/api/stations/${encodeURIComponent(code)}/live?hours=4`);
+   const body=await response.json().catch(()=>({}));
+   if(id!==boardRequest.current)return;
+   if(!response.ok)throw Error(apiErrorMessage(body,response.status));
+   setResults((body.data??body).trains||[]);
+  }catch(err){
+   if(id===boardRequest.current)setError(err.message);
+  }finally{
+   if(id===boardRequest.current)setBusy(false);
+  }
+ };
  const stationBoard=async e=>{e.preventDefault();await loadStationBoard(station);};
  const handleSelectNearbyStation=(picked,target='from')=>{
   if(!picked)return;
@@ -58,14 +106,15 @@ export default function LiveHub({plannerOnly=false,onSave,onNotify,activeJourney
   setSelectedNearbyKey(getStationSelectionKey(picked));
   setError('');
   if(target==='board'){
+   closeBoard();
+   setSelectedNearbyKey(getStationSelectionKey(picked));
    setMode('station');
-   setResults([]);
    setStation(label);
    if(picked.code){setUnencodedStationInput('');loadStationBoard(label);}
    else{setUnencodedStationInput(picked.name);setError(`"${picked.name}" has no supported station code yet. Pick a matching station code from the suggestions to load its live board.`);}
    return;
   }
-  if(mode!=='plan'){setMode('plan');setResults([]);}
+  if(mode!=='plan'){closeBoard();setSelectedNearbyKey(getStationSelectionKey(picked));setMode('plan');}
   const role=target==='to'?'to':'from';
   const nextId=++pickSeqRef.current;
   setPlannerPicks(prev=>({...prev,[role]:{value:label,id:nextId}}));
@@ -92,13 +141,41 @@ export default function LiveHub({plannerOnly=false,onSave,onNotify,activeJourney
   <button type="button" className={mode==='track'?'active':''} aria-pressed={mode==='track'} onClick={()=>{setMode('track');setError('');}}>Spot your train</button>
   <button type="button" className={mode==='station'?'active':''} aria-pressed={mode==='station'} onClick={()=>{setMode('station');setError('');}}>Station board</button>
  </div>}
- {(plannerOnly||mode==='station')&&<NearbyStations mode={mode} selectedStationKey={selectedNearbyKey} onSelectStation={handleSelectNearbyStation}/>}
- {error&&<div className="api-error"><TriangleAlert size={15}/> <span>{error}</span></div>}
+ {(plannerOnly||mode==='station')&&<NearbyStations mode={plannerOnly?'plan':mode} selectedStationKey={selectedNearbyKey} onSelectStation={handleSelectNearbyStation}/>}
  {plannerOnly&&<JourneyPlanner onSave={onSave} stationPicks={plannerPicks} savedStations={plannerStations} onConsumeStationPick={consumePlannerPick} onStationChange={updatePlannerStation} onBeforeFind={clearError}/>}
+ {error&&<div className="api-error"><TriangleAlert size={15}/> <span>{error}</span></div>}
+
  {mode==='track'&&<form className="track-form" onSubmit={e=>{e.preventDefault();track(trainNo)}}><label>TRAIN NAME OR NUMBER<TrainInput placeholder="e.g. Tapaswini or 18451" value={trainNo} onValue={setTrainNo} required/></label><button className="primary-button" disabled={busy}>{busy?'Checking…':'Spot train'}</button>{results.length>0&&<button type="button" className="secondary-button" onClick={()=>setMode('station')}><ArrowLeft size={14}/> Back to results ({results.length})</button>}</form>}
- {mode==='station'&&<form className="track-form" onSubmit={stationBoard}><label>STATION CODE<StationAutocomplete value={station} onChange={v=>{setStation(v);setUnencodedStationInput('');setSelectedNearbyKey('');setError('');}} placeholder="e.g. NDLS"/></label><button className="primary-button" disabled={busy}>Show live board</button></form>}
+ {!plannerOnly&&mode==='station'&&!boardLabel&&<form className="track-form" onSubmit={stationBoard}><label>STATION CODE<StationAutocomplete value={station} onChange={v=>{setStation(v);setUnencodedStationInput('');setSelectedNearbyKey('');setError('');}} placeholder="e.g. NDLS"/></label><button className="primary-button" disabled={busy}>Show live board</button></form>}
+ {mode==='station'&&boardLabel&&<div className="nearby-board-heading">
+  <strong>Live board · {boardLabel}</strong>
+  <button type="button" className="secondary-button" onClick={closeBoard}>{plannerOnly?'Close board':'Change station'}</button>
+ </div>}
+ {mode==='station'&&boardLabel&&!busy&&!error&&!results.length&&<p role="status">No trains listed for the next 4 hours.</p>}
  {busy&&<div className="loading-state">Loading live rail data…</div>}
- {mode==='station'&&results.length>0&&<section className="results"><div className="panel-head"><div><span className="label">LIVE STATION BOARD</span><h3>{results.length} trains found</h3></div><span className="live"><i/> NTES</span></div>{results.map((x,i)=><button type="button" className="train-result" key={x.train?.number||x.trainNumber||i} onClick={()=>track(x.train?.number||x.trainNumber)}><div><b>{x.from?.departure||x.live?.expectedDeparture||x.departure||'—'}</b><small>{x.from?.name||x.train?.number||x.trainNumber}</small></div><div className="result-line"><i/>─────────<i/></div><div><b>{x.to?.arrival||x.live?.expectedArrival||'—'}</b><small>{x.to?.name||x.live?.type||''}</small></div><div className="result-train"><b>{x.train?.number||x.trainNumber} · {x.train?.name||x.trainName}</b><small>{x.train?.type||''} {x.live?.delayMinutes?`· ${x.live.delayMinutes} min late`:''}</small></div></button>)}</section>}
+ {mode==='station'&&results.length>0&&<section className="results station-times">
+  <div className="panel-head"><strong>{results.length} trains · Next 4 hours</strong><span className="label">IST · NTES</span></div>
+  {results.map((x,i)=>{
+   const number=x.train?.number||x.trainNumber;
+   const live=x.live||{};
+   const arrival=boardDelay(live.scheduledArrival,live.expectedArrival,live.delayArrival);
+   const departure=boardDelay(live.scheduledDeparture,live.expectedDeparture,live.delayDeparture);
+   return <button type="button" className="train-result board-service" key={number||i} onClick={()=>track(number)}>
+    <span className="board-name">
+     <span className="board-title"><b>{number} · {x.train?.name||x.trainName}</b>
+      {arrival>0&&<span className="board-delay">{arrival} min late</span>}
+     </span>
+     <small>{live.platform?'PF '+live.platform:'Platform pending'}</small>
+    </span>
+    <span className="board-grid">
+     <span/><span>Scheduled</span><span>Expected</span>
+     <span>Arrival</span><time>{boardTime(live.scheduledArrival)}</time><time className={arrival>0 ? 'is-late' : undefined}>{boardTime(live.expectedArrival)}</time>
+     <span>Departure</span><time>{boardTime(live.scheduledDeparture)}</time><time className={departure>0 ? 'is-late' : undefined}>{boardTime(live.expectedDeparture)}</time>
+    </span>
+   </button>;
+  })}
+ </section>}
+
  {mode==='track'&&selected&&<SpotTrainView inline key={attempt} initialTrain={selected} activeJourney={activeJourney} onSave={onSave} onNotify={onNotify}/>}
  </div>
 }

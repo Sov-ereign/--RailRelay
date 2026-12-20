@@ -1,4 +1,4 @@
-import { istToday, runDateISO } from '../domain/runDate.js';
+import { istToday, runDateISO, runningWeekdays, weekdays } from '../domain/runDate.js';
 import TrainInput from './TrainInput.jsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ChevronRight, LocateFixed, Menu, RefreshCw, Search, TrainFront, TriangleAlert } from 'lucide-react';
@@ -74,9 +74,9 @@ export default function SpotTrainView({
     setLoading(!fresh);
     setError('');
     const future = requested && requested > istToday();
-    const read = async endpoint => {
+    const read = async (endpoint, date = requested) => {
       const params = new URLSearchParams();
-      if (requested) params.set('date', requested);
+      if (date) params.set('date', date);
       if (fresh && endpoint === 'live') params.set('authoritative', 'true');
       const url = `/api/trains/${encodeURIComponent(train)}/${endpoint}`;
       const response = await apiFetch(params.size ? url + '?' + params : url);
@@ -87,9 +87,29 @@ export default function SpotTrainView({
     try {
       const [lr, sr] = await Promise.allSettled([future ? null : read('live'), read('schedule')]);
       if (!isCurrent()) return;
-      const liveData = lr.value;
+      const liveData = lr.value?.route?.length ? lr.value : null;
       const schedData = sr.value;
+      const date = requested || runDateISO(lr.value?.startDate) || istToday();
+      let timetable = schedData;
+      if (!liveData && !schedData?.daysOfRun && requested) {
+        timetable = await read('schedule', '').catch(() => null);
+        if (!isCurrent()) return;
+      }
+      const days = runningWeekdays(timetable?.daysOfRun);
+      const weekday = weekdays[(new Date(date).getUTCDay()+6)%7];
+      if (!liveData && days.length && !days.includes(weekday) && !(requested && schedData?.route?.length)) {
+        setRunDate(date);
+        setLive(null);
+        setSchedule({ ...timetable, route: [], noRun: true });
+        setCoachText('');
+        setAlarmStop('');
+        return;
+      }
       if (!liveData && !schedData?.route?.length) {
+        if (lr.value && !lr.value.isLive) {
+          const date = requested || runDateISO(lr.value.startDate) || istToday();
+          throw new Error(`NTES has no route for train ${train} starting on ${date}. Check the departure date at the origin station.${switching ? ' The previous date is still shown.' : ''}`);
+        }
         throw new Error(switching ? 'No timetable available for this start date. The previous date is still shown.'
           : lr.reason?.message || sr.reason?.message || 'Could not load this train.');
       }
@@ -137,7 +157,7 @@ export default function SpotTrainView({
 
   // Periodically refresh live status while visible.
   useEffect(() => {
-    if (!selected || showingPicker || loading || refreshing || live?.arrivedDestination) return undefined;
+    if (schedule?.noRun || !selected || showingPicker || loading || refreshing || live?.arrivedDestination) return undefined;
     const seq = loadSeqRef.current;
     const id = setInterval(async () => {
       if (document.visibilityState !== 'visible' || runDate > istToday()) return;
@@ -145,14 +165,14 @@ export default function SpotTrainView({
         const r = await apiFetch(`/api/trains/${encodeURIComponent(selected)}/live?date=${runDate}`);
         const j = await r.json().catch(() => ({}));
         const data = j.data ?? j;
-        if (r.ok && seq === loadSeqRef.current && runDateISO(data.startDate) === runDate) {
+        if (r.ok && data.route?.length && seq === loadSeqRef.current && runDateISO(data.startDate) === runDate) {
           setLive(data);
           setError('');
         }
       } catch {}
     }, LIVE_POLL_MS);
     return () => clearInterval(id);
-  }, [selected, showingPicker, runDate, loading, refreshing, live?.arrivedDestination]);
+  }, [selected, showingPicker, runDate, loading, refreshing, live?.arrivedDestination, schedule?.noRun]);
 
   const detail = live || schedule;
   const route = live?.route || schedule?.route || [];

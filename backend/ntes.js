@@ -786,6 +786,8 @@ export function createNtesClient({
         trainName: String(t.TrainName || ''),
         train: { number: String(t.TrainNumber || ''), name: String(t.TrainName || '') },
         live: {
+          scheduledArrival: t.STA || null,
+          scheduledDeparture: t.STD || null,
           expectedArrival: t.ETA || null,
           expectedDeparture: t.ETD || null,
           platform: t.Platform || null,

@@ -1,11 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, LocateFixed, Navigation, RefreshCw, TrainFront, TriangleAlert } from 'lucide-react';
+import { ChevronDown, ChevronUp, LocateFixed, RefreshCw, TrainFront, TriangleAlert } from 'lucide-react';
 import {
   findNearbyStations,
   formatDistance,
   getCurrentCoordinates,
   getStationSelectionKey,
-  isGeolocationSupported,
 } from '../services/location.js';
 
 export default function NearbyStations({
@@ -16,12 +15,10 @@ export default function NearbyStations({
   const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [errorCode, setErrorCode] = useState('');
+  const [blocked, setBlocked] = useState(false);
   const [coords, setCoords] = useState(null);
-  const [locationLabel, setLocationLabel] = useState('');
   const [stations, setStations] = useState([]);
   const [searchRadiusKm, setSearchRadiusKm] = useState(25);
-  const [source, setSource] = useState('');
   const [notice, setNotice] = useState('');
   const mountedRef = useRef(true);
   const requestSeqRef = useRef(0);
@@ -40,7 +37,6 @@ export default function NearbyStations({
     setExpanded(true);
     setLoading(true);
     setError('');
-    setErrorCode('');
     setNotice('');
 
     try {
@@ -54,20 +50,16 @@ export default function NearbyStations({
       });
       if (!isCurrent()) return;
 
-      setLocationLabel(result.locationLabel || '');
       setStations(result.stations || []);
       setSearchRadiusKm(result.radiusKm || 25);
-      setSource(result.source || '');
       setNotice(result.notice || '');
     } catch (err) {
       if (!isCurrent()) return;
       setCoords(null);
-      setLocationLabel('');
       setStations([]);
-      setSource('');
       setNotice('');
+      setBlocked(['UNSUPPORTED', 'INSECURE_CONTEXT'].includes(err?.code));
       setError(err?.message || 'Unable to retrieve your current location.');
-      setErrorCode(err?.code || 'UNKNOWN');
     } finally {
       if (isCurrent()) {
         setLoading(false);
@@ -75,28 +67,24 @@ export default function NearbyStations({
     }
   };
 
-  const supported = isGeolocationSupported();
 
   return (
     <section className="nearby-panel" aria-label="Nearby railway stations">
       <div className="nearby-head">
         <div className="nearby-title">
-          <span className="label">NEAREST RAILWAY STATIONS</span>
-          <div className="nearby-sub">
-            <TrainFront size={14} aria-hidden="true" />
-            <span>
-              {coords
-                ? `Stations near ${locationLabel || 'your current location'} · within ${searchRadiusKm} km`
-                : 'Find railway stations within 25 km.'}
-            </span>
-          </div>
+          <strong>Nearby stations</strong>
+          <span className="nearby-sub" role="status">
+            {!loading && coords && stations.length
+              ? stations.length + (stations.length === 1 ? ' station' : ' stations') + ' · Nearest first'
+              : 'Within ' + searchRadiusKm + ' km'}
+          </span>
         </div>
 
         <div className="nearby-head-actions">
-          {coords && (
+          {coords && !loading && (
             <button
               type="button"
-              className="icon-button"
+              className="icon-button" aria-label={expanded ? "Hide stations" : "Show stations"}
               onClick={() => setExpanded(v => !v)}
               aria-expanded={expanded}
               title={expanded ? 'Collapse nearby stations' : 'Expand nearby stations'}
@@ -107,8 +95,8 @@ export default function NearbyStations({
           <button
             type="button"
             className="secondary-button nearby-detect-btn"
-            onClick={detectNearby}
-            disabled={loading}
+            onClick={() => { setCoords(null); detectNearby(); }}
+            disabled={loading || blocked}
           >
             {loading ? (
               <RefreshCw size={13} className="spin" />
@@ -116,63 +104,28 @@ export default function NearbyStations({
               <LocateFixed size={13} />
             )}
             <span>
-              {loading
-                ? 'Locating…'
-                : coords
-                  ? 'Refresh stations'
-                  : 'Find stations'}
+              {blocked ? 'Unavailable' : loading ? 'Locating…' : error ? 'Try again' : coords ? 'Refresh' : 'Use my location'}
             </span>
           </button>
         </div>
       </div>
 
-      {expanded && (
+      {expanded && !loading && (
         <div className="nearby-body">
-          {coords && (
-            <div className="nearby-coords-bar">
-              <span>
-                <Navigation size={12} aria-hidden="true" />
-                Within {searchRadiusKm} km of your current location
-                {coords.accuracy != null ? ` · GPS accuracy ±${coords.accuracy} m` : ''}
-              </span>
-              {source && source !== 'unavailable' && (
-                <small className="nearby-source">
-                  {source === 'ntes' ? 'NTES' : 'OPENSTREETMAP'}
-                </small>
-              )}
-            </div>
-          )}
-
-          {loading && (
-            <div className="nearby-loading">
-              Getting your location and searching for nearby railway stations…
-            </div>
-          )}
-
           {error && (
             <div className="api-error nearby-error" role="alert">
               <div className="nearby-error-copy">
                 <TriangleAlert size={15} aria-hidden="true" />
                 <span>{error}</span>
               </div>
-              {errorCode !== 'UNSUPPORTED' && errorCode !== 'INSECURE_CONTEXT' && (
-                <button
-                  type="button"
-                  className="secondary-button"
-                  onClick={detectNearby}
-                  disabled={loading}
-                >
-                  Try again
-                </button>
-              )}
             </div>
           )}
 
-          {!loading && !error && notice && (
+          {!error && notice && (
             <p className="nearby-empty">{notice}</p>
           )}
 
-          {!loading && stations.length > 0 && (
+          {stations.length > 0 && (
             <div className="nearby-list" role="region" aria-label="Nearby station results" tabIndex={0}>
               {stations.map(station => {
                 const stationKey = getStationSelectionKey(station);
@@ -207,7 +160,7 @@ export default function NearbyStations({
                           className="nearby-pick-btn primary"
                           onClick={() => onSelectStation?.(station, 'board')}
                         >
-                          {isSelected ? 'Selected' : 'Use station'}
+                          {station.code ? 'View live board' : 'Choose station code'}
                         </button>
                       ) : (
                         <>
@@ -216,14 +169,14 @@ export default function NearbyStations({
                             className="nearby-pick-btn primary"
                             onClick={() => onSelectStation?.(station, 'from')}
                           >
-                            Set From
+                            Start here
                           </button>
                           <button
                             type="button"
                             className="nearby-pick-btn"
                             onClick={() => onSelectStation?.(station, 'to')}
                           >
-                            Set To
+                            End here
                           </button>
                           {station.code && (
                             <button
@@ -231,7 +184,7 @@ export default function NearbyStations({
                               className="nearby-pick-btn"
                               onClick={() => onSelectStation?.(station, 'board')}
                             >
-                              Board
+                              Live board
                             </button>
                           )}
                         </>
@@ -241,11 +194,6 @@ export default function NearbyStations({
                 );
               })}
             </div>
-          )}
-          {!loading && (
-            <p className="nearby-privacy">
-              Location is checked only when requested. Approximate coordinates are sent to OpenStreetMap for lookup; RailRelay and OpenStreetMap station results are sorted by distance.
-            </p>
           )}
         </div>
       )}

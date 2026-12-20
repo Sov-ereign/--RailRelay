@@ -401,14 +401,20 @@ export function createNtesClient({
     classFilter = null,
     chartType = 2,
   } = {}) {
-    if (!boardingStation) {
+    if (boardingStation === undefined || boardingStation === null || String(boardingStation).trim() === '') {
       throw createApiError('boardingStation query parameter is required for IRCTC coach composition.', {
         status: 400,
         code: 'BOARDING_STATION_REQUIRED',
       });
     }
+    const station = normalizeStationCode(String(boardingStation));
+    if (!station) {
+      throw createApiError('Enter a valid boarding station code (1–10 letters or numbers).', {
+        status: 400,
+        code: 'VALIDATION_ERROR',
+      });
+    }
     const jDate = formatIrctcDate(journeyDate);
-    const station = String(boardingStation).trim().toUpperCase();
     const headers = {
       'User-Agent': BROWSER_UA,
       Accept: 'application/json, text/plain, */*',
@@ -418,18 +424,36 @@ export function createNtesClient({
       'Content-Type': 'application/json',
     };
 
-    const compResp = await fetchImpl(`${IRCTC_BASE_URL}/online-charts/api/trainComposition`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ trainNo: String(trainNo), jDate, boardingStation: station }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    let compResp;
+    try {
+      compResp = await fetchImpl(`${IRCTC_BASE_URL}/online-charts/api/trainComposition`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ trainNo: String(trainNo), jDate, boardingStation: station }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err) {
+      const timeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      throw createApiError(
+        timeout ? 'IRCTC coach composition request timed out.' : 'IRCTC coach composition service is unavailable.',
+        {
+          status: timeout ? 504 : 502,
+          code: timeout ? 'IRCTC_TIMEOUT' : 'IRCTC_UNAVAILABLE',
+        }
+      );
+    }
     if (!compResp.ok) {
-      throw createApiError(`IRCTC chart request failed (${compResp.status}).`, { status: compResp.status, code: 'IRCTC_ERROR' });
+      const upstreamStatus = Number(compResp.status);
+      throw createApiError(
+        upstreamStatus === 403
+          ? 'IRCTC coach composition is currently unavailable.'
+          : 'IRCTC coach composition provider returned an error.',
+        { status: 502, code: 'IRCTC_ERROR' }
+      );
     }
     const comp = await compResp.json().catch(() => null);
     if (!comp || comp.error) {
-      throw createApiError(comp?.error || `Chart unavailable for ${trainNo} on ${jDate} from ${station}.`, {
+      throw createApiError(`Chart unavailable for ${trainNo} on ${jDate} from ${station}.`, {
         status: 404,
         code: 'CHART_UNAVAILABLE',
       });
@@ -511,17 +535,27 @@ export function createNtesClient({
     url.searchParams.set('addressdetails', '1');
     url.searchParams.set('extratags', '1');
 
-    const resp = await scheduleNominatim(() => fetchImpl(url, {
-      headers: {
-        Accept: 'application/json',
-        'Accept-Language': 'en',
-        'User-Agent': 'RailRelay/1.0 (Indian Railways station lookup)',
-      },
-      signal: AbortSignal.timeout(8000),
-    }));
+    let resp;
+    try {
+      resp = await scheduleNominatim(() => fetchImpl(url, {
+        headers: {
+          Accept: 'application/json',
+          'Accept-Language': 'en',
+          'User-Agent': 'RailRelay/1.0 (Indian Railways station lookup)',
+        },
+        signal: AbortSignal.timeout(8000),
+      }));
+    } catch (err) {
+      if (local.length > 0) return { success: true, data: local, _cached: true, _cachedAt: now() };
+      const timeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      throw createApiError(
+        timeout ? 'Station lookup request timed out.' : 'Station lookup is temporarily unavailable.',
+        { status: timeout ? 504 : 503, code: timeout ? 'STATION_LOOKUP_TIMEOUT' : 'STATION_LOOKUP_ERROR' }
+      );
+    }
     if (!resp.ok) {
       if (local.length > 0) return { success: true, data: local, _cached: true, _cachedAt: now() };
-      throw createApiError(`Station lookup failed (${resp.status}).`, { status: 503, code: 'STATION_LOOKUP_ERROR' });
+      throw createApiError('Station lookup is temporarily unavailable.', { status: 503, code: 'STATION_LOOKUP_ERROR' });
     }
     const items = await resp.json().catch(() => []);
     const qUpper = q.toUpperCase();

@@ -257,17 +257,65 @@ export function createApp({
   const stationCoordsCache = createExpiringCache({ maxEntries: 1000 });
   const STATION_COORDS_TTL_MS = 24 * 60 * 60 * 1000;
   const scheduleNearbyNominatim = createNominatimQueue({ spacingMs: 1000 });
-  const route = (fn, source = 'ntes') => (req, res) =>
-    Promise.resolve(fn(req, res)).catch(e =>
-      res.status(e.status || 502).json({
-        error: e.message || 'The upstream request failed.',
-        code: e.code || null,
-        details: e.details || null,
-        traceId: e.traceId || null,
+  const logRouteError = (err, req, status, source) => {
+    const method = req?.method || 'UNKNOWN';
+    const path = req?.path || req?.url?.split('?')[0] || 'unknown';
+    console.error(`[API Error] ${method} ${path} (${source}) -> ${status}:`, err);
+  };
+
+  const sendRouteError = (err, req, res, next, source = 'ntes') => {
+    if (res.headersSent) return next(err);
+
+    const rawStatus = Number(err?.status ?? err?.statusCode);
+    const hasValidStatus = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599;
+    const status = hasValidStatus ? rawStatus : 500;
+    const code = typeof err?.code === 'string' && err.code.trim() ? err.code.trim() : null;
+    const isExplicitlySafe =
+      (err?.expose === true && hasValidStatus) ||
+      (err?.expose !== false && hasValidStatus && status !== 500 && Boolean(code));
+
+    if (isExplicitlySafe) {
+      const fallbackMessage =
+        status === 500
+          ? 'Internal server error.'
+          : status >= 400 && status < 500
+            ? 'Invalid request.'
+            : 'The upstream request failed.';
+      const safeMessage =
+        typeof err?.message === 'string' && err.message.trim() ? err.message : fallbackMessage;
+      return res.status(status).json({
+        error: safeMessage,
+        code,
+        details: err?.details ?? null,
+        traceId: err?.traceId ?? null,
         source,
-        quota: undefined,
-      })
-    );
+      });
+    }
+
+    logRouteError(err, req, status, source);
+    const isClientError = status >= 400 && status < 500;
+    const isUpstreamError = status >= 501 && status <= 599;
+    return res.status(status).json({
+      error: isClientError
+        ? 'Invalid request.'
+        : isUpstreamError
+          ? 'The upstream request failed.'
+          : 'Internal server error.',
+      code: isClientError
+        ? 'BAD_REQUEST'
+        : isUpstreamError
+          ? 'UPSTREAM_ERROR'
+          : 'INTERNAL_ERROR',
+      details: null,
+      traceId: null,
+      source,
+    });
+  };
+
+  const route = (fn, source = 'ntes') => (req, res, next) =>
+    Promise.resolve()
+      .then(() => fn(req, res, next))
+      .catch(err => sendRouteError(err, req, res, next, source));
 
   const requireDeviceAuth = createDeviceAuthMiddleware({ store, pepper: devicePepper, required: true });
   const optionalDeviceAuth = createDeviceAuthMiddleware({ store, pepper: devicePepper, required: false });
@@ -977,7 +1025,7 @@ export function createApp({
     }
   }, 'assistant'));
 
-  appInstance.use((err, _req, res, next) => {
+  appInstance.use((err, req, res, next) => {
     if (res.headersSent) return next(err);
 
     if (err instanceof URIError || err?.name === 'URIError') {
@@ -1014,6 +1062,7 @@ export function createApp({
       });
     }
 
+    logRouteError(err, req, httpStatus, 'express');
     return res.status(httpStatus).json({
       error: 'Internal server error.',
       code: 'INTERNAL_ERROR',

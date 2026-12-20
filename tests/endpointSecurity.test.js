@@ -1186,3 +1186,199 @@ test('centralized Express error handler returns safe JSON for malformed URLs, in
     await srv.close();
   }
 });
+
+test('route error wrapper hides unexpected internal exception details, logs server-side, and preserves safe API errors', async t => {
+  const logged = [];
+  t.mock.method(console, 'error', (...args) => { logged.push(args); });
+
+  let nextBehavior = () => {};
+  const railClient = makeFakeRailClient();
+  railClient.rail = () => nextBehavior();
+
+  const baseStore = createStore();
+  let listJourneysError = null;
+  const store = {
+    ...baseStore,
+    listDeviceJourneys: async deviceId => {
+      if (listJourneysError) throw listJourneysError;
+      return baseStore.listDeviceJourneys(deviceId);
+    },
+  };
+
+  const app = createApp({
+    store,
+    fcm: createFcmClient({ credentials: null }),
+    railClient,
+    devicePepper: 'pepper-safe-errors',
+    getMonitorSecret: () => 'monitor-secret-safe-errors',
+  });
+  const srv = await startTestServer(app);
+
+  try {
+    const assertNoLeak = (rawBody, secrets) => {
+      for (const secret of secrets) {
+        assert.ok(!rawBody.includes(secret), `Response leaked "${secret}": ${rawBody}`);
+      }
+      assert.doesNotMatch(rawBody, /\/home\/|node_modules|at Object\.|TypeError|stack/i);
+    };
+
+    const unexpectedCases = [
+      {
+        name: 'plain Error without status/code',
+        throwFn: () => { throw new Error('secret-db-password=supersecret on 10.0.0.9'); },
+        expectedStatus: 500,
+        expectedCode: 'INTERNAL_ERROR',
+        expectedError: 'Internal server error.',
+        secrets: ['secret-db-password', 'supersecret', '10.0.0.9'],
+      },
+      {
+        name: 'Node syscall error with code but no status',
+        throwFn: () => { throw Object.assign(new Error('connect ECONNREFUSED 10.0.0.5:6379'), { code: 'ECONNREFUSED' }); },
+        expectedStatus: 500,
+        expectedCode: 'INTERNAL_ERROR',
+        expectedError: 'Internal server error.',
+        secrets: ['ECONNREFUSED', '10.0.0.5', '6379'],
+      },
+      {
+        name: 'status 500 error with code and sensitive details/traceId (not expose:true)',
+        throwFn: () => {
+          throw Object.assign(new Error('internal-iam-arn-leak'), {
+            status: 500,
+            code: 'DB_FAILURE',
+            details: { table: 'secret-table' },
+            traceId: 'internal-trace-xyz',
+          });
+        },
+        expectedStatus: 500,
+        expectedCode: 'INTERNAL_ERROR',
+        expectedError: 'Internal server error.',
+        secrets: ['internal-iam-arn-leak', 'DB_FAILURE', 'secret-table', 'internal-trace-xyz'],
+      },
+      {
+        name: 'status 502 error without code (not expose:true)',
+        throwFn: () => { throw Object.assign(new Error('socket hang up internal-proxy.local'), { status: 502 }); },
+        expectedStatus: 502,
+        expectedCode: 'UPSTREAM_ERROR',
+        expectedError: 'The upstream request failed.',
+        secrets: ['socket hang up', 'internal-proxy.local'],
+      },
+      {
+        name: 'status 400 error explicitly marked expose:false',
+        throwFn: () => {
+          throw Object.assign(new Error('raw-internal-parser-hint'), {
+            status: 400,
+            code: 'INTERNAL_PARSE',
+            expose: false,
+          });
+        },
+        expectedStatus: 400,
+        expectedCode: 'BAD_REQUEST',
+        expectedError: 'Invalid request.',
+        secrets: ['raw-internal-parser-hint', 'INTERNAL_PARSE'],
+      },
+      {
+        name: 'non-Error primitive throw',
+        throwFn: () => { throw 'raw-primitive-secret-token'; },
+        expectedStatus: 500,
+        expectedCode: 'INTERNAL_ERROR',
+        expectedError: 'Internal server error.',
+        secrets: ['raw-primitive-secret-token'],
+      },
+    ];
+
+    for (const tc of unexpectedCases) {
+      logged.length = 0;
+      nextBehavior = tc.throwFn;
+      const res = await fetch(`${srv.baseUrl}/api/stations/NDLS/live`);
+      const rawBody = await res.text();
+      assert.equal(res.status, tc.expectedStatus, tc.name);
+      assert.match(res.headers.get('content-type') || '', /application\/json/i, tc.name);
+      assertNoLeak(rawBody, tc.secrets);
+      assert.deepEqual(JSON.parse(rawBody), {
+        error: tc.expectedError,
+        code: tc.expectedCode,
+        details: null,
+        traceId: null,
+        source: 'ntes',
+      }, tc.name);
+      assert.equal(logged.length, 1, `Expected server-side log for: ${tc.name}`);
+      assert.match(String(logged[0][0]), /\[API Error\] GET \/api\/stations\/NDLS\/live \(ntes\)/);
+    }
+
+    // Synchronous throw inside route handler
+    logged.length = 0;
+    nextBehavior = () => { throw new TypeError('sync-secret-internal-failure'); };
+    const syncRes = await fetch(`${srv.baseUrl}/api/stations/NDLS/live`);
+    const syncBody = await syncRes.text();
+    assert.equal(syncRes.status, 500);
+    assertNoLeak(syncBody, ['sync-secret-internal-failure']);
+    assert.deepEqual(JSON.parse(syncBody), {
+      error: 'Internal server error.',
+      code: 'INTERNAL_ERROR',
+      details: null,
+      traceId: null,
+      source: 'ntes',
+    });
+    assert.equal(logged.length, 1);
+
+    // Store exception inside authenticated route (non-ntes source)
+    const device = await registerDevice(srv.baseUrl);
+    logged.length = 0;
+    listJourneysError = new Error('DynamoDB AccessDenied arn:aws:iam::123456789012:role/secret');
+    const storeRes = await fetch(`${srv.baseUrl}/api/journeys`, { headers: device.headers });
+    const storeBody = await storeRes.text();
+    listJourneysError = null;
+    assert.equal(storeRes.status, 500);
+    assertNoLeak(storeBody, ['DynamoDB', 'AccessDenied', '123456789012']);
+    assert.deepEqual(JSON.parse(storeBody), {
+      error: 'Internal server error.',
+      code: 'INTERNAL_ERROR',
+      details: null,
+      traceId: null,
+      source: 'store',
+    });
+    assert.equal(logged.length, 1);
+    assert.match(String(logged[0][0]), /\[API Error\] GET \/api\/journeys \(store\)/);
+
+    // Intentional safe API error (status + code, not 500) is preserved and not logged as unexpected
+    logged.length = 0;
+    nextBehavior = async () => {
+      throw Object.assign(new Error('Station feed temporarily unavailable.'), {
+        status: 503,
+        code: 'NTES_UNAVAILABLE',
+      });
+    };
+    const safeRes = await fetch(`${srv.baseUrl}/api/stations/NDLS/live`);
+    assert.equal(safeRes.status, 503);
+    assert.deepEqual(await safeRes.json(), {
+      error: 'Station feed temporarily unavailable.',
+      code: 'NTES_UNAVAILABLE',
+      details: null,
+      traceId: null,
+      source: 'ntes',
+    });
+    assert.equal(logged.length, 0);
+
+    // Explicitly exposed error (expose: true) preserves message and status
+    logged.length = 0;
+    nextBehavior = async () => {
+      throw Object.assign(new Error('Service temporarily undergoing maintenance.'), {
+        status: 503,
+        code: 'MAINTENANCE',
+        expose: true,
+      });
+    };
+    const exposedRes = await fetch(`${srv.baseUrl}/api/stations/NDLS/live`);
+    assert.equal(exposedRes.status, 503);
+    assert.deepEqual(await exposedRes.json(), {
+      error: 'Service temporarily undergoing maintenance.',
+      code: 'MAINTENANCE',
+      details: null,
+      traceId: null,
+      source: 'ntes',
+    });
+    assert.equal(logged.length, 0);
+  } finally {
+    await srv.close();
+  }
+});

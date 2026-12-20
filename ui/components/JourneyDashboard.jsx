@@ -1,6 +1,6 @@
 import '../journey.css';
 import TrainInput from './TrainInput.jsx';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowRight, Clock3, History, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, TrainFront, Trash2 } from 'lucide-react';
 import RiskPanel from './RiskPanel.jsx';
 import JourneyEditor from './JourneyEditor.jsx';
@@ -12,9 +12,19 @@ export default function JourneyDashboard({journey,setJourney,risk,lastUpdate,sta
  const [quickTrain,setQuickTrain]=useState('');
  const [query,setQuery]=useState('');
  const [filter,setFilter]=useState('All legs');
+ const [now,setNow]=useState(()=>Date.now());
+ useEffect(()=>{const id=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(id);},[]);
  const fmt=formatMinutes;
  const mins=minutesOfDay;
  const statusTimestamp=statusData?.lastUpdatedAt&&Number.isFinite(Date.parse(statusData.lastUpdatedAt))?new Date(statusData.lastUpdatedAt):lastUpdate;
+ const updatedAgo=(()=>{
+  if(!statusTimestamp||!Number.isFinite(statusTimestamp.getTime()))return '';
+  const secs=Math.max(0,Math.floor((now-statusTimestamp.getTime())/1000));
+  if(secs<60)return `Updated ${secs}s ago`;
+  const m=Math.floor(secs/60);
+  if(m<60)return `Updated ${m} min ago`;
+  return `Updated ${Math.floor(m/60)}h ago`;
+ })();
  if(!journey||!journey.legs?.length){
   return <div className="content rr-empty">
    <div className="welcome"><div><div className="eyebrow">LIVE RAIL MONITORING <span>·</span> DYNAMIC JOURNEYS</div><h1>Where are you <em>headed?</em></h1><p>Search a live route or enter an Indian Railways train number to track delays, transfers, and backup options.</p></div></div>
@@ -94,7 +104,7 @@ export default function JourneyDashboard({journey,setJourney,risk,lastUpdate,sta
     <h1>{journey.source} <span>→</span> {journey.destination}</h1>
     <p>{legs.length>1&&'Via '+legs.slice(0,-1).map(l=>l.to).join(' · ')+' · '}{headerDate}</p>
    </div>
-   <div className="rr-row"><span className={'rr-pill '+(statusData?.stale?'amber':liveLabel==='LIVE'?'green':'')}>● {report}{statusData?.available&&' · '+stamp}</span>
+   <div className="rr-row"><span className={'rr-pill '+(statusData?.stale?'amber':liveLabel==='LIVE'?'green':'')}>● {report}{statusData?.available&&updatedAgo&&' · '+updatedAgo}</span>
    <button className="secondary-button" disabled={refreshing} onClick={()=>refreshStatus(true)}><RefreshCw size={15} className={refreshing?'spin':''}/>{refreshing?'Refreshing…':'Refresh'}</button></div>
   </section>
   <RiskPanel risk={risk} journey={journey} onOpenLiveStatus={onOpenLiveStatus}/>

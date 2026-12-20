@@ -1,11 +1,12 @@
 import { istToday, runDateISO, runningWeekdays, weekdays } from '../domain/runDate.js';
 import TrainInput from './TrainInput.jsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ChevronRight, LocateFixed, Menu, RefreshCw, Search, TrainFront, TriangleAlert } from 'lucide-react';
+import { ArrowLeft, ChevronRight, LocateFixed, RefreshCw, Search, TrainFront, TriangleAlert } from 'lucide-react';
 import LiveTrackView from './LiveTrackView.jsx';
 import { apiErrorMessage, apiFetch } from '../services/api.js';
 import { extractCoachPositionText, getStopCode, getStopName } from '../domain/liveTrack.js';
 import { shareContent } from '../platform/native.js';
+import { usePersistentState } from '../hooks/usePersistentState.js';
 import {
   armTrainAlarm,
   cancelTrainAlarm,
@@ -20,6 +21,29 @@ import {
 } from '../services/trainAlarm.js';
 
 const LIVE_POLL_MS = 5 * 60 * 1000;
+export const SPOT_HISTORY_KEY = 'railrelay-spot-history';
+export const MAX_SPOT_HISTORY = 5;
+
+export function recordSpotHistory(history, entry) {
+  const train = String(entry?.train || '').trim();
+  if (!train) return Array.isArray(history) ? history.slice(0, MAX_SPOT_HISTORY) : [];
+  const list = Array.isArray(history) ? history : [];
+  const key = train.toUpperCase();
+  const next = {
+    train,
+    trainName: String(entry?.trainName || '').trim(),
+    from: String(entry?.from || '').trim(),
+    to: String(entry?.to || '').trim(),
+    spottedAt: entry?.spottedAt || new Date().toISOString(),
+  };
+  return [next, ...list.filter(item => String(item?.train || '').trim().toUpperCase() !== key)].slice(0, MAX_SPOT_HISTORY);
+}
+
+export function removeSpotHistoryItem(history, train) {
+  const key = String(train || '').trim().toUpperCase();
+  if (!Array.isArray(history)) return [];
+  return history.filter(item => String(item?.train || '').trim().toUpperCase() !== key);
+}
 
 function hhmm(value) {
   const m = String(value || '').match(/(\d{1,2}:\d{2})/);
@@ -50,6 +74,7 @@ export default function SpotTrainView({
   const [alarmStop, setAlarmStop] = useState('');
   const [alarmMinutes, setAlarmMinutes] = useState(DEFAULT_ALARM_LEAD);
   const [alarmState, setAlarmState] = useState(() => getTrainAlarmSnapshot());
+  const [, setSpotHistory] = usePersistentState(SPOT_HISTORY_KEY, []);
   const loadSeqRef = useRef(0);
   const loadedTrainRef = useRef('');
   const activeTrainFromJourney = activeJourney?.legs?.[0]?.train || '';
@@ -119,6 +144,19 @@ export default function SpotTrainView({
       setLive(liveData || null);
       setSchedule(schedData || null);
       setCoachText('');
+      if (!inline) {
+        const loadedRoute = liveData?.route || schedData?.route || [];
+        const firstStop = loadedRoute[0];
+        const lastStop = loadedRoute[loadedRoute.length - 1];
+        const resolvedTrain = String(liveData?.trainNumber || schedData?.train?.number || train).trim();
+        const resolvedName = String(liveData?.trainName || schedData?.trainName || schedData?.train?.name || '').trim();
+        setSpotHistory(prev => recordSpotHistory(prev, {
+          train: resolvedTrain,
+          trainName: resolvedName,
+          from: firstStop ? getStopName(firstStop) : '',
+          to: lastStop && loadedRoute.length > 1 ? getStopName(lastStop) : '',
+        }));
+      }
       if (!fresh) setAlarmStop('');
       if (!future && !liveData) setError('Live data unavailable for this date. Showing the timetable.');
       if (future) return;
@@ -141,7 +179,7 @@ export default function SpotTrainView({
     } finally {
       if (isCurrent()) { setLoading(false); setRefreshing(false); }
     }
-  }, []);
+  }, [inline, setSpotHistory]);
 
   // Load initialTrain immediately on mount or whenever a new train is passed in.
   useEffect(() => {
@@ -302,9 +340,7 @@ export default function SpotTrainView({
             <LocateFixed size={14} aria-hidden="true" />
             Spot Train
           </span>
-          <button type="button" className="wimt-nav-btn" onClick={onOpenMenu} aria-label="Open menu">
-            <Menu size={18} aria-hidden="true" />
-          </button>
+          <span aria-hidden="true" />
         </header>
 
         <div className="spot-picker-body">
@@ -332,9 +368,7 @@ export default function SpotTrainView({
             <LocateFixed size={14} aria-hidden="true" />
             Spot Train
           </span>
-          <button type="button" className="wimt-nav-btn" onClick={onOpenMenu} aria-label="Open menu">
-            <Menu size={18} aria-hidden="true" />
-          </button>
+          <span aria-hidden="true" />
         </header>
 
         <div className="spot-picker-body">

@@ -271,10 +271,10 @@ describe('LiveTrackView markup', () => {
       assert.match(htmlWithCoach, /Coaches/);
 
       const shellHtml = renderToStaticMarkup(
-        React.createElement(AppShell, { activeTab: 'home', onNavigate: () => {}, menuOpen: true, setMenuOpen: () => {} }, null)
+        React.createElement(AppShell, { activeTab: 'home', onNavigate: () => {} }, null)
       );
-      assert.match(shellHtml, /aria-label="Open menu"/);
-      assert.match(shellHtml, /Spot Train/);
+      assert.doesNotMatch(shellHtml, /aria-label="Open menu"/);
+      assert.match(shellHtml, /Journey Planner/);
 
       const { default: SpotTrainView } = await server.ssrLoadModule('/ui/components/SpotTrainView.jsx');
       const spotLoadingHtml = renderToStaticMarkup(
@@ -288,6 +288,38 @@ describe('LiveTrackView markup', () => {
         React.createElement(SpotTrainView, { initialTrain: '', onBack: () => {}, onOpenMenu: () => {} })
       );
       assert.match(spotPickerHtml, /Where is your/);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe('SpotTrainView recent history helpers', () => {
+  it('deduplicates, moves re-spotted trains to the front, caps at 5, and removes items', async () => {
+    const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+    try {
+      const { MAX_SPOT_HISTORY, recordSpotHistory, removeSpotHistoryItem } = await server.ssrLoadModule('/ui/components/SpotTrainView.jsx');
+      assert.equal(MAX_SPOT_HISTORY, 5);
+
+      let list = [];
+      for (const n of ['12301', '12302', '12303', '12304', '12305', '12306']) {
+        list = recordSpotHistory(list, { train: n, trainName: `Express ${n}`, from: 'NDLS', to: 'HWH' });
+      }
+      assert.equal(list.length, 5);
+      assert.deepEqual(list.map(i => i.train), ['12306', '12305', '12304', '12303', '12302']);
+
+      // Re-spotting an existing train promotes it to the top without duplicating
+      list = recordSpotHistory(list, { train: '12303', trainName: 'Updated 12303', from: 'NDLS', to: 'HWH' });
+      assert.equal(list.length, 5);
+      assert.deepEqual(list.map(i => i.train), ['12303', '12306', '12305', '12304', '12302']);
+      assert.equal(list[0].trainName, 'Updated 12303');
+
+      // Empty train number is ignored
+      assert.equal(recordSpotHistory(list, { train: '  ' }).length, 5);
+
+      // Removing an item drops only that train
+      list = removeSpotHistoryItem(list, '12305');
+      assert.deepEqual(list.map(i => i.train), ['12303', '12306', '12304', '12302']);
     } finally {
       await server.close();
     }

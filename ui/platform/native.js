@@ -77,8 +77,26 @@ function cleanupLocalListeners() {
 export const isNative = () => Capacitor.isNativePlatform();
 export const getNativePlatform = () => Capacitor.getPlatform();
 
+const FOG_REROUTE_NOTIFICATION_KINDS = new Set([
+  'delay-threshold',
+  'delay-surge',
+  'high-risk',
+  'missed',
+  'leg-cancelled',
+  'leg-rescheduled',
+  'fog-advisory',
+]);
+
 export function resolveRiskNotificationChannel(level, kind = '') {
-  if (level === 'MISSED' || level === 'HIGH RISK' || kind === 'delay-surge') {
+  if (
+    level === 'MISSED' ||
+    level === 'HIGH RISK' ||
+    kind === 'delay-surge' ||
+    kind === 'delay-threshold' ||
+    kind === 'leg-cancelled' ||
+    kind === 'leg-rescheduled' ||
+    kind === 'arriving-soon'
+  ) {
     return NOTIFICATION_CHANNELS.RISK_CRITICAL;
   }
   return NOTIFICATION_CHANNELS.RISK_UPDATES;
@@ -87,16 +105,22 @@ export function resolveRiskNotificationChannel(level, kind = '') {
 export function resolveNotificationNavigation(extra = {}) {
   const safeExtra = extra && typeof extra === 'object' ? extra : {};
   const kind = String(safeExtra.kind || '').trim();
+  const action = String(safeExtra.action || '').trim();
   const targetTab = String(safeExtra.targetTab || '').trim();
   const rawTrain = String(safeExtra.train || '').trim();
   const train = /^[0-9A-Za-z\s_/-]{1,20}$/.test(rawTrain) ? rawTrain : '';
+  const rawLegIndex = Number(safeExtra.legIndex);
+  const legIndex = Number.isInteger(rawLegIndex) && rawLegIndex >= 0 ? rawLegIndex : 0;
 
-  if (targetTab === 'spot') {
+  if (targetTab === 'spot' || kind === 'approaching-station' || kind === 'arriving-soon') {
     return {
       tab: 'spot',
       openNotifications: false,
+      openFogMode: false,
+      refreshAlternatives: false,
       train,
       journeyId: '',
+      legIndex,
     };
   }
 
@@ -104,17 +128,24 @@ export function resolveNotificationNavigation(extra = {}) {
     return {
       tab: 'explore',
       openNotifications: false,
+      openFogMode: false,
+      refreshAlternatives: false,
       train,
       journeyId: '',
+      legIndex,
     };
   }
 
   const rawJourneyId = String(safeExtra.journeyId || '').trim();
+  const shouldOpenFog = action === 'fog-reroute' || FOG_REROUTE_NOTIFICATION_KINDS.has(kind);
   return {
     tab: 'journey',
-    openNotifications: true,
+    openNotifications: !shouldOpenFog && kind !== 'leg-handoff' && kind !== 'platform-change' && kind !== 'boarding-reminder' && kind !== 'connection-saved',
+    openFogMode: shouldOpenFog,
+    refreshAlternatives: shouldOpenFog,
     train: '',
     journeyId: rawJourneyId.length <= 128 ? rawJourneyId : '',
+    legIndex,
   };
 }
 

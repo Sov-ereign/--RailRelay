@@ -13,10 +13,10 @@ describe('UI shell, HomeView, and HistoryView rendering', () => {
       const { default: HistoryView } = await server.ssrLoadModule('/ui/components/HistoryView.jsx');
 
       const shellHtml = renderToStaticMarkup(
-        React.createElement(AppShell, { activeTab: 'home', onNavigate: () => {}, menuOpen: true }, null)
+        React.createElement(AppShell, { activeTab: 'home', onNavigate: () => {} }, null)
       );
       assert.match(shellHtml, /railrelay-logo-192\.png/);
-      assert.match(shellHtml, /Connecting Transit/);
+      assert.match(shellHtml, /Journey Planner/);
 
       const homeHtml = renderToStaticMarkup(
         React.createElement(HomeView, {

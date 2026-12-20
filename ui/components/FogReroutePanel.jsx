@@ -26,11 +26,13 @@ function resolveDestCode(journey) {
  * - Shows earliest-arrival live backup trains from the current or next halt to the final destination.
  * - Lets the passenger switch freely (no max-change limit).
  */
-export default function FogReroutePanel({ journey, activeLegIndex = 0, statusData, onSwitchTrain, onAddLeg, previousTrain = null, onUndoSwitch = null, onOpenLiveStatus = null }) {
+export default function FogReroutePanel({ journey, activeLegIndex = 0, statusData, onSwitchTrain, onAddLeg, previousTrain = null, onUndoSwitch = null, onOpenLiveStatus = null, refreshTrigger = null }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
   const autoCheckedKeyRef = useRef('');
+  const panelRef = useRef(null);
+  const lastTriggerSeqRef = useRef(0);
 
   const activeLeg = journey?.legs?.[activeLegIndex] || null;
   const activeTrain = String(activeLeg?.train || '').trim();
@@ -101,6 +103,16 @@ export default function FogReroutePanel({ journey, activeLegIndex = 0, statusDat
     runCheck({ force: false, fresh: false });
   }, [activeTrain, destCode, isDelayedEnough, currentDelay, runCheck]);
 
+  // Force-refresh and scroll into view when opened from a push notification tap
+  useEffect(() => {
+    const seq = Number(refreshTrigger?.seq || 0);
+    if (!seq || seq === lastTriggerSeqRef.current) return;
+    if (refreshTrigger?.legIndex != null && Number(refreshTrigger.legIndex) !== activeLegIndex) return;
+    lastTriggerSeqRef.current = seq;
+    runCheck({ force: true, fresh: true });
+    panelRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  }, [refreshTrigger, activeLegIndex, runCheck]);
+
   if (!activeLeg || !activeTrain || !destCode) return null;
 
   const options = Array.isArray(result?.options) ? result.options : [];
@@ -110,7 +122,7 @@ export default function FogReroutePanel({ journey, activeLegIndex = 0, statusDat
   const checkedText = lastChecked ? `${lastChecked.name} (${lastChecked.code})` : '';
 
   return (
-    <section className={`panel fog-panel ${isDelayedEnough ? 'is-active' : ''}`}>
+    <section ref={panelRef} className={`panel fog-panel ${isDelayedEnough ? 'is-active' : ''}`}>
       <div className="panel-head">
         <div>
           <span className="label">

@@ -1,12 +1,13 @@
 import TrainInput from './TrainInput.jsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, TriangleAlert } from 'lucide-react';
+import { ArrowLeft, Building2, ChevronRight, History, TrainFront, TriangleAlert, X } from 'lucide-react';
 import JourneyPlanner from './JourneyPlanner.jsx';
 import NearbyStations from './NearbyStations.jsx';
-import SpotTrainView from './SpotTrainView.jsx';
+import SpotTrainView, { MAX_SPOT_HISTORY, removeSpotHistoryItem, SPOT_HISTORY_KEY } from './SpotTrainView.jsx';
 import StationAutocomplete from './StationAutocomplete.jsx';
 import { apiErrorMessage, apiFetch } from '../services/api.js';
 import { extractStationCode, getStationSelectionKey } from '../services/location.js';
+import { usePersistentState } from '../hooks/usePersistentState.js';
 
 
 function boardDelay(scheduled, expected, reported) {
@@ -40,6 +41,7 @@ function getSharedTrainFromSearch(search) {
 
 export default function LiveHub({plannerOnly=false,onSave,onNotify,activeJourney,initialSearch='',onInitialSearchUsed,initialTrain='',onInitialTrainUsed,onOpenSpotTrain}){
  const [attempt,setAttempt]=useState(0);
+ const [spotHistory,setSpotHistory]=usePersistentState(SPOT_HISTORY_KEY,[]);
  const [mode,setMode]=useState(plannerOnly?'plan':'track'),[trainNo,setTrainNo]=useState(''),[station,setStation]=useState(''),[results,setResults]=useState([]),[error,setErrorMessage]=useState(''),[feedbackVersion,setFeedbackVersion]=useState(0),[busy,setBusy]=useState(false),[selected,setSelected]=useState(''),[selectedNearbyKey,setSelectedNearbyKey]=useState(''),[plannerPicks,setPlannerPicks]=useState({from:null,to:null}),[plannerStations,setPlannerStations]=useState({from:'',to:''}),[unencodedStationInput,setUnencodedStationInput]=useState('');
  const setError=message=>{setErrorMessage(message);if(message)setFeedbackVersion(version=>version+1)};
  const autoTrackedTrainRef=useRef('');
@@ -138,15 +140,35 @@ export default function LiveHub({plannerOnly=false,onSave,onNotify,activeJourney
  useEffect(()=>{const t=String(initialTrain||'').trim();if(!t)return;onInitialTrainUsedRef.current?.();if(t===':picker')setMode('track');else track(t);},[initialTrain]);
  useEffect(()=>{if(plannerOnly)return;const sharedTrain=getSharedTrainFromSearch(globalThis.location?.search||'');if(!sharedTrain||autoTrackedTrainRef.current===sharedTrain)return;autoTrackedTrainRef.current=sharedTrain;track(sharedTrain);},[]);
  return <div className="content live-hub">
- {!plannerOnly&&<div className="hub-tabs" role="group" aria-label="Search tools">
-  <button type="button" className={mode==='track'?'active':''} aria-pressed={mode==='track'} onClick={()=>{setMode('track');setError('');}}>Spot your train</button>
-  <button type="button" className={mode==='station'?'active':''} aria-pressed={mode==='station'} onClick={()=>{setMode('station');setError('');}}>Station board</button>
+ {!plannerOnly&&<div className="hub-tabs" role="group" aria-label="Search tools" style={{'--hub-index':mode==='station'?1:0}}>
+  <span className="hub-tabs-indicator" aria-hidden="true"/>
+  <button type="button" className={mode==='track'?'active':''} aria-pressed={mode==='track'} onClick={()=>{setMode('track');setError('');}}><TrainFront size={15} aria-hidden="true"/>Spot your train</button>
+  <button type="button" className={mode==='station'?'active':''} aria-pressed={mode==='station'} onClick={()=>{setMode('station');setError('');}}><Building2 size={15} aria-hidden="true"/>Station board</button>
  </div>}
  {(plannerOnly||mode==='station')&&<NearbyStations mode={plannerOnly?'plan':mode} selectedStationKey={selectedNearbyKey} onSelectStation={handleSelectNearbyStation}/>}
  {plannerOnly&&<JourneyPlanner onSave={onSave} stationPicks={plannerPicks} savedStations={plannerStations} onConsumeStationPick={consumePlannerPick} onStationChange={updatePlannerStation} onBeforeFind={clearError}/>}
  {error&&<div className="api-error"><TriangleAlert size={15}/> <span>{error}</span></div>}
 
  {mode==='track'&&<form className="track-form" onSubmit={e=>{e.preventDefault();track(trainNo)}}><label>TRAIN NAME OR NUMBER<TrainInput placeholder="e.g. Tapaswini or 18451" value={trainNo} onValue={setTrainNo} required/></label><button className="primary-button" disabled={busy}>{busy?'Checking…':'Spot train'}</button></form>}
+ {!plannerOnly&&mode==='track'&&Array.isArray(spotHistory)&&spotHistory.length>0&&<section className="spot-history live-hub-spot-history" aria-label="Recent spotted trains">
+  <div className="spot-history-head">
+   <span className="spot-history-title"><History size={14} aria-hidden="true"/> Recent trains</span>
+   <button type="button" className="spot-history-clear" onClick={()=>setSpotHistory([])}>Clear</button>
+  </div>
+  <ul className="spot-history-list">
+   {spotHistory.slice(0,MAX_SPOT_HISTORY).map(item=><li key={item.train} className="spot-history-item">
+    <button type="button" className="spot-history-btn" onClick={()=>track(item.train)} disabled={busy}>
+     <span className="spot-history-badge">{item.train}</span>
+     <span className="spot-history-meta">
+      <b>{item.trainName||`Train ${item.train}`}</b>
+      <small>{item.from&&item.to?`${item.from} → ${item.to}`:'View live running status'}</small>
+     </span>
+     <ChevronRight size={15} className="spot-history-arrow" aria-hidden="true"/>
+    </button>
+    <button type="button" className="spot-history-remove" onClick={()=>setSpotHistory(prev=>removeSpotHistoryItem(prev,item.train))} aria-label={`Remove train ${item.train} from recent history`} title="Remove from history"><X size={14} aria-hidden="true"/></button>
+   </li>)}
+  </ul>
+ </section>}
  {!plannerOnly&&mode==='station'&&!boardLabel&&<form className="track-form" onSubmit={stationBoard}><label>STATION CODE<StationAutocomplete value={station} onChange={v=>{setStation(v);setUnencodedStationInput('');setSelectedNearbyKey('');setError('');}} placeholder="e.g. NDLS"/></label><button className="primary-button" disabled={busy}>Show live board</button></form>}
  {mode==='station'&&boardLabel&&<div className="nearby-board-heading">
   <strong>Live board · {boardLabel}</strong>

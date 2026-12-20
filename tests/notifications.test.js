@@ -115,38 +115,38 @@ test('scheduleDeviceNotification routes native channels, attaches extra, and han
 test('resolveNotificationNavigation handles station alarms, risk alerts, and missing/outdated metadata safely', () => {
   assert.deepEqual(
     resolveNotificationNavigation({ kind: 'station-alarm', train: '12919', targetTab: 'explore' }),
-    { tab: 'explore', openNotifications: false, train: '12919', journeyId: '' }
+    { tab: 'explore', openNotifications: false, openFogMode: false, refreshAlternatives: false, train: '12919', journeyId: '', legIndex: 0 }
   );
 
   assert.deepEqual(
     resolveNotificationNavigation({ kind: 'high-risk', journeyId: 'trip-99', targetTab: 'journey' }),
-    { tab: 'journey', openNotifications: true, train: '', journeyId: 'trip-99' }
+    { tab: 'journey', openNotifications: false, openFogMode: true, refreshAlternatives: true, train: '', journeyId: 'trip-99', legIndex: 0 }
   );
 
   // Missing or malformed metadata falls back safely without throwing
-  assert.deepEqual(resolveNotificationNavigation(null), { tab: 'journey', openNotifications: true, train: '', journeyId: '' });
-  assert.deepEqual(resolveNotificationNavigation(undefined), { tab: 'journey', openNotifications: true, train: '', journeyId: '' });
+  assert.deepEqual(resolveNotificationNavigation(null), { tab: 'journey', openNotifications: true, openFogMode: false, refreshAlternatives: false, train: '', journeyId: '', legIndex: 0 });
+  assert.deepEqual(resolveNotificationNavigation(undefined), { tab: 'journey', openNotifications: true, openFogMode: false, refreshAlternatives: false, train: '', journeyId: '', legIndex: 0 });
   assert.deepEqual(
     resolveNotificationNavigation({ kind: 'station-alarm', train: '12919-A', targetTab: 'spot' }),
-    { tab: 'spot', openNotifications: false, train: '12919-A', journeyId: '' }
+    { tab: 'spot', openNotifications: false, openFogMode: false, refreshAlternatives: false, train: '12919-A', journeyId: '', legIndex: 0 }
   );
 
   assert.deepEqual(
     resolveNotificationNavigation({ kind: 'station-alarm', train: '01234/B', targetTab: 'explore' }),
-    { tab: 'explore', openNotifications: false, train: '01234/B', journeyId: '' }
+    { tab: 'explore', openNotifications: false, openFogMode: false, refreshAlternatives: false, train: '01234/B', journeyId: '', legIndex: 0 }
   );
 
   assert.deepEqual(
     resolveNotificationNavigation({ kind: 'station-alarm', train: 'bad train!@#', targetTab: 'explore' }),
-    { tab: 'explore', openNotifications: false, train: '', journeyId: '' }
+    { tab: 'explore', openNotifications: false, openFogMode: false, refreshAlternatives: false, train: '', journeyId: '', legIndex: 0 }
   );
   assert.deepEqual(
     resolveNotificationNavigation({ kind: 'station-alarm', train: 'X'.repeat(21), targetTab: 'spot' }),
-    { tab: 'spot', openNotifications: false, train: '', journeyId: '' }
+    { tab: 'spot', openNotifications: false, openFogMode: false, refreshAlternatives: false, train: '', journeyId: '', legIndex: 0 }
   );
   assert.deepEqual(
     resolveNotificationNavigation({ journeyId: 'x'.repeat(200) }),
-    { tab: 'journey', openNotifications: true, train: '', journeyId: '' }
+    { tab: 'journey', openNotifications: true, openFogMode: false, refreshAlternatives: false, train: '', journeyId: '', legIndex: 0 }
   );
 });
 

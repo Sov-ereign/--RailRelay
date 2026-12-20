@@ -2,6 +2,7 @@ import { createStore, createNotifier } from '../backend/aws.js';
 import { createFcmClient } from '../backend/fcm.js';
 import { createNtesClient, isValidTrainIdentifier } from '../backend/ntes.js';
 import { repairItinerary, DEFAULT_NOTIFY_PREFS, evaluateRiskNotifications, getJourneyRiskSummary } from '../ui/domain/journey.js';
+import { evaluateJourneyAlerts, isFogRerouteAlertKind, normalizeConnectionRiskAlert } from '../ui/domain/journeyAlerts.js';
 
 function isWithinTravelWindow(dateStr, nowMs) {
   if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr))) return true;
@@ -13,11 +14,25 @@ function resolveAndroidChannel(alert) {
   if (
     alert?.level === 'MISSED' ||
     alert?.level === 'HIGH RISK' ||
-    alert?.kind === 'delay-surge'
+    alert?.kind === 'delay-surge' ||
+    alert?.kind === 'delay-threshold' ||
+    alert?.kind === 'leg-cancelled' ||
+    alert?.kind === 'leg-rescheduled' ||
+    alert?.kind === 'arriving-soon'
   ) {
     return { channelId: 'railrelay_risk_critical', priority: 'high' };
   }
   return { channelId: 'railrelay_risk_updates', priority: 'normal' };
+}
+
+function resolveDeepLink(alert) {
+  if (alert?.targetTab === 'spot' && alert?.train) {
+    return `railrelay://spot?train=${encodeURIComponent(alert.train)}`;
+  }
+  if (alert?.action === 'fog-reroute' || isFogRerouteAlertKind(alert?.kind)) {
+    return 'railrelay://journey?fog=1';
+  }
+  return 'railrelay://journey';
 }
 
 /**
@@ -32,6 +47,7 @@ export async function runMonitorCycle({
   notifier = createNotifier(),
   fcm = createFcmClient(),
   fetchStatus = null,
+  fetchWeather = null,
   now = Date.now(),
   forceAll = false,
 } = {}) {
@@ -105,6 +121,36 @@ export async function runMonitorCycle({
       now,
     });
 
+    let weatherData = null;
+    if (typeof fetchWeather === 'function') {
+      try {
+        weatherData = await fetchWeather(updatedJourney, legStatuses);
+      } catch {}
+    }
+
+    const journeyAlertResult = evaluateJourneyAlerts({
+      journey: updatedJourney,
+      legStatuses,
+      previousState: journey.lastAlertState || null,
+      weather: weatherData,
+      existingAlerts,
+      prefs: journey.notifyPrefs || DEFAULT_NOTIFY_PREFS,
+      now,
+    });
+
+    const combinedAlerts = [
+      ...evalResult.alerts.map(a => {
+        const normalized = normalizeConnectionRiskAlert(a);
+        const isFog = isFogRerouteAlertKind(normalized.kind);
+        return {
+          ...normalized,
+          action: isFog ? 'fog-reroute' : 'open-journey',
+          targetTab: 'journey',
+        };
+      }),
+      ...journeyAlertResult.alerts,
+    ];
+
     await store.saveTrainStatus(journey.id, {
       legs: legStatuses,
       worstRisk: riskSummary.worst,
@@ -114,6 +160,7 @@ export async function runMonitorCycle({
     await store.saveJourney({
       ...updatedJourney,
       lastBaseline: evalResult.nextBaseline,
+      lastAlertState: journeyAlertResult.nextAlertState,
       lastRisk: riskSummary.worst,
     });
 
@@ -122,7 +169,7 @@ export async function runMonitorCycle({
       ? await store.listJourneyDevices(journey.id)
       : [];
 
-    for (const alert of evalResult.alerts) {
+    for (const alert of combinedAlerts) {
       if (store.claimAlertDedupe) {
         const claimed = await store.claimAlertDedupe(journey.id, alert.dedupeKey || alert.id, cooldownSeconds, now);
         if (!claimed) continue;
@@ -156,8 +203,12 @@ export async function runMonitorCycle({
                 dedupeKey: alert.dedupeKey || '',
                 level: alert.level,
                 kind: alert.kind,
+                action: alert.action || 'open-journey',
+                targetTab: alert.targetTab || 'journey',
+                train: alert.train || '',
+                legIndex: alert.legIndex != null ? String(alert.legIndex) : '0',
                 createdAt: alert.createdAt || new Date(now).toISOString(),
-                deepLink: 'railrelay://journey',
+                deepLink: resolveDeepLink(alert),
               },
             });
             return { device, res };
@@ -207,7 +258,7 @@ export async function runMonitorCycle({
       journeyId: journey.id,
       risk: riskSummary.worst.level,
       legChanges,
-      alertsEmitted: evalResult.alerts.length,
+      alertsEmitted: combinedAlerts.length,
     });
   }
 

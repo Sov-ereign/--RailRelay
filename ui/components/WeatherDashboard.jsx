@@ -22,6 +22,5 @@ export default function WeatherDashboard({weather,journey}) {
    </summary>
    {forecast?.loading?<p role="status">Loading forecast…</p>:!forecast?.available?<p>{forecast?.message||'Forecast data is unavailable for this journey date.'}</p>:<div className="forecast-items">{forecast.items.slice(0,6).map(item=>{const Icon=iconFor(item.condition,item.conditionCode===45||item.conditionCode===48,item.conditionCode);return <div className="forecast-item" key={item.time}><Icon size={19}/><b>{new Date(item.time).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</b><span>{item.temperatureC==null?'—':`${Math.round(item.temperatureC)}°`}</span><small>{item.condition}{item.precipitationMm!=null?` · ${item.precipitationMm} mm`:''}</small></div>})}</div>}
   </details>
-  <p className="weather-disclaimer">Nearby weather estimates. Fog conditions do not indicate a train delay. Check railway announcements for service updates.</p>
  </section>
 }

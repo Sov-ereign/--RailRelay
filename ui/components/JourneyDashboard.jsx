@@ -8,7 +8,7 @@ import FogReroutePanel from './FogReroutePanel.jsx';
 import WeatherDashboard from './WeatherDashboard.jsx';
 import { buildTimeline, formatMinutes, minutesOfDay } from '../domain/journey.js';
 
-export default function JourneyDashboard({journey,setJourney,risk,lastUpdate,statusData,reports=[statusData],alternatives,onFindAlternatives,onSelectAlternative,onSwitchFogTrain,onAddFogLeg,previousFogTrain=null,onUndoFogSwitch,refreshing,refreshStatus,quota,awsInfo,weather,saveHistory,updateLeg,setEditing,onOpenPlanner,onOpenLiveStatus,onQuickTrack,quickTracking,onClearJourney,monitoringEnabled=true,onToggleMonitoring}) {
+export default function JourneyDashboard({journey,setJourney,risk,lastUpdate,statusData,reports=[statusData],alternatives,onFindAlternatives,onSelectAlternative,onSwitchFogTrain,onAddFogLeg,previousFogTrain=null,onUndoFogSwitch,refreshing,refreshStatus,quota,awsInfo,weather,saveHistory,updateLeg,setEditing,onOpenPlanner,onOpenLiveStatus,onQuickTrack,quickTracking,onClearJourney,monitoringEnabled=true,onToggleMonitoring,fogRefreshTrigger=null}) {
  const [quickTrain,setQuickTrain]=useState('');
  const [now,setNow]=useState(()=>Date.now());
  useEffect(()=>{const id=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(id);},[]);
@@ -104,7 +104,7 @@ export default function JourneyDashboard({journey,setJourney,risk,lastUpdate,sta
    <button className="secondary-button" disabled={refreshing} onClick={()=>refreshStatus(true)}><RefreshCw size={15} className={refreshing?'spin':''}/>{refreshing?'Refreshing…':'Refresh'}</button></div>
   </section>
   <RiskPanel risk={risk} journey={journey} onOpenLiveStatus={onOpenLiveStatus}/>
-  <FogReroutePanel journey={journey} activeLegIndex={index} statusData={reports[index]} onSwitchTrain={onSwitchFogTrain} onAddLeg={onAddFogLeg} previousTrain={previousFogTrain} onUndoSwitch={onUndoFogSwitch} onOpenLiveStatus={onOpenLiveStatus}/>
+  <FogReroutePanel journey={journey} activeLegIndex={index} statusData={reports[index]} onSwitchTrain={onSwitchFogTrain} onAddLeg={onAddFogLeg} previousTrain={previousFogTrain} onUndoSwitch={onUndoFogSwitch} onOpenLiveStatus={onOpenLiveStatus} refreshTrigger={fogRefreshTrigger}/>
   <details className="rr-setup">
    <summary className="rr-setup-summary">
     <span>Journey setup <code className="rr-setup-route">{[...legs.map(l=>l.stationFromCode||l.fromCode||l.from),legs.at(-1)?.stationToCode||legs.at(-1)?.toCode||legs.at(-1)?.to].filter(Boolean).join(' → ')}</code></span>

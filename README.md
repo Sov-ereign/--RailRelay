@@ -90,7 +90,7 @@ Journey details, notification preferences, and history are saved on the device u
 - **UI:** React 19, Vite 6, Lucide icons, custom responsive CSS
 - **Mobile:** Capacitor 9 for Android and iOS, with Preferences, notifications, sharing, app lifecycle, status bar, and keyboard plugins
 - **API:** Node.js, Express 5, and `serverless-http`
-- **Train data:** RailRadar API, with server-side caching and quota-aware polling
+- **Train data:** Indian Railways NTES, with server-side caching
 - **Weather:** Open-Meteo
 - **Assistant:** Local rule-based responses, with optional Gemini integration
 - **AWS option:** API Gateway, Lambda, EventBridge, DynamoDB, and SNS, defined with AWS SAM
@@ -116,7 +116,8 @@ The API listens at `http://localhost:4000`. Copy [`.env.example`](.env.example) 
 | --- | --- |
 | `VITE_API_BASE_URL` | Public HTTPS origin of a separately deployed API. Leave blank for local development, where Vite proxies `/api` to port 4000. |
 | `CORS_ORIGINS` | Comma-separated frontend origins permitted by the API. Include your Vercel deployment and any preview origins you use. |
-| `RAILRADAR_API_KEY` | Enables live train, station, route, and journey-planning data. Keep it on the backend. |
+| `NTES_CACHE_MS` | Optional backend cache duration for train and station data. |
+| `NTES_TIMEOUT_MS` | Optional timeout for NTES requests. |
 | `GEMINI_API_KEY` | Optional Gemini-powered briefings and alert summaries. Keep it on the backend. |
 | `AWS_REGION` | AWS region for optional persistence and notification services. |
 | `DYNAMODB_TABLE` | Optional DynamoDB table for journeys, snapshots, and alerts. |
@@ -140,7 +141,7 @@ sam build -t aws/template.yaml
 sam deploy --guided
 ```
 
-Configure the RailRadar key and any optional Gemini/SNS settings when prompted. Use the stack’s `ApiUrl` output as `VITE_API_BASE_URL`. For local development against AWS storage, set the relevant AWS variables in `.env`.
+Configure optional Gemini/SNS settings when prompted. NTES does not require an API key. Use the stack’s `ApiUrl` output as `VITE_API_BASE_URL`. For local development against AWS storage, set the relevant AWS variables in `.env`.
 
 ## Mobile app
 
@@ -185,7 +186,7 @@ tests/               Node test files for journey, location, and integrations
 
 ## Data and service notes
 
-- Live status depends on RailRadar availability and a configured API key. Cached provider responses may be shown to reduce requests and conserve quota.
+- Live status depends on NTES availability. Cached provider responses may be shown to reduce upstream requests.
 - Monitoring runs while the app is open, at five-minute intervals, and refreshes when the app returns to the foreground. The AWS EventBridge monitor is separately configurable.
 - Weather is a nearby station estimate from Open-Meteo; it does not indicate a train delay. Forecast availability depends on the selected travel date and provider coverage.
 - AWS persistence and SMS delivery are optional. Local development can use in-memory backend storage and on-device preferences.
@@ -194,7 +195,7 @@ tests/               Node test files for journey, location, and integrations
 ## Live journeys and delay tracking
 
 The dashboard starts with no static demo trip. On **My journey**, you can:
-- **Track a train right now:** enter a supported RailRadar train identifier to pull its live route, stops, platform, delay, next halt, and ETA.
+- **Track a train right now:** enter a supported train identifier to pull its live route, stops, platform, delay, next halt, and ETA from NTES.
 - **Open journey planner:** search origin and destination stations (`CODE · Station name`), toggle **Catchable now** for today's remaining trains (IST), compare direct and delay-aware `X → Y → Z` connecting itineraries (ranked by earliest physical-clock arrival and shortest non-backtracking hub), and save one to the dashboard.
 - **Station arrival alarms:** set persistent arrival reminders (`5m`, `10m`, `15m`, or `30m` before your destination or selected intermediate stop) using RailRelay's loud `.wav` alert across web and Capacitor Android/iOS (`railrelay_station_alarms_v2`).
 - **Enter manually:** build or edit legs with custom station names, times, and transfer buffers.
@@ -204,7 +205,7 @@ When monitoring is active (`MONITORING` toggle in the header), the dashboard pol
 ## Connection risk and alternative trains
 
 - Risk (`LOW`, `MODERATE`, `HIGH RISK`, `MISSED`) is estimated from scheduled change time, live reported delay, and your personal transfer buffer across all connecting legs.
-- `GET /api/alternatives` queries RailRadar `/trains/between/:from/:to` (cached 10 minutes), filters for catchable departures after your expected arrival (or next day via `nextDay=1`), ranks options by buffer fit, and lets you switch your connecting leg in one click.
+- `GET /api/alternatives` queries NTES train availability between stations, filters for catchable departures after your expected arrival (or next day via `nextDay=1`), ranks options by buffer fit, and lets you switch your connecting leg in one click.
 
 ## Smart notifications, FCM push & AI travel assistant
 
@@ -229,8 +230,8 @@ sam build -t aws/template.yaml
 sam deploy --guided
 ```
 
-Provide `RailRadarApiKey` (and optionally `GeminiApiKey`, `AlertEmail`, and `MonitorScheduleExpression`), then point `VITE_API_BASE_URL` to the stack's `ApiUrl` output. Open-Meteo requires no key. To run the local Express server against deployed AWS resources, set `AWS_REGION`, `DYNAMODB_TABLE`, `SNS_TOPIC_ARN`, and `SNS_SMS_ENABLED=true` in `.env`.
+Optionally provide `GeminiApiKey`, `AlertEmail`, and `MonitorScheduleExpression`, then point `VITE_API_BASE_URL` to the stack's `ApiUrl` output. NTES and Open-Meteo require no API key. To run the local Express server against deployed AWS resources, set `AWS_REGION`, `DYNAMODB_TABLE`, `SNS_TOPIC_ARN`, and `SNS_SMS_ENABLED=true` in `.env`.
 
 ## Station weather and fog details
 
-The dashboard requests Open-Meteo conditions for each distinct station in the active journey: temperature, feels-like temperature, relative humidity, visibility, WMO condition, wind speed, and precipitation. The backend resolves journey station codes through RailRadar's station lookup and passes those station coordinates to Open-Meteo; it does not substitute the passenger's location or use city-name geocoding. Current conditions and station coordinates are cached for ten minutes. The journey-date hourly forecast is shown when Open-Meteo provides it (up to 16 forecast days); otherwise the UI explains that it is unavailable. Fog alerts use WMO fog codes 45/48, and poor-visibility alerts use the returned visibility value. Conditions are nearby estimates and do not imply a train delay.
+The dashboard requests Open-Meteo conditions for each distinct station in the active journey: temperature, feels-like temperature, relative humidity, visibility, WMO condition, wind speed, and precipitation. The backend resolves journey station codes through NTES station lookup and passes those station coordinates to Open-Meteo; it does not substitute the passenger's location or use city-name geocoding. Current conditions and station coordinates are cached for ten minutes. The journey-date hourly forecast is shown when Open-Meteo provides it (up to 16 forecast days); otherwise the UI explains that it is unavailable. Fog alerts use WMO fog codes 45/48, and poor-visibility alerts use the returned visibility value. Conditions are nearby estimates and do not imply a train delay.

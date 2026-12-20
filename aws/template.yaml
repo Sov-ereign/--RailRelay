@@ -215,7 +215,6 @@ Resources:
       Description: Periodic EventBridge Lambda checking train delays, calculating connection risk, updating DynamoDB, and dispatching SNS alerts.
       Environment:
         Variables:
-          RAILRADAR_API_KEY: !Ref RailRadarApiKey
           SNS_SMS_ENABLED: !Ref SnsSmsEnabled
       Events:
         TrainWatchSchedule:
@@ -246,7 +245,6 @@ Resources:
       Description: RailRelay HTTP API backed by DynamoDB and SNS.
       Environment:
         Variables:
-          RAILRADAR_API_KEY: !Ref RailRadarApiKey
           SNS_SMS_ENABLED: !Ref SnsSmsEnabled
           GEMINI_API_KEY: !Ref GeminiApiKey
           CORS_ORIGINS: !Ref CorsOrigins

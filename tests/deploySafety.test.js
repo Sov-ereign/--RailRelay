@@ -1502,6 +1502,11 @@ test('SAM default API throttles match the deploy-script stage policy', () => {
   assert.deepEqual(API_THROTTLE_POLICY, { rateLimit: 20, burstLimit: 40 });
 });
 
+test('SAM template does not reference the removed RailRadar API key', () => {
+  const template = readFileSync(new URL('../aws/template.yaml', import.meta.url), 'utf8');
+  assert.doesNotMatch(template, /RailRadarApiKey|RAILRADAR_API_KEY/);
+});
+
 test('API Gateway stage update failure stops later gateway mutations and reports prior Lambda updates', async () => {
   const fixture = makeApiGatewayHarness({
     stages: [{ StageName: '$default', DefaultRouteSettings: { ThrottlingRateLimit: 99, ThrottlingBurstLimit: 99 } }],

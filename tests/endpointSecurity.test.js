@@ -89,6 +89,7 @@ test('protected paid and high-amplification endpoints reject missing and invalid
       { method: 'POST', path: '/api/stations/coordinates', body: { stations: [{ code: 'NDLS' }] } },
       { method: 'POST', path: '/api/journeys/plan', body: { stops: ['NDLS', 'MMCT'], maxTransfers: 0 } },
       { method: 'GET', path: '/api/stations/nearby?latitude=28.64&longitude=77.22' },
+      { method: 'POST', path: '/api/fog/reroute', body: { currentTrain: '12919', destination: 'MMCT' } },
     ];
 
     for (const t of targets) {
@@ -136,6 +137,57 @@ test('protected paid and high-amplification endpoints reject missing and invalid
     });
     assert.equal(planRes.status, 200);
     assert.ok(railClient.calls.length >= 2);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Fog Mode requires device authentication and applies IP and device limits with JSON errors', async () => {
+  const railClient = makeFakeRailClient();
+  const app = createApp({
+    store: createStore(), fcm: createFcmClient({ credentials: null }), railClient,
+    devicePepper: 'pepper-fog', getMonitorSecret: () => 'monitor-secret-fog',
+    rateLimits: { fogIpMax: 4, fogDeviceMax: 1 },
+  });
+  const srv = await startTestServer(app);
+  try {
+    const unauth = await fetch(`${srv.baseUrl}/api/fog/reroute`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ currentTrain: '12919', destination: 'MMCT' }) });
+    assert.equal(unauth.status, 401);
+    const device = await registerDevice(srv.baseUrl);
+    const request = () => fetch(`${srv.baseUrl}/api/fog/reroute`, { method: 'POST', headers: device.headers, body: JSON.stringify({ currentTrain: '12919', destination: 'MMCT' }) });
+    const normal = await request();
+    assert.equal(normal.status, 200);
+    assert.ok((await normal.json()).triggered === false);
+    const limited = await request();
+    assert.equal(limited.status, 429);
+    assert.equal((await limited.json()).code, 'RATE_LIMITED');
+    assert.ok(Number(limited.headers.get('retry-after')) >= 1);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Fog Mode upstream failures return a safe JSON error response', async () => {
+  const railClient = makeFakeRailClient();
+  railClient.rail = async () => { throw Object.assign(new Error('provider unavailable'), { status: 503, code: 'NTES_UNAVAILABLE' }); };
+  railClient.fetchTrainLiveStatus = async () => { throw Object.assign(new Error('provider unavailable'), { status: 503, code: 'NTES_UNAVAILABLE' }); };
+  const app = createApp({
+    store: createStore(), fcm: createFcmClient({ credentials: null }), railClient,
+    devicePepper: 'pepper-fog-error', getMonitorSecret: () => 'monitor-secret-fog-error',
+  });
+  const srv = await startTestServer(app);
+  try {
+    const device = await registerDevice(srv.baseUrl);
+    const response = await fetch(`${srv.baseUrl}/api/fog/reroute`, {
+      method: 'POST',
+      headers: device.headers,
+      body: JSON.stringify({ currentTrain: '12919', destination: 'MMCT' }),
+    });
+    assert.equal(response.status, 503);
+    assert.match(response.headers.get('content-type') || '', /application\/json/);
+    assert.deepEqual(await response.json(), {
+      error: 'provider unavailable', code: 'NTES_UNAVAILABLE', details: null, traceId: null, source: 'ntes',
+    });
   } finally {
     await srv.close();
   }
@@ -905,7 +957,7 @@ test('all five station-code route groups reject traversal and malformed inputs w
       await nonStringSrv.close();
     }
 
-    // Valid existing codes (including lowercase, stationCode fallback, and omitted stops) continue to work
+    // Valid existing codes (including lowercase and stationCode fallback) continue to work
     assert.equal((await fetch(`${srv.baseUrl}/api/stations/ndls/live`)).status, 200);
     assert.equal((await fetch(`${srv.baseUrl}/api/stations/DDJ/trains`)).status, 200);
     assert.equal((await fetch(`${srv.baseUrl}/api/trains/between/PDX/BT`)).status, 200);
@@ -921,7 +973,8 @@ test('all five station-code route groups reject traversal and malformed inputs w
       headers: dev.headers,
       body: JSON.stringify({ maxTransfers: 1 }),
     });
-    assert.equal(omittedStopsPlan.status, 200);
+    assert.equal(omittedStopsPlan.status, 400);
+    assert.equal((await omittedStopsPlan.json()).code, 'VALIDATION_ERROR');
     const validCoords = await fetch(`${srv.baseUrl}/api/stations/coordinates`, {
       method: 'POST',
       headers: dev.headers,
@@ -941,6 +994,67 @@ test('all five station-code route groups reject traversal and malformed inputs w
     assert.ok(coordQueries.includes('NDLS'));
     assert.ok(coordQueries.includes('A1B2C3D4E5'));
     assert.ok(!coordQueries.includes('ABCDEFGHIJ'));
+  } finally {
+    await srv.close();
+  }
+});
+
+test('journey planning validates limits, fields and calendar dates before upstream calls', async () => {
+  const railClient = makeFakeRailClient();
+  const app = createApp({
+    store: createStore(),
+    fcm: createFcmClient({ credentials: null }),
+    railClient,
+    devicePepper: 'planner-boundary-pepper',
+    rateLimits: { planIpMax: 100, planDeviceMax: 100 },
+  });
+  const srv = await startTestServer(app);
+  try {
+    const device = await registerDevice(srv.baseUrl);
+    const plan = (body, headers = device.headers) => fetch(`${srv.baseUrl}/api/journeys/plan`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+
+    const validBase = { stops: ['NDLS', 'MMCT'], maxTransfers: 0 };
+    assert.equal((await plan(validBase, { 'Content-Type': 'application/json' })).status, 401, 'missing authentication is rejected');
+    assert.equal((await plan(validBase, { 'Content-Type': 'application/json', 'X-Device-Id': generateDeviceId(), Authorization: `Bearer ${generateDeviceSecret()}` })).status, 401, 'invalid authentication is rejected');
+    assert.equal(railClient.calls.length, 0, 'authentication failures do not call upstream');
+
+    for (const maxTransfers of [0, 2]) {
+      const response = await plan({ ...validBase, maxTransfers });
+      assert.equal(response.status, 200, `maxTransfers ${maxTransfers} is allowed`);
+    }
+    const maxStops = await plan({ stops: ['NDLS', 'GWL', 'BPL', 'JHS', 'AGC', 'MMCT'], maxTransfers: 0 });
+    assert.equal(maxStops.status, 200, 'six stations is the maximum allowed stop count');
+
+    const upstreamCount = railClient.calls.length;
+    const invalidBodies = [
+      {},
+      { stops: ['NDLS'], maxTransfers: 0 },
+      { stops: ['NDLS', 'GWL', 'BPL', 'JHS', 'AGC', 'MMCT', 'BCT'], maxTransfers: 0 },
+      { stops: ['NDLS', 'MMCT'], maxTransfers: -1 },
+      { stops: ['NDLS', 'MMCT'], maxTransfers: 3 },
+      { stops: ['NDLS', 'MMCT'], maxTransfers: 1.5 },
+      { stops: ['NDLS', 'MMCT'], maxTransfers: '2' },
+      { stops: ['NDLS', 'MMCT'], maxTransfers: 1, minTransfers: 2 },
+      { stops: ['NDLS', 'MMCT'], unknownOption: true },
+      { stops: ['NDLS', 'MMCT'], date: '20-12-2026' },
+      { stops: ['NDLS', 'MMCT'], date: '2026-02-30' },
+      { stops: ['NDLS', 'MMCT'], date: '2026-13-01' },
+    ];
+    for (const body of invalidBodies) {
+      const response = await plan(body);
+      assert.equal(response.status, 400, `invalid body rejected: ${JSON.stringify(body)}`);
+      assert.equal((await response.json()).code, 'VALIDATION_ERROR');
+    }
+    assert.equal(railClient.calls.length, upstreamCount, 'invalid requests do not call upstream providers');
+
+    for (const date of ['0001-01-01', '9999-12-31']) {
+      const response = await plan({ ...validBase, date });
+      assert.equal(response.status, 200, `valid calendar boundary ${date} is accepted`);
+    }
   } finally {
     await srv.close();
   }

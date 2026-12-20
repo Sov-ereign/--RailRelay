@@ -287,7 +287,8 @@ export async function findFogReroute({
     throw err;
   }
 
-  const threshold = Math.max(0, Number(delayThresholdMin) || DEFAULT_FOG_DELAY_THRESHOLD_MIN);
+  const requestedThreshold = Number(delayThresholdMin);
+  const threshold = Math.max(0, Number.isFinite(requestedThreshold) ? requestedThreshold : DEFAULT_FOG_DELAY_THRESHOLD_MIN);
   const buffer = Math.max(0, Number(bufferMinutes) ?? DEFAULT_FOG_BUFFER_MIN);
   const minSavings = Math.max(1, Number(minSavingsMinutes) || DEFAULT_MIN_SAVINGS_MIN);
 

@@ -5,6 +5,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 import { isValidTrainIdentifier } from '../backend/ntes.js';
 import { createWeatherClient } from '../backend/weather.js';
+import { createApp } from '../backend/server.js';
+import { createStore } from '../backend/aws.js';
+import { createFcmClient } from '../backend/fcm.js';
 
 const fixedNow = Date.parse('2026-12-18T06:30:00.000Z');
 
@@ -132,12 +135,86 @@ describe('Open-Meteo station weather integration', () => {
 
  it('returns a graceful unavailable error when Open-Meteo fails', async () => {
   const { client } = makeWeatherClient({ fetchImpl: async () => jsonResponse({ error: true, reason: 'bad request' }, 400) });
-  await assert.rejects(client.getCurrentWeather({ stationCode: 'NDLS' }), error => error.status === 502 && error.code === 'WEATHER_PROVIDER_ERROR');
+  await assert.rejects(client.getCurrentWeather({ stationCode: 'NDLS' }), error => error.status === 502 && error.code === 'WEATHER_PROVIDER_ERROR' && error.message === 'Open-Meteo weather provider returned an error response.');
+ });
+
+ it('maps mocked HTTP 4xx and 5xx responses to stable provider errors', async () => {
+  for (const status of [400, 503]) {
+   const { client } = makeWeatherClient({ fetchImpl: async () => jsonResponse({ reason: 'private provider detail' }, status) });
+   await assert.rejects(client.getCurrentWeather({ stationCode: 'NDLS' }), error =>
+    error.status === 502 && error.code === 'WEATHER_PROVIDER_ERROR' && error.message === 'Open-Meteo weather provider returned an error response.'
+   );
+  }
  });
 
  it('maps Open-Meteo timeouts to HTTP 504', async () => {
   const { client } = makeWeatherClient({ fetchImpl: async () => { const error = new Error('timeout'); error.name = 'TimeoutError'; throw error; } });
   await assert.rejects(client.getCurrentWeather({ stationCode: 'NDLS' }), error => error.status === 504 && error.code === 'WEATHER_TIMEOUT');
+ });
+
+ it('maps network rejection and aborts to stable provider errors', async () => {
+  const network = makeWeatherClient({ fetchImpl: async () => { throw new Error('private socket detail'); } });
+  await assert.rejects(network.client.getCurrentWeather({ stationCode: 'NDLS' }), error =>
+   error.status === 502 && error.code === 'WEATHER_NETWORK_ERROR' && error.message === 'Could not reach Open-Meteo.'
+  );
+  const aborted = makeWeatherClient({ fetchImpl: async () => { throw Object.assign(new Error('private abort detail'), { name: 'AbortError' }); } });
+  await assert.rejects(aborted.client.getCurrentWeather({ stationCode: 'NDLS' }), error =>
+   error.status === 504 && error.code === 'WEATHER_TIMEOUT' && error.message === 'Open-Meteo weather request timed out.'
+  );
+ });
+
+ it('rejects malformed JSON and incomplete or invalid weather observations with a stable code', async () => {
+  const body = openMeteoBody();
+  const cases = [
+   { label: 'malformed JSON', fetchImpl: async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('private parser detail'); } }) },
+   { label: 'missing current observations', fetchImpl: async () => jsonResponse({}) },
+   { label: 'invalid measurement', fetchImpl: async () => jsonResponse({ ...body, current: { ...body.current, relative_humidity_2m: 101 } }) },
+   { label: 'invalid timestamp', fetchImpl: async () => jsonResponse({ ...body, current: { ...body.current, time: 'not-a-time' } }) },
+  ];
+  for (const scenario of cases) {
+   const { client } = makeWeatherClient({ fetchImpl: scenario.fetchImpl });
+   await assert.rejects(client.getCurrentWeather({ stationCode: 'NDLS' }), error =>
+    error.status === 502 && error.code === 'WEATHER_INVALID_RESPONSE' && error.message === 'Open-Meteo returned an invalid weather response.',
+    scenario.label
+   );
+  }
+ });
+
+ it('keeps a valid clear-weather response available', async () => {
+  const { client } = makeWeatherClient({ body: openMeteoBody({ code: 3, humidity: 99, visibility: [5000, 4200] }) });
+  const weather = await client.getCurrentWeather({ stationCode: 'NDLS' });
+  assert.equal(weather.available, true);
+  assert.equal(weather.weatherCode, 3);
+  assert.equal(weather.isFog, false);
+  assert.equal(weather.severity, 'clear');
+ });
+
+ it('serializes malformed provider responses as safe JSON API errors', async () => {
+  const nativeFetch = globalThis.fetch;
+  let server;
+  try {
+   globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('private parser detail'); } });
+   const app = createApp({
+    store: createStore(),
+    fcm: createFcmClient({ credentials: null }),
+    railClient: { rail: async () => ({ data: [{ code: 'NDLS', name: 'New Delhi', lat: 28.64177, lng: 77.22027 }] }), fetchTrainLiveStatus: async () => ({ available: false }), cacheMs: 0, hasApiKey: () => false, keyCount: () => 0, getQuota: () => null },
+   });
+   globalThis.fetch = nativeFetch;
+   server = await new Promise((resolve, reject) => {
+    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+    listening.once('error', reject);
+   });
+   const response = await nativeFetch(`http://127.0.0.1:${server.address().port}/api/weather?stationCode=NDLS`);
+   const body = await response.json();
+   assert.equal(response.status, 502);
+   assert.deepEqual(body, {
+    error: 'Open-Meteo returned an invalid weather response.', code: 'WEATHER_INVALID_RESPONSE', details: null, traceId: null, source: 'open-meteo',
+   });
+   assert.doesNotMatch(JSON.stringify(body), /private parser detail/);
+  } finally {
+   globalThis.fetch = nativeFetch;
+   if (server) await new Promise(resolve => server.close(resolve));
+  }
  });
 
  it('returns journey-date hourly forecast items with station source and actual precipitation', async () => {

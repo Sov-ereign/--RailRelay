@@ -1,3 +1,5 @@
+import { createExpiringCache } from './expiringCache.js';
+
 const OPEN_METEO_URL = 'https://api.open-meteo.com/v1/forecast';
 const WEATHER_CACHE_MS = 10 * 60 * 1000;
 const STATION_CACHE_MS = 30 * 60 * 1000;
@@ -36,7 +38,6 @@ function apiError(message, status, code) {
  error.code = code;
  return error;
 }
-
 function numberOrNull(value) {
  const number = Number(value);
  return value === null || value === undefined || value === '' || !Number.isFinite(number) ? null : number;
@@ -95,6 +96,50 @@ function visibilityKm(meters) {
  return value === null ? null : Math.round((value / 1000) * 10) / 10;
 }
 
+function isValidProviderTimestamp(value) {
+ if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(value)) return false;
+ const iso = value.length === 16 ? `${value}:00Z` : `${value}Z`;
+ const parsed = new Date(iso);
+ return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, value.length) === value;
+}
+
+function isValidWeatherCode(value) {
+ return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 99;
+}
+
+function isValidMeasurement(value, { min = -Infinity, max = Infinity } = {}) {
+ return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+}
+
+function validateOpenMeteoBody(body) {
+ const invalid = () => apiError('Open-Meteo returned an invalid weather response.', 502, 'WEATHER_INVALID_RESPONSE');
+ if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid();
+
+ const current = body.current;
+ if (!current || typeof current !== 'object' || Array.isArray(current) || !isValidProviderTimestamp(current.time)) throw invalid();
+ if (!isValidWeatherCode(current.weather_code)) throw invalid();
+ if (!isValidMeasurement(current.temperature_2m) || !isValidMeasurement(current.apparent_temperature)) throw invalid();
+ if (!isValidMeasurement(current.relative_humidity_2m, { min: 0, max: 100 })) throw invalid();
+ if (!isValidMeasurement(current.precipitation, { min: 0 }) || !isValidMeasurement(current.wind_speed_10m, { min: 0 })) throw invalid();
+ if (!isValidMeasurement(body.utc_offset_seconds)) throw invalid();
+
+ const hourly = body.hourly;
+ if (!hourly || typeof hourly !== 'object' || Array.isArray(hourly) || !Array.isArray(hourly.time) || hourly.time.length === 0) throw invalid();
+ const hourlyFields = [
+  ['temperature_2m', value => isValidMeasurement(value)],
+  ['apparent_temperature', value => isValidMeasurement(value)],
+  ['relative_humidity_2m', value => isValidMeasurement(value, { min: 0, max: 100 })],
+  ['precipitation', value => isValidMeasurement(value, { min: 0 })],
+  ['weather_code', isValidWeatherCode],
+  ['wind_speed_10m', value => isValidMeasurement(value, { min: 0 })],
+  ['visibility', value => isValidMeasurement(value, { min: 0 })],
+ ];
+ if (!hourly.time.every(isValidProviderTimestamp)) throw invalid();
+ for (const [field, isValid] of hourlyFields) {
+  if (!Array.isArray(hourly[field]) || hourly[field].length !== hourly.time.length || !hourly[field].every(isValid)) throw invalid();
+ }
+}
+
 /** Open-Meteo weather client. Station coordinates come from the local station lookup. */
 export function createWeatherClient({
  rail,
@@ -104,8 +149,8 @@ export function createWeatherClient({
  stationCacheMs = STATION_CACHE_MS,
 } = {}) {
  if (typeof rail !== 'function') throw new TypeError('A station lookup function is required.');
- const stations = new Map();
- const weather = new Map();
+ const stations = createExpiringCache({ maxEntries: 2000, now });
+ const weather = createExpiringCache({ maxEntries: 1000, now });
 
  async function resolveStation({ station = '', stationCode = '' } = {}) {
   const rawStation = String(station || '').trim().slice(0, 120);
@@ -132,7 +177,7 @@ export function createWeatherClient({
    name: String(match.name || rawStation || requestedCode),
    ...coordinates,
   };
-  stations.set(cacheKey, { station: stationRecord, cachedAt: now() });
+  stations.set(cacheKey, { station: stationRecord, cachedAt: now() }, stationCacheMs);
   return stationRecord;
  }
 
@@ -159,12 +204,19 @@ export function createWeatherClient({
    const timeout = cause?.name === 'TimeoutError' || cause?.name === 'AbortError';
    throw apiError(timeout ? 'Open-Meteo weather request timed out.' : 'Could not reach Open-Meteo.', timeout ? 504 : 502, timeout ? 'WEATHER_TIMEOUT' : 'WEATHER_NETWORK_ERROR');
   }
-  const body = await response.json().catch(() => null);
-  if (!response.ok || body?.error) {
-   throw apiError(body?.reason || `Open-Meteo weather request failed (${response.status}).`, 502, 'WEATHER_PROVIDER_ERROR');
+  if (!response.ok) {
+   throw apiError('Open-Meteo weather provider returned an error response.', 502, 'WEATHER_PROVIDER_ERROR');
   }
+  let body;
+  try {
+   body = await response.json();
+  } catch {
+   throw apiError('Open-Meteo returned an invalid weather response.', 502, 'WEATHER_INVALID_RESPONSE');
+  }
+  if (body?.error) throw apiError('Open-Meteo weather provider returned an error response.', 502, 'WEATHER_PROVIDER_ERROR');
+  validateOpenMeteoBody(body);
   const data = { body, cachedAt: now() };
-  weather.set(cacheKey, data);
+  weather.set(cacheKey, data, weatherCacheMs);
   return { ...data, cached: false };
  }
 

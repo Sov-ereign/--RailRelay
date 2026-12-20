@@ -20,6 +20,8 @@ import { createFcmClient } from './fcm.js';
 import { createNtesClient, isValidTrainIdentifier, normalizeStationCode } from './ntes.js';
 import { findFogReroute } from './fogReroute.js';
 import { createWeatherClient } from './weather.js';
+import { createExpiringCache } from './expiringCache.js';
+import { createNominatimQueue } from './nominatimQueue.js';
 import {
   filterUpcomingItineraries,
   filterUpcomingTrains,
@@ -250,11 +252,11 @@ export function createApp({
 
   const { rail, fetchTrainLiveStatus, cacheMs } = railClient;
   const weatherClient = createWeatherClient({ rail });
-  const assistantCache = new Map();
-  const nearbyStationCache = new Map();
-  const stationCoordsCache = new Map();
+  const assistantCache = createExpiringCache({ maxEntries: 500 });
+  const nearbyStationCache = createExpiringCache({ maxEntries: 500 });
+  const stationCoordsCache = createExpiringCache({ maxEntries: 1000 });
   const STATION_COORDS_TTL_MS = 24 * 60 * 60 * 1000;
-  let lastNearbyStationLookupAt = 0;
+  const scheduleNearbyNominatim = createNominatimQueue({ spacingMs: 1000 });
   const route = (fn, source = 'ntes') => (req, res) =>
     Promise.resolve(fn(req, res)).catch(e =>
       res.status(e.status || 502).json({
@@ -299,6 +301,10 @@ export function createApp({
   const planWindowMs = parseLimit(rateLimits.planWindowMs, process.env.RL_PLAN_WINDOW_MS, limitWindowMs);
   const planIpRateLimit = createRateLimiter({ store, windowMs: planWindowMs, maxRequests: parseLimit(rateLimits.planIpMax, process.env.RL_PLAN_IP_MAX, 20), keyPrefix: 'plan-ip', keyFn: ipKeyFn });
   const planDeviceRateLimit = createRateLimiter({ store, windowMs: planWindowMs, maxRequests: parseLimit(rateLimits.planDeviceMax, process.env.RL_PLAN_DEVICE_MAX, 12), keyPrefix: 'plan-dev' });
+
+  const fogWindowMs = parseLimit(rateLimits.fogWindowMs, process.env.RL_FOG_WINDOW_MS, limitWindowMs);
+  const fogIpRateLimit = createRateLimiter({ store, windowMs: fogWindowMs, maxRequests: parseLimit(rateLimits.fogIpMax, process.env.RL_FOG_IP_MAX, 12), keyPrefix: 'fog-ip', keyFn: ipKeyFn });
+  const fogDeviceRateLimit = createRateLimiter({ store, windowMs: fogWindowMs, maxRequests: parseLimit(rateLimits.fogDeviceMax, process.env.RL_FOG_DEVICE_MAX, 6), keyPrefix: 'fog-device' });
 
   const nearbyWindowMs = parseLimit(rateLimits.nearbyWindowMs, process.env.RL_NEARBY_WINDOW_MS, limitWindowMs);
   const nearbyIpRateLimit = createRateLimiter({ store, windowMs: nearbyWindowMs, maxRequests: parseLimit(rateLimits.nearbyIpMax, process.env.RL_NEARBY_IP_MAX, 20), keyPrefix: 'nearby-ip', keyFn: ipKeyFn });
@@ -451,10 +457,7 @@ export function createApp({
     const north = Math.min(90, latitude + latitudeDelta), south = Math.max(-90, latitude - latitudeDelta);
     const url = new URL('https://nominatim.openstreetmap.org/search');
     for (const [key, value] of Object.entries({ format: 'jsonv2', q: 'railway station', viewbox: `${west},${north},${east},${south}`, bounded: '1', limit: '50', addressdetails: '1', extratags: '1', countrycodes: 'in' })) url.searchParams.set(key, value);
-    const delayMs = Math.max(0, 1000 - (Date.now() - lastNearbyStationLookupAt));
-    if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs));
-    lastNearbyStationLookupAt = Date.now();
-    const response = await fetch(url, { headers: { Accept: 'application/json', 'Accept-Language': 'en', 'User-Agent': 'RailRelay/1.0 (nearby Indian railway station search)' }, signal: AbortSignal.timeout(7000) });
+    const response = await scheduleNearbyNominatim(() => fetch(url, { headers: { Accept: 'application/json', 'Accept-Language': 'en', 'User-Agent': 'RailRelay/1.0 (nearby Indian railway station search)' }, signal: AbortSignal.timeout(7000) }));
     if (!response.ok) throw Object.assign(new Error(`Nearby railway station lookup failed (${response.status}).`), { status: 503, code: 'NEARBY_STATIONS_UNAVAILABLE' });
     const osmResults = await response.json();
     const toRadians = value => value * Math.PI / 180;
@@ -478,7 +481,7 @@ export function createApp({
     const firstStation = stations[0];
     const locationLabel = String(firstStation?.city || '');
     const result = { available: stations.length > 0, source: 'openstreetmap', locationLabel, radiusKm, stations: stations.slice(0, 40), notice: stations.length ? null : `No railway stations were found within ${radiusKm} km of your location.` };
-    nearbyStationCache.set(cacheKey, { cachedAt: Date.now(), body: result });
+    nearbyStationCache.set(cacheKey, { cachedAt: Date.now(), body: result }, 5 * 60 * 1000);
     res.set('Cache-Control', 'public, max-age=300');
     return res.json(result);
   }, 'openstreetmap'));
@@ -505,7 +508,7 @@ export function createApp({
   appInstance.get('/api/trains/:number/route', validateTrainParam, route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/route`, { query: { date: req.query.date || req.query.startDate } }))));
   appInstance.get('/api/trains/:number/coaches', validateTrainParam, route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/coaches`, { query: req.query }))));
   appInstance.get('/api/trains/:number/exceptions', validateTrainParam, route(async (req, res) => res.json(await rail(`/trains/${encodeURIComponent(req.params.number)}/exceptions`))));
-  appInstance.post('/api/fog/reroute', route(async (req, res) => {
+  appInstance.post('/api/fog/reroute', fogIpRateLimit, requireDeviceAuth, fogDeviceRateLimit, route(async (req, res) => {
     const body = req.body || {};
     const result = await findFogReroute({
       ntesClient: railClient,
@@ -562,7 +565,7 @@ export function createApp({
             const lng = Number(match?.lng ?? match?.lon ?? match?.longitude);
             const valid = Number.isFinite(lat) && lat >= -90 && lat <= 90 && Number.isFinite(lng) && lng >= -180 && lng <= 180;
             const coord = valid ? { lat, lng } : null;
-            stationCoordsCache.set(st.code, { coord, cachedAt: Date.now() });
+            stationCoordsCache.set(st.code, { coord, cachedAt: Date.now() }, STATION_COORDS_TTL_MS);
             if (coord) coords[st.code] = coord;
           } catch (err) {
             if (err?.status === 429 || err?.status === 401 || err?.status === 403 || err?.status === 503) {
@@ -576,18 +579,50 @@ export function createApp({
     res.json({ available: Object.keys(coords).length > 0, coords, unresolved, source: hasStationLookup ? 'ntes' : 'unconfigured' });
   }));
   appInstance.post('/api/journeys/plan', planIpRateLimit, requireDeviceAuth, planDeviceRateLimit, route(async (req, res) => {
-    const body = req.body || {};
-    let normalizedStops = null;
-    if (body.stops !== undefined) {
-      if (!Array.isArray(body.stops)) return invalidStationCode(res);
-      normalizedStops = [];
-      for (const stop of body.stops) {
-        const code = normalizeStationCode(stop);
-        if (!code) return invalidStationCode(res);
-        normalizedStops.push(code);
+    const invalidPlan = error => res.status(400).json({ error, code: 'VALIDATION_ERROR', source: 'planner' });
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return invalidPlan('A journey plan request object is required.');
+    const allowedFields = new Set(['stops', 'date', 'maxTransfers', 'minTransfers', 'minTransferMinutes', 'maxItineraries', 'onlyUpcoming', 'minDepartureMinutes']);
+    if (Object.keys(body).some(key => !allowedFields.has(key))) return invalidPlan('Journey plan request contains an unsupported field.');
+    if (!Array.isArray(body.stops) || body.stops.length < 2 || body.stops.length > 6) {
+      return invalidPlan('A journey plan requires between 2 and 6 station stops.');
+    }
+    const normalizedStops = [];
+    for (const stop of body.stops) {
+      const code = normalizeStationCode(stop);
+      if (!code) return invalidStationCode(res);
+      normalizedStops.push(code);
+    }
+    const maxTransfers = body.maxTransfers === undefined ? 1 : body.maxTransfers;
+    if (!Number.isInteger(maxTransfers) || maxTransfers < 0 || maxTransfers > 2) {
+      return invalidPlan('maxTransfers must be an integer from 0 to 2.');
+    }
+    if (body.minTransfers !== undefined && (!Number.isInteger(body.minTransfers) || body.minTransfers < 0 || body.minTransfers > 2)) {
+      return invalidPlan('minTransfers must be an integer from 0 to 2.');
+    }
+    if (body.minTransfers !== undefined && body.minTransfers > maxTransfers) {
+      return invalidPlan('minTransfers cannot exceed maxTransfers.');
+    }
+    if (body.minTransferMinutes !== undefined && (!Number.isInteger(body.minTransferMinutes) || body.minTransferMinutes < 0 || body.minTransferMinutes > 180)) {
+      return invalidPlan('minTransferMinutes must be an integer from 0 to 180.');
+    }
+    if (body.maxItineraries !== undefined && (!Number.isInteger(body.maxItineraries) || body.maxItineraries < 4 || body.maxItineraries > 20)) {
+      return invalidPlan('maxItineraries must be an integer from 4 to 20.');
+    }
+    if (body.onlyUpcoming !== undefined && typeof body.onlyUpcoming !== 'boolean' && !['true', 'false', '1', '0'].includes(body.onlyUpcoming)) {
+      return invalidPlan('onlyUpcoming must be a boolean value.');
+    }
+    if (body.minDepartureMinutes !== undefined && (!Number.isInteger(body.minDepartureMinutes) || body.minDepartureMinutes < 0 || body.minDepartureMinutes > 1439)) {
+      return invalidPlan('minDepartureMinutes must be an integer from 0 to 1439.');
+    }
+    if (body.date !== undefined) {
+      const validDate = typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date);
+      const parsedDate = validDate ? new Date(`${body.date}T00:00:00.000Z`) : null;
+      if (!parsedDate || !Number.isFinite(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== body.date) {
+        return invalidPlan('date must be a valid calendar date in YYYY-MM-DD format.');
       }
     }
-    const planPayload = normalizedStops ? { ...body, stops: normalizedStops } : body;
+    const planPayload = { ...body, stops: normalizedStops };
     let response = null, planError = null;
     try {
       response = await rail('/journeys/plan', { method: 'POST', body: planPayload });
@@ -596,7 +631,6 @@ export function createApp({
       planError = err;
     }
     const stops = normalizedStops || [];
-    const maxTransfers = Number(body.maxTransfers ?? 1);
     const limit = Math.min(20, Math.max(4, Number(body.maxItineraries || 12)));
     const planDate = body.date || getIstNow().date;
     const onlyUpcoming = body.onlyUpcoming === true || body.onlyUpcoming === 'true' || body.onlyUpcoming === '1';
@@ -931,7 +965,7 @@ export function createApp({
         alertSummary: parsed?.alertSummary || local.alertSummary,
         actions: local.actions,
       };
-      if (cacheKey) assistantCache.set(cacheKey, { time: Date.now(), data: result });
+      if (cacheKey) assistantCache.set(cacheKey, { time: Date.now(), data: result }, 60000);
       return res.json(result);
     } catch {
       return res.json(local);

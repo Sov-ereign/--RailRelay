@@ -1879,4 +1879,18 @@ button,a,input,select,textarea{-webkit-tap-highlight-color:transparent}
  .live-hub:not(.live-hub-planner) .spot-history-arrow,.live-hub:not(.live-hub-planner) .spot-history-remove{color:#22365d}
  .live-hub.live-hub-planner{padding:0 0 118px}
 
+ .live-hub-planner .planner-mobile-hero{display:block;position:relative;overflow:hidden;padding:clamp(94px,12dvh,122px) clamp(24px,4vw,64px) 62px;color:#fff;background-color:#0e214a;background-image:linear-gradient(96deg,rgba(10,23,54,.8) 0%,rgba(14,31,68,.46) 44%,rgba(18,40,84,.06) 100%),linear-gradient(180deg,rgba(9,20,48,.28) 0%,rgba(12,26,58,.04) 42%,rgba(14,30,68,.4) 100%),url('./assets/imp_top.jpg');background-size:cover;background-position:center 44%;background-repeat:no-repeat}
+ .live-hub-planner .planner-hero-copy{position:relative;z-index:1;max-width:1120px;margin:0 auto}
+ .live-hub-planner .planner-hero-copy h1{margin:0;color:#fff;font:800 clamp(2.2rem,1.4rem + 2vw,3rem)/1.08 Manrope,sans-serif;letter-spacing:-.035em;text-wrap:balance;text-shadow:0 2px 16px rgba(7,16,42,.48)}
+ .live-hub-planner .planner-hero-copy h1 em{font-style:normal;color:#7ecaff}
+ .live-hub-planner .planner-hero-copy p{margin:10px 0 0;max-width:520px;color:rgba(232,242,255,.94);font-size:15px;line-height:1.5;text-wrap:pretty;text-shadow:0 1px 10px rgba(7,16,42,.4)}
+ .live-hub-planner .planner-hero-badge{display:inline-flex;align-items:center;gap:7px;margin-top:16px;padding:7px 14px;border:1px solid rgba(255,255,255,.36);border-radius:999px;background:linear-gradient(135deg,rgba(220,236,255,.22) 0%,rgba(15,34,78,.36) 100%);color:#eef6ff;font-size:12px;font-weight:600;box-shadow:0 4px 16px rgba(9,20,50,.2),inset 0 1px 0 rgba(255,255,255,.38);backdrop-filter:blur(14px) saturate(165%);-webkit-backdrop-filter:blur(14px) saturate(165%)}
+ .live-hub-planner .planner-hero-badge svg{color:#93d6ff;flex:0 0 auto}
+
+ .live-hub-planner .planner-mobile-tabs{position:relative;z-index:3;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;max-width:540px;margin:-27px auto 12px;padding:5px;border:1px solid rgba(255,255,255,.68);border-radius:999px;background:linear-gradient(135deg,rgba(255,255,255,.52) 0%,rgba(220,236,255,.32) 100%);box-shadow:0 12px 32px rgba(12,28,66,.18),inset 0 1px 0 rgba(255,255,255,.82),inset 0 -1px 0 rgba(255,255,255,.24);backdrop-filter:blur(22px) saturate(185%);-webkit-backdrop-filter:blur(22px) saturate(185%)}
+ .live-hub-planner .planner-pill-tab{min-height:44px;padding:8px 14px;display:inline-flex;align-items:center;justify-content:center;gap:7px;border:1px solid transparent;border-radius:999px;background:transparent;color:#142c5c;font-size:13px;font-weight:700;white-space:nowrap;text-shadow:0 1px 0 rgba(255,255,255,.45)}
+ .live-hub-planner .planner-pill-tab:hover:not(.is-active){background:rgba(255,255,255,.34)}
+ .live-hub-planner .planner-pill-tab.is-active{background:linear-gradient(135deg,rgba(42,84,158,.88) 0%,rgba(19,45,98,.95) 100%);border-color:rgba(255,255,255,.36);color:#fff;text-shadow:none;box-shadow:0 6px 16px rgba(15,36,84,.28),inset 0 1px 0 rgba(255,255,255,.35)}
+ .live-hub-planner .planner-pill-dot{width:7px;height:7px;border-radius:50%;background:#f59e0b;box-shadow:0 0 0 2px rgba(245,158,11,.28);flex:0 0 auto}
+
 }

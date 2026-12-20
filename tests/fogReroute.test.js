@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_FOG_BUFFER_MIN,
   DEFAULT_FOG_DELAY_THRESHOLD_MIN,
   classifyTrainTags,
   estimateRealisticDelay,
@@ -235,4 +236,45 @@ test('estimateRealisticDelay prevents fake full recovery and classifyTrainTags f
   assert.ok(raj.tags.some(t => t.label === 'RAJDHANI'));
   assert.ok(raj.tags.some(t => t.label === 'FAST'));
   assert.ok(raj.priorityScore >= 5);
+});
+
+test('findFogReroute guards bufferMinutes against NaN/invalid inputs and preserves defaults', async () => {
+  const ntesClient = createMockNtes({
+    liveByTrain: {
+      '12301': { available: true, trainNumber: '12301', delayMinutes: 0, isLive: true },
+    },
+    routeByTrain: {
+      '12301': [
+        { stationCode: 'NDLS', stationName: 'New Delhi', scheduledDeparture: '16:55', day: 1 },
+        { stationCode: 'CNB', stationName: 'Kanpur Central', scheduledArrival: '21:30', day: 1 },
+      ],
+    },
+  });
+
+  const cases = [
+    ['valid positive number', 12, 12],
+    ['valid numeric string', '8', 8],
+    ['valid zero', 0, 0],
+    ['valid zero string', '0', 0],
+    ['negative clamped to zero', -5, 0],
+    ['missing undefined', undefined, DEFAULT_FOG_BUFFER_MIN],
+    ['null', null, DEFAULT_FOG_BUFFER_MIN],
+    ['empty string', '', DEFAULT_FOG_BUFFER_MIN],
+    ['whitespace string', '   ', DEFAULT_FOG_BUFFER_MIN],
+    ['boolean false', false, DEFAULT_FOG_BUFFER_MIN],
+    ['non-numeric string', 'abc', DEFAULT_FOG_BUFFER_MIN],
+    ['NaN', Number.NaN, DEFAULT_FOG_BUFFER_MIN],
+    ['Infinity', Number.POSITIVE_INFINITY, DEFAULT_FOG_BUFFER_MIN],
+  ];
+
+  for (const [label, bufferMinutes, expected] of cases) {
+    const res = await findFogReroute({
+      ntesClient,
+      currentTrain: '12301',
+      destination: 'CNB',
+      bufferMinutes,
+    });
+    assert.equal(res.bufferMinutes, expected, label);
+    assert.ok(Number.isFinite(res.bufferMinutes), `bufferMinutes must be finite for ${label}`);
+  }
 });
